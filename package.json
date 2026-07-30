@@ -1,0 +1,51 @@
+{
+  "name": "plumbline",
+  "version": "0.1.0",
+  "description": "Governance harness for autonomous AI coding agents. True by construction.",
+  "license": "MIT",
+  "author": "Numan Ibn Mazid",
+  "type": "module",
+  "bin": {
+    "plumb": "bin/plumb.mjs",
+    "plumbline": "bin/plumb.mjs"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "files": [
+    "bin",
+    "src",
+    "dash",
+    "docs",
+    "README.md",
+    "PHILOSOPHY.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "node bin/plumb.mjs check",
+    "dash": "node bin/plumb.mjs dash",
+    "verify": "npm test && node bin/plumb.mjs check"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "autonomous",
+    "governance",
+    "claude-code",
+    "cursor",
+    "codex",
+    "agents-md",
+    "checkpoint",
+    "orchestration"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NumanIbnMazid/plumbline.git"
+  },
+  "homepage": "https://github.com/NumanIbnMazid/plumbline#readme",
+  "bugs": {
+    "url": "https://github.com/NumanIbnMazid/plumbline/issues"
+  }
+}

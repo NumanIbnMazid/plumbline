@@ -1,0 +1,113 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { checkInstall } from './check.mjs';
+import { HOME_DIR, packageVersion } from './paths.mjs';
+import { readInstalledManifest } from './install.mjs';
+import { listRuns } from './runs.mjs';
+
+/**
+ * Answer the question an owner actually asks at 2am: is this thing set up
+ * correctly, and if not, what do I type? Everything here is read-only.
+ */
+export function doctor(paths, config) {
+  const sections = [];
+  const { findings, surface } = checkInstall(paths, config);
+
+  sections.push({
+    title: 'Environment',
+    lines: [
+      `node ${process.version} (requires >= 20.11)`,
+      `plumbline ${packageVersion()}`,
+      `project root ${paths.root}`,
+      existsSync(join(paths.root, '.git')) ? 'git repository detected' : 'no .git here — runs still work, but PR/branch guidance will not apply',
+    ],
+  });
+
+  const installed = readInstalledManifest(paths);
+  sections.push({
+    title: 'Installation',
+    lines: [
+      existsSync(paths.config) ? 'plumbline.config.json present' : 'plumbline.config.json MISSING — run "plumb init"',
+      `${surface.coreCount} managed rule(s) in ${HOME_DIR}/core/`,
+      `${surface.projectCount} project rule(s) in ${HOME_DIR}/project/`,
+      installed?.plumbline
+        ? installed.plumbline === packageVersion()
+          ? `installed layer matches this CLI (${installed.plumbline})`
+          : `installed layer is ${installed.plumbline}, CLI is ${packageVersion()} — run "plumb upgrade"`
+        : 'no install manifest — run "plumb init"',
+    ],
+  });
+
+  const toolLines = [];
+  for (const [tool, enabled] of Object.entries(config.tools)) {
+    if (!enabled) {
+      toolLines.push(`${tool}: disabled in config`);
+      continue;
+    }
+    toolLines.push(`${tool}: ${toolStatus(paths.root, tool)}`);
+  }
+  toolLines.push('codex / kimi: read AGENTS.md natively, no extra wiring needed');
+  sections.push({ title: 'Tool wiring', lines: toolLines });
+
+  sections.push({
+    title: 'Governance switches',
+    lines: [
+      `mode: ${config.mode}${config.mode === 'agentic' ? ' (workflow governs every session)' : ' (autonomous machinery is opt-in)'}`,
+      `watchdog: ${config.watchdog}${config.watchdog === 'on' ? ' (unattended runs auto-resume after usage limits)' : ' (usage limits stop a run until you restart it)'}`,
+      `budget ceilings: $${config.budgets.maxCostUsd}, ${config.budgets.maxHours}h, ${config.budgets.maxIterations} units, wind down at ${config.budgets.windDownPct}%`,
+      config.gates.length
+        ? `gates: ${config.gates.map((gate) => gate.name).join(', ')}`
+        : 'gates: none configured — "done" cannot be proven mechanically',
+    ],
+  });
+
+  const runs = listRuns(paths);
+  const unfinished = runs.filter((run) => run.state === 'active' || run.state === 'parked');
+  sections.push({
+    title: 'Runs',
+    lines:
+      runs.length === 0
+        ? ['none yet — "plumb run new <slug> --goal ..." starts one']
+        : [
+            `${runs.length} total, ${unfinished.length} unfinished`,
+            ...unfinished
+              .slice(0, 5)
+              .map((run) => `${run.runId} (${run.state}) ${run.attention.length ? `awaiting owner: ${run.attention[0].question}` : run.goal}`),
+          ],
+  });
+
+  if (findings.length > 0) {
+    sections.push({
+      title: 'Findings',
+      lines: findings.map((finding) => `${finding.level === 'error' ? 'FAIL' : 'warn'} ${finding.what} — fix: ${finding.fix}`),
+    });
+  }
+
+  const errors = findings.filter((finding) => finding.level === 'error').length;
+  return {
+    ok: errors === 0,
+    summary: errors === 0 ? 'governance is in force' : `${errors} blocking problem(s)`,
+    sections,
+    findings,
+  };
+}
+
+function toolStatus(root, tool) {
+  if (tool === 'claude') {
+    const settings = join(root, '.claude', 'settings.json');
+    const bridged = existsSync(join(root, 'CLAUDE.md'));
+    const hooked = existsSync(settings) && readFileSync(settings, 'utf8').includes('plumbline context');
+    return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${hooked ? 'SessionStart hook wired' : 'hook NOT wired (run "plumb init")'}`;
+  }
+  if (tool === 'cursor') {
+    return existsSync(join(root, '.cursor', 'rules', 'plumbline.mdc'))
+      ? 'alwaysApply rule installed'
+      : 'rule missing (run "plumb init")';
+  }
+  if (tool === 'gemini') {
+    return existsSync(join(root, '.gemini', 'settings.json'))
+      ? 'settings point at AGENTS.md'
+      : 'settings missing (run "plumb init")';
+  }
+  return existsSync(join(root, 'AGENTS.md')) ? 'AGENTS.md present' : 'AGENTS.md missing';
+}

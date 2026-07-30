@@ -1,0 +1,175 @@
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, watch as fsWatch } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import { HOME_DIR, packageVersion, templatePaths } from './paths.mjs';
+import { listRuns, runStats } from './runs.mjs';
+import { readInstalledManifest } from './install.mjs';
+import { ruleSurface } from './rules.mjs';
+
+/**
+ * Local, read-only dashboard.
+ *
+ * It binds to loopback only and never writes: configuration stays owner-edited
+ * on disk. A dashboard that could flip the mode switch would defeat the point
+ * of having an owner-controlled switch.
+ */
+export function startDashboard(paths, config, { port = config.dashboard.port, host = '127.0.0.1' } = {}) {
+  const html = readFileSync(templatePaths.dash, 'utf8');
+  const clients = new Set();
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, `http://${host}:${port}`);
+    if (req.method !== 'GET') return send(res, 405, { error: 'read-only dashboard' });
+
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-security-policy':
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'",
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+      });
+      return res.end(html);
+    }
+    if (url.pathname === '/api/state') return send(res, 200, buildState(paths, config));
+    if (url.pathname === '/api/doc') return sendDoc(res, paths, url.searchParams.get('path'));
+    if (url.pathname === '/api/stream') return openStream(res, clients);
+    return send(res, 404, { error: 'not found' });
+  });
+
+  const notify = debounce(() => {
+    for (const client of clients) {
+      try {
+        client.write('data: {"type":"state"}\n\n');
+      } catch {
+        clients.delete(client);
+      }
+    }
+  }, 250);
+
+  const watchers = [];
+  for (const target of [paths.runs, paths.home]) {
+    if (!existsSync(target)) continue;
+    try {
+      watchers.push(fsWatch(target, { recursive: true }, notify));
+    } catch {
+      // Recursive watch is unavailable on some platforms; SSE simply stays
+      // quiet and the page falls back to polling.
+    }
+  }
+
+  return new Promise((resolvePromise, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      resolvePromise({
+        url: `http://${host}:${port}`,
+        close: () => {
+          for (const watcher of watchers) watcher.close();
+          for (const client of clients) client.end();
+          server.close();
+        },
+      });
+    });
+  });
+}
+
+export function buildState(paths, config) {
+  const runs = listRuns(paths);
+  const surface = ruleSurface(paths);
+  const installed = readInstalledManifest(paths);
+  return {
+    version: {
+      current: installed?.plumbline ?? packageVersion(),
+      latest: packageVersion(),
+      upgradeAvailable: Boolean(installed?.plumbline && installed.plumbline !== packageVersion()),
+    },
+    config: {
+      mode: config.mode,
+      watchdog: config.watchdog,
+      projectName: config.projectName,
+      budgets: config.budgets,
+      gates: config.gates,
+      tools: config.tools,
+      rules: { core: surface.coreCount, project: surface.projectCount },
+      problems: config.problems ?? [],
+    },
+    runs: runs.map(({ dir, ...rest }) => rest),
+    stats: runStats(runs),
+    docs: docIndex(paths),
+  };
+}
+
+function docIndex(paths) {
+  const docs = [];
+  if (existsSync(paths.workflow)) docs.push({ path: `${HOME_DIR}/WORKFLOW.md`, title: 'Workflow manual' });
+  for (const name of ruleSurface(paths).core) {
+    docs.push({ path: `${HOME_DIR}/core/${name}`, title: titleFor(name) });
+  }
+  for (const name of ruleSurface(paths).project) {
+    docs.push({ path: `${HOME_DIR}/project/${name}`, title: `Project — ${titleFor(name)}` });
+  }
+  return docs;
+}
+
+function titleFor(name) {
+  return name
+    .replace(/\.md$/, '')
+    .replace(/^\d+-/, '')
+    .replace(/-/g, ' ')
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+/**
+ * Serve a document only if it resolves inside the governance home. Any path
+ * escaping it — absolute, traversal, or symlink-shaped — is refused.
+ */
+function sendDoc(res, paths, requested) {
+  if (!requested) return send(res, 400, { error: 'path is required' });
+  const target = resolve(paths.root, requested);
+  const inside = relative(paths.home, target);
+  if (inside.startsWith('..') || inside === '' || !target.endsWith('.md')) {
+    return send(res, 403, { error: 'only markdown inside the governance directory can be read' });
+  }
+  if (!existsSync(target)) return send(res, 404, { error: 'no such document' });
+  return send(res, 200, { path: requested, markdown: readFileSync(target, 'utf8') });
+}
+
+function openStream(res, clients) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+  });
+  res.write('retry: 3000\n\n');
+  clients.add(res);
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+    }
+  }, 25_000);
+  res.on('close', () => {
+    clearInterval(keepAlive);
+    clients.delete(res);
+  });
+}
+
+function send(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(payload);
+}
+
+function debounce(fn, ms) {
+  let timer = null;
+  return (...args) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}

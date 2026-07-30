@@ -1,0 +1,151 @@
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { BEGIN } from './bridges.mjs';
+import { coreDrift, ruleSurface } from './rules.mjs';
+import { HOME_DIR } from './paths.mjs';
+
+const run = promisify(execFile);
+
+/**
+ * Integrity check for the governance surface itself.
+ *
+ * `plumb check` answers one question: if an agent opened this repository right
+ * now, would it be governed? Every finding names the exact repair, because a
+ * failing check that does not say what to do just gets ignored.
+ */
+export function checkInstall(paths, config) {
+  const findings = [];
+  const surface = ruleSurface(paths);
+
+  if (!existsSync(paths.config)) {
+    findings.push({ level: 'error', what: 'plumbline.config.json missing', fix: 'run "plumb init"' });
+  }
+  if (config.degraded) {
+    for (const problem of config.problems) {
+      findings.push({
+        level: 'warn',
+        what: `config: ${problem}`,
+        fix: 'correct plumbline.config.json (the stricter default is in force meanwhile)',
+      });
+    }
+  }
+  if (surface.coreCount === 0) {
+    findings.push({
+      level: 'error',
+      what: `no managed rules in ${HOME_DIR}/core/`,
+      fix: 'run "plumb init" (or "plumb upgrade" if this was an install)',
+    });
+  }
+  if (!existsSync(paths.workflow)) {
+    findings.push({
+      level: 'error',
+      what: `${HOME_DIR}/WORKFLOW.md missing`,
+      fix: 'run "plumb upgrade"',
+    });
+  }
+
+  for (const entry of coreDrift(paths)) {
+    if (entry.kind === 'modified') {
+      findings.push({
+        level: 'warn',
+        what: `${HOME_DIR}/core/${entry.name} was hand-edited (it is managed and upgrade will overwrite it)`,
+        fix: `move your change into ${HOME_DIR}/project/ and restore the file with "plumb upgrade"`,
+      });
+    } else if (entry.kind === 'missing') {
+      findings.push({
+        level: 'error',
+        what: `${HOME_DIR}/core/${entry.name} is missing`,
+        fix: 'run "plumb upgrade"',
+      });
+    } else {
+      findings.push({
+        level: 'warn',
+        what: `${HOME_DIR}/core/${entry.name} is from an older release and no longer shipped`,
+        fix: 'delete it after checking nothing references it',
+      });
+    }
+  }
+
+  // Entrypoints are what make the rules discoverable at all.
+  const bridges = [{ file: 'AGENTS.md', required: true }];
+  if (config.tools.claude) bridges.push({ file: 'CLAUDE.md', required: true });
+  for (const bridge of bridges) {
+    const file = join(paths.root, bridge.file);
+    if (!existsSync(file)) {
+      findings.push({
+        level: 'error',
+        what: `${bridge.file} missing, so tools reading it are ungoverned`,
+        fix: 'run "plumb init"',
+      });
+      continue;
+    }
+    if (!readFileSync(file, 'utf8').includes(BEGIN)) {
+      findings.push({
+        level: 'error',
+        what: `${bridge.file} has no Plumbline block`,
+        fix: 'run "plumb init" (your own content is preserved)',
+      });
+    }
+  }
+
+  if (config.tools.claude) {
+    const settings = join(paths.root, '.claude', 'settings.json');
+    if (!existsSync(settings) || !readFileSync(settings, 'utf8').includes('plumbline context')) {
+      findings.push({
+        level: 'warn',
+        what: 'Claude Code SessionStart hook is not wired, so the digest is not injected automatically',
+        fix: 'run "plumb init"',
+      });
+    }
+  }
+
+  if (config.gates.length === 0) {
+    findings.push({
+      level: 'warn',
+      what: 'no verification gates configured, so "done" cannot be proven mechanically',
+      fix: 'add gates to plumbline.config.json, e.g. {"name":"tests","command":["npm","test"]}',
+    });
+  }
+
+  return { findings, surface };
+}
+
+/** Execute configured gates. No shell: argv arrays only. */
+export async function runGates(paths, config, { timeoutMs = 900_000 } = {}) {
+  const results = [];
+  for (const gate of config.gates) {
+    const [program, ...args] = gate.command;
+    const started = Date.now();
+    try {
+      const { stdout, stderr } = await run(program, args, {
+        cwd: paths.root,
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        shell: false,
+      });
+      results.push({
+        gate: gate.name,
+        command: gate.command,
+        ok: true,
+        ms: Date.now() - started,
+        tail: tail(`${stdout}${stderr}`),
+      });
+    } catch (error) {
+      results.push({
+        gate: gate.name,
+        command: gate.command,
+        ok: false,
+        ms: Date.now() - started,
+        code: error.code ?? null,
+        tail: tail(`${error.stdout ?? ''}${error.stderr ?? ''}${error.message ?? ''}`),
+      });
+    }
+  }
+  return results;
+}
+
+function tail(text, lines = 12) {
+  return text.split('\n').filter(Boolean).slice(-lines).join('\n');
+}

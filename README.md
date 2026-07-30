@@ -1,0 +1,189 @@
+# Plumbline
+
+**Governance for autonomous AI coding agents. True by construction.**
+
+> A plumb line does not remember which way is down. It measures, every time you
+> hang it. Agents should read their rules the same way.
+
+Plumbline installs a two-layer rule surface into any repository, injects it into
+every AI session automatically, and gives long unattended runs the checkpoints,
+budgets, and auto-resume they need to survive a night without you.
+
+It works with the tools you already use — Claude Code, Cursor, Codex CLI, Kimi,
+Gemini CLI — because everything it writes is plain files any of them can read.
+No daemon, no database, no cloud, no runtime dependencies.
+
+## Install
+
+```bash
+npx plumbline init
+```
+
+That's the whole integration. It works on a fresh repository and on a
+twelve-year-old one: existing `AGENTS.md`, `CLAUDE.md`, and tool settings are
+**merged, never overwritten** — Plumbline only ever edits the region between its
+own markers.
+
+```bash
+npx plumbline check     # is this project actually governed?
+npx plumbline dash      # open the dashboard
+```
+
+## What you get
+
+```
+plumbline.config.json      the switches — yours alone
+.plumbline/
+  core/                    10 managed rules: universal agent governance
+  project/                 your rules: stack, domain, conventions
+  WORKFLOW.md              how autonomous work is governed here
+  runs/                    one directory per run: checkpoint, journal, ledger
+AGENTS.md  CLAUDE.md  .cursor/rules/  .claude/settings.json   (bridges + hooks)
+```
+
+### Two layers that never collide
+
+| | `.plumbline/core/` | `.plumbline/project/` |
+|---|---|---|
+| Owned by | Plumbline | **you** |
+| Content | universal governance | your stack, domain, conventions |
+| On `plumb upgrade` | replaced | **untouched** |
+
+This is the part most harnesses get wrong. Mixing vendor policy with project
+policy means the first upgrade forces you to choose between staying stale and
+losing your own rules. Here, upgrading is safe by construction — and `plumb
+check` tells you if someone hand-edited a managed file.
+
+### Rules that are actually read
+
+The managed layer covers golden rules, work process and capability discovery,
+prompt refinement, orchestration and the organizational delegation model,
+budget and model routing, runs and resume, the owner-attention protocol,
+verification, security and privacy, and a failure playbook.
+
+They reach the agent by **mechanism, not politeness**: `plumb context` prints a
+compact session digest, and `plumb init` wires it into a `SessionStart` hook so
+it fires on startup, on resume, and after compaction — the three moments when
+remembered rules go stale.
+
+```
+PLUMBLINE GOVERNANCE — project: acme-api | mode: agentic | watchdog: on
+
+Agentic mode is ACTIVE and governs this entire session. Read
+.plumbline/WORKFLOW.md now, before non-trivial work.
+
+MANDATORY, EVERY SESSION (read from disk, never from memory):
+  - Core rules (managed, do not edit): .plumbline/core/
+  …
+UNFINISHED RUNS — resume from the checkpoint, do not restart:
+  - 20260730-export-fix (parked, 3 done / 4 left) Keep speaker labels
+      [A1] AWAITING OWNER: Ship DOCX first, or SRT?
+```
+
+## Long runs that survive the night
+
+```bash
+plumb run new export-fix --goal "Exports keep their labels" --ticket ACME-412
+plumb watch 20260730-export-fix -- codex exec
+```
+
+`plumb run new` creates a run directory whose `checkpoint.md` a stranger could
+resume from. `plumb watch` supervises the agent from outside: when the tool
+refuses with a usage limit, the watchdog parses the reset time, waits past it
+with jitter, and relaunches with a cold-start prompt that re-reads the rules and
+the checkpoint. Bounded restarts, one crash retry, then it escalates instead of
+looping.
+
+It also **refuses permission-bypass flags and shell wrappers**. An unattended
+run at 3am is precisely when a scoped permission policy matters most.
+
+When budget reaches the wind-down threshold (default 80%), the run stops
+spawning work, finishes or checkpoints what is in flight, and notes it. Hitting
+100% then costs you one unit of uncommitted progress instead of a night.
+
+## When it needs you
+
+Three levels, and the run behaves differently for each: **A0** is a note and work
+continues; **A1** parks one thread and keeps every independent thread moving;
+**A2** checkpoints and stops. Every escalation states the decision as a question
+and carries a recommendation — an escalation without one just moves your work
+onto the owner.
+
+## The dashboard
+
+```bash
+plumb dash
+```
+
+Local, loopback-only, and **read-only** — configuration stays yours, on disk. A
+dashboard that could flip the mode switch would defeat the point of an
+owner-controlled switch. It shows live run progress, budget meters against the
+wind-down threshold, anything awaiting you, the configuration in force, your
+rule documents, statistics, and whether an upgrade is available. Light, dark,
+and system themes.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `plumb init` | install or repair governance (merge-safe) |
+| `plumb context` | print the session digest — what hooks call |
+| `plumb check [--gates]` | verify the surface; optionally run your gates |
+| `plumb doctor` | environment, tool wiring, switches, unfinished runs |
+| `plumb status` | runs, spend, anything awaiting you |
+| `plumb run new\|show\|gate` | manage run directories |
+| `plumb watch <runId> -- <cmd>` | supervise an unattended run |
+| `plumb dash` | the dashboard |
+| `plumb upgrade` | refresh the managed layer, keep yours |
+
+## Configuration
+
+`plumbline.config.json` — the only file that changes behavior, and agents are
+told to read it but never edit it:
+
+```json
+{
+  "projectName": "acme-api",
+  "mode": "agentic",
+  "watchdog": "on",
+  "budgets": { "maxCostUsd": 25, "maxHours": 8, "maxIterations": 40, "windDownPct": 80 },
+  "gates": [{ "name": "tests", "command": ["npm", "test"] }],
+  "tools": { "claude": true, "cursor": true, "codex": true, "gemini": false }
+}
+```
+
+`mode: regular` returns tools to ordinary assistant behavior while keeping the
+rule surface mandatory. A missing or malformed config **fails safe to the
+stricter setting** — the safe failure for a governance harness is more
+governance, not less. Gate commands are argv arrays run without a shell, and a
+gate that tries to wrap one is rejected.
+
+## Upgrading
+
+```bash
+npx plumbline upgrade
+```
+
+Replaces `.plumbline/core/`, rewires entrypoints, and reports every change.
+Never touches `.plumbline/project/` or your config. Run `plumb check`
+afterwards.
+
+## Requirements
+
+Node.js 20.11 or newer. No runtime dependencies.
+
+## Documentation
+
+- [Philosophy](PHILOSOPHY.md) — why it works this way
+- [Getting started](docs/getting-started.md)
+- [Configuration](docs/configuration.md)
+- [Rule layers and customization](docs/rules.md)
+- [Runs, checkpoints, and resume](docs/runs.md)
+- [Dashboard](docs/dashboard.md)
+- [Upgrading](docs/upgrading.md)
+- [Tool integration](docs/tools.md)
+- [Security model](docs/security.md)
+
+## License
+
+MIT © Numan Ibn Mazid

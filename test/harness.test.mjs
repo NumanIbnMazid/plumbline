@@ -1,0 +1,389 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
+import { checkInstall } from '../src/lib/check.mjs';
+import { sessionDigest } from '../src/lib/context.mjs';
+import { buildState } from '../src/lib/dash.mjs';
+import { install, upgrade } from '../src/lib/install.mjs';
+import { projectPaths } from '../src/lib/paths.mjs';
+import { createRun, listRuns, parseAttention, parseCheckpoint, writeAttention } from '../src/lib/runs.mjs';
+import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
+import { upsertBlock } from '../src/lib/bridges.mjs';
+
+const PKG = fileURLToPath(new URL('..', import.meta.url));
+const temps = [];
+
+function scratch() {
+  const dir = mkdtempSync(join(tmpdir(), 'plumbline-test-'));
+  temps.push(dir);
+  mkdirSync(join(dir, '.git'), { recursive: true });
+  return dir;
+}
+
+after(() => {
+  for (const dir of temps) {
+    try {
+      execFileSync('rm', ['-rf', dir]);
+    } catch {
+      /* best effort */
+    }
+  }
+});
+
+describe('config', () => {
+  it('fails safe to the stricter setting on bad input', () => {
+    const config = normalizeConfig({ mode: 'wide-open', watchdog: 'maybe' });
+    assert.equal(config.mode, 'agentic');
+    assert.equal(config.watchdog, 'on');
+    assert.equal(config.degraded, true);
+    assert.equal(config.problems.length, 2);
+  });
+
+  it('treats a missing config as agentic rather than unrestricted', () => {
+    const config = readConfig(join(scratch(), 'nope.json'));
+    assert.equal(config.mode, 'agentic');
+    assert.equal(config.watchdog, 'on');
+  });
+
+  it('rejects a gate that wraps a shell', () => {
+    const config = normalizeConfig({ gates: [{ name: 'sneaky', command: ['bash', '-c', 'rm -rf /'] }] });
+    assert.equal(config.gates.length, 0);
+    assert.match(config.problems.join(' '), /may not wrap a shell/);
+  });
+
+  it('keeps a well-formed gate', () => {
+    const config = normalizeConfig({ gates: [{ name: 'tests', command: ['npm', 'test'] }] });
+    assert.deepEqual(config.gates, [{ name: 'tests', command: ['npm', 'test'] }]);
+  });
+
+  it('clamps a nonsensical wind-down threshold', () => {
+    const config = normalizeConfig({ budgets: { windDownPct: 500 } });
+    assert.equal(config.budgets.windDownPct, 100);
+  });
+});
+
+describe('install', () => {
+  it('installs both rule layers and wires entrypoints', () => {
+    const root = scratch();
+    const result = install(root);
+    assert.ok(result.surface.coreCount >= 10, 'core rules installed');
+    assert.ok(result.surface.projectCount >= 3, 'project starters installed');
+    assert.ok(existsSync(join(root, 'AGENTS.md')));
+    assert.ok(existsSync(join(root, 'CLAUDE.md')));
+    assert.ok(readFileSync(join(root, '.claude', 'settings.json'), 'utf8').includes('plumbline context'));
+    assert.equal(checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json'))).findings.filter((f) => f.level === 'error').length, 0);
+  });
+
+  it('never clobbers an existing AGENTS.md or settings file', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'AGENTS.md'), '# Mine\n\nHouse style: tabs.\n');
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(
+      join(root, '.claude', 'settings.json'),
+      JSON.stringify({ env: { MINE: '1' }, hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }),
+    );
+    install(root);
+    const agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+    assert.match(agents, /House style: tabs/);
+    assert.match(agents, /plumbline:begin/);
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
+    assert.deepEqual(settings.env, { MINE: '1' });
+    assert.ok(settings.hooks.PreToolUse, 'existing hook preserved');
+    assert.ok(JSON.stringify(settings.hooks.SessionStart).includes('plumbline context'));
+  });
+
+  it('does not duplicate its hook when init runs twice', () => {
+    const root = scratch();
+    install(root);
+    install(root);
+    const settings = readFileSync(join(root, '.claude', 'settings.json'), 'utf8');
+    assert.equal(settings.split('plumbline context').length - 1, 1);
+    assert.equal(readFileSync(join(root, 'AGENTS.md'), 'utf8').split('plumbline:begin').length - 1, 1);
+  });
+
+  it('upgrade restores managed rules and preserves the project layer', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const mine = join(paths.project, '90-mine.md');
+    writeFileSync(mine, '# My rule\n');
+    writeFileSync(join(paths.core, '00-golden-rules.md'), 'tampered\n');
+    writeFileSync(paths.config, JSON.stringify({ projectName: 'keepme', mode: 'regular' }));
+
+    const result = upgrade(root);
+    assert.match(readFileSync(join(paths.core, '00-golden-rules.md'), 'utf8'), /Golden rules/);
+    assert.ok(existsSync(mine), 'project rule survived');
+    assert.equal(readConfig(paths.config).mode, 'regular', 'config untouched');
+    assert.ok(result.to);
+  });
+
+  it('reports a hand-edited managed rule as drift', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    writeFileSync(join(paths.core, '40-budget.md'), '# edited\n');
+    const findings = checkInstall(paths, readConfig(paths.config)).findings;
+    assert.ok(findings.some((f) => /was hand-edited/.test(f.what)));
+  });
+});
+
+describe('bridges', () => {
+  it('replaces only the managed block on repeat writes', () => {
+    const dir = scratch();
+    const file = join(dir, 'AGENTS.md');
+    writeFileSync(file, 'top matter\n');
+    upsertBlock(file, 'first');
+    upsertBlock(file, 'second');
+    const text = readFileSync(file, 'utf8');
+    assert.match(text, /top matter/);
+    assert.match(text, /second/);
+    assert.doesNotMatch(text, /first/);
+    assert.equal(text.split('plumbline:begin').length - 1, 1);
+  });
+
+  it('refuses to merge invalid JSON rather than overwriting it', () => {
+    const root = scratch();
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'settings.json'), '{ not json');
+    assert.throws(() => install(root), /not valid JSON/);
+  });
+});
+
+describe('runs', () => {
+  it('requires a goal, a valid slug, and a known mode', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    assert.throws(() => createRun(paths, { slug: 'Bad Slug', goal: 'x' }), /kebab-case/);
+    assert.throws(() => createRun(paths, { slug: 'ok', goal: '' }), /needs a goal/);
+    assert.throws(() => createRun(paths, { slug: 'ok', goal: 'x', mode: 'M9' }), /M0, M1, or M2/);
+  });
+
+  it('creates the documented layout and reads it back', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'export-fix', goal: 'Keep labels', ticket: 'D-1' });
+    for (const file of ['manifest.json', 'checkpoint.md', 'journal.md', 'budget.jsonl', 'verification.jsonl']) {
+      assert.ok(existsSync(join(dir, file)), `${file} created`);
+    }
+    assert.ok(!existsSync(join(dir, 'ATTENTION.md')), 'no attention file until needed');
+    const runs = listRuns(paths);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].runId, runId);
+    assert.equal(runs[0].state, 'active');
+  });
+
+  it('counts checkpoint progress per section', () => {
+    const progress = parseCheckpoint(
+      ['## Done', '- a', '- b', '## In flight', '- c', '## Not started', '- d', '- e', '- f'].join('\n'),
+    );
+    assert.deepEqual(progress, { done: 2, inflight: 1, notStarted: 3 });
+  });
+
+  it('parks on A1 and stops on A2', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'parked', goal: 'g' });
+    writeAttention(dir, { level: 'A1', question: 'Which format first?', why: 'w', needed: 'pick one' });
+    assert.equal(listRuns(paths)[0].state, 'parked');
+    writeAttention(dir, { level: 'A2', question: 'Unsafe to continue', why: 'w', needed: 'decide' });
+    assert.equal(listRuns(paths)[0].state, 'stopped');
+    const entries = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'));
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].level, 'A1');
+    assert.equal(entries[0].question, 'Which format first?');
+    assert.equal(entries[0].needed, 'pick one');
+  });
+});
+
+describe('session digest', () => {
+  it('names both rule layers and demands the workflow in agentic mode', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const digest = sessionDigest(paths, readConfig(paths.config));
+    assert.match(digest, /mode: agentic \| watchdog: on/);
+    assert.match(digest, /Agentic mode is ACTIVE/);
+    assert.match(digest, /00-golden-rules\.md/);
+    assert.match(digest, /Project rules/);
+  });
+
+  it('softens for regular mode but keeps the rules mandatory', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const digest = sessionDigest(paths, normalizeConfig({ mode: 'regular' }));
+    assert.match(digest, /Regular mode/);
+    assert.match(digest, /MANDATORY, EVERY SESSION/);
+  });
+
+  it('surfaces an unfinished run and its blocking question', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'wip', goal: 'Finish the thing' });
+    writeAttention(dir, { level: 'A1', question: 'Ship now?', why: 'w', needed: 'yes or no' });
+    const digest = sessionDigest(paths, readConfig(paths.config));
+    assert.match(digest, /UNFINISHED RUNS/);
+    assert.match(digest, /AWAITING OWNER: Ship now\?/);
+  });
+
+  it('tells an ungoverned project what to run', () => {
+    const root = scratch();
+    const digest = sessionDigest(projectPaths(root), readConfig(join(root, 'plumbline.config.json')));
+    assert.match(digest, /NO RULES INSTALLED/);
+  });
+});
+
+describe('watchdog', () => {
+  it('parses reset times, rolling past times to tomorrow', () => {
+    const now = new Date('2026-07-30T10:00:00');
+    assert.equal(new Date(parseResetAt('limit reached · resets 3pm', now)).getHours(), 15);
+    assert.equal(new Date(parseResetAt('resets at 15:30', now)).getMinutes(), 30);
+    const tomorrow = new Date(parseResetAt('resets 9am', now));
+    assert.equal(tomorrow.getDate(), 31, 'a past time means tomorrow');
+    assert.equal(parseResetAt('no time here', now), null);
+  });
+
+  it('refuses bypass flags and shell wrappers', () => {
+    assert.throws(() => assertSafeCommand(['claude', '--dangerously-skip-permissions']), /permission bypass/);
+    assert.throws(() => assertSafeCommand(['bash', '-c', 'x']), /pass the agent program/);
+    assert.throws(() => assertSafeCommand([]), /explicit agent command/);
+    assert.doesNotThrow(() => assertSafeCommand(['codex', 'exec']));
+  });
+
+  it('resumes after a usage limit and succeeds on the retry', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'limited', goal: 'Survive a limit' });
+
+    // A fake agent: first call reports a usage limit, second call succeeds.
+    const counter = join(dir, 'attempts.txt');
+    const agent = join(root, 'fake-agent.mjs');
+    writeFileSync(
+      agent,
+      [
+        "import { appendFileSync, existsSync, readFileSync } from 'node:fs';",
+        `const counter = ${JSON.stringify(counter)};`,
+        "const seen = existsSync(counter) ? readFileSync(counter, 'utf8').trim().split('\\n').length : 0;",
+        "appendFileSync(counter, 'attempt\\n');",
+        'if (seen === 0) {',
+        "  process.stdout.write('Claude usage limit reached · resets 3pm\\n');",
+        '  process.exit(1);',
+        '}',
+        "process.stdout.write('done\\n');",
+        'process.exit(0);',
+      ].join('\n'),
+    );
+
+    const logs = [];
+    const code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
+      resetMarginMs: 0,
+      jitterMaxMs: 0,
+      minWaitMs: 5,
+      now: () => new Date('2026-07-30T14:59:59'),
+      random: () => 0,
+      log: (line) => logs.push(line),
+    });
+
+    assert.equal(code, 0, 'watchdog reported durable success');
+    assert.equal(readFileSync(counter, 'utf8').trim().split('\n').length, 2, 'agent ran twice');
+    assert.match(logs.join('\n'), /usage limit hit/);
+    assert.match(readFileSync(join(dir, 'journal.md'), 'utf8'), /usage limit/);
+    assert.match(readFileSync(join(dir, 'agent-output.log'), 'utf8'), /usage limit reached/);
+  });
+
+  it('stops with an A2 after repeated non-limit failures', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'broken', goal: 'Fail twice' });
+    const agent = join(root, 'always-fails.mjs');
+    writeFileSync(agent, "process.stderr.write('boom\\n'); process.exit(2);\n");
+
+    const code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
+      minWaitMs: 5,
+      log: () => {},
+    });
+    assert.equal(code, 3);
+    const attention = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'));
+    assert.equal(attention[0].level, 'A2');
+    assert.equal(listRuns(paths)[0].state, 'stopped');
+  });
+
+  it('refuses to relaunch a run already stopped for attention', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'halted', goal: 'g' });
+    writeAttention(dir, { level: 'A2', question: 'stop', why: 'w', needed: 'decide' });
+    await assert.rejects(
+      watch(paths, readConfig(paths.config), runId, [process.execPath, '-e', 'process.exit(0)'], { log: () => {} }),
+      /owner attention/,
+    );
+  });
+});
+
+describe('dashboard state', () => {
+  it('shapes the payload the front-end expects', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    writeFileSync(
+      paths.config,
+      JSON.stringify({ projectName: 'demo', gates: [{ name: 'tests', command: ['npm', 'test'] }] }),
+    );
+    const config = readConfig(paths.config);
+    createRun(paths, { slug: 'shape', goal: 'Check the shape', ticket: 'D-2' });
+    const state = buildState(paths, config);
+
+    assert.equal(state.config.projectName, 'demo');
+    assert.equal(state.config.mode, 'agentic');
+    assert.ok(state.config.rules.core >= 10);
+    assert.ok(state.config.rules.project >= 3);
+    assert.equal(state.runs.length, 1);
+    assert.equal(state.runs[0].ticket, 'D-2');
+    assert.ok(state.runs[0].progress, 'progress present');
+    assert.ok(state.runs[0].budget, 'budget present');
+    assert.ok(Array.isArray(state.runs[0].attention));
+    assert.equal(state.runs[0].dir, undefined, 'absolute paths are not exposed');
+    assert.ok(state.docs.some((doc) => doc.path.endsWith('WORKFLOW.md')));
+    assert.ok(state.stats.runs7d >= 1);
+    assert.ok(state.version.current);
+  });
+});
+
+describe('cli', () => {
+  const bin = join(PKG, 'bin', 'plumb.mjs');
+  const run = (args, cwd) => execFileSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8' });
+
+  it('prints the version and help without a project', () => {
+    assert.match(run(['version'], PKG), /\d+\.\d+\.\d+/);
+    assert.match(run(['help'], PKG), /governance harness/);
+  });
+
+  it('init, check, context, run, and status all work end to end', () => {
+    const root = scratch();
+    assert.match(run(['init'], root), /installed in/);
+    assert.match(run(['check'], root), /gates|OK/);
+    assert.match(run(['context'], root), /PLUMBLINE GOVERNANCE/);
+    assert.match(run(['run', 'new', 'cli-demo', '--goal', 'Prove the CLI works'], root), /Created run/);
+    const status = run(['status'], root);
+    assert.match(status, /cli-demo/);
+    assert.match(status, /Prove the CLI works/);
+  });
+
+  it('exits non-zero when governance is missing', () => {
+    const root = scratch();
+    assert.throws(() => run(['check'], root), /status 1|Command failed/);
+  });
+});

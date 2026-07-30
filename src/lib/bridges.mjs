@@ -1,0 +1,141 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+export const BEGIN = '<!-- plumbline:begin — managed block, edits here are overwritten -->';
+export const END = '<!-- plumbline:end -->';
+
+/**
+ * Insert or replace the managed block inside a file we do not own.
+ *
+ * Integrating into an existing project means every root file may already carry
+ * the owner's words. We only ever touch the region between our markers; if the
+ * file exists and has no markers, the block is appended and the existing text
+ * is left exactly as it was.
+ */
+export function upsertBlock(file, block) {
+  const managed = `${BEGIN}\n${block.trimEnd()}\n${END}\n`;
+  if (!existsSync(file)) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, managed);
+    return 'created';
+  }
+  const current = readFileSync(file, 'utf8');
+  const start = current.indexOf(BEGIN);
+  const end = current.indexOf(END);
+  if (start !== -1 && end !== -1 && end > start) {
+    const next = `${current.slice(0, start)}${managed}${current.slice(end + END.length).replace(/^\n/, '')}`;
+    if (next === current) return 'unchanged';
+    writeFileSync(file, next);
+    return 'updated';
+  }
+  const separator = current.endsWith('\n') ? '\n' : '\n\n';
+  writeFileSync(file, `${current}${separator}${managed}`);
+  return 'appended';
+}
+
+export function bridgeBlock({ home, tool }) {
+  const readingChain = [
+    `1. \`${home}/core/\` — the managed rule surface. Read every file; they apply together.`,
+    `2. \`${home}/project/\` — this project's own rules (stack, domain, conventions).`,
+    `3. \`${home}/WORKFLOW.md\` — how autonomous and long-running work is governed.`,
+    `4. \`plumbline.config.json\` — current mode, watchdog state, budgets, gates. Read it; never edit it.`,
+  ];
+  const preamble =
+    tool === 'claude'
+      ? 'Claude Code entry point.'
+      : tool === 'cursor'
+        ? 'Cursor rule bridge.'
+        : 'Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any tool that reads AGENTS.md).';
+
+  return [
+    '## Governance (Plumbline)',
+    '',
+    `${preamble} This block is a bridge: the rules live in the files below.`,
+    'Read them from disk at the start of every session and after every resume or',
+    'compaction. Never act on a remembered version of a rule.',
+    '',
+    ...readingChain,
+    '',
+    'Print the current session digest at any time:',
+    '',
+    '```bash',
+    'npx plumbline context',
+    '```',
+    '',
+    'Non-negotiable regardless of task: no unauthorized bypassing of hooks,',
+    'branch protection, or permission checks; no secrets or private data in',
+    'git; report a check as passing only when its command ran here and',
+    'succeeded; escalate owner-gated decisions instead of guessing.',
+  ].join('\n');
+}
+
+const CLAUDE_HOOK = 'npx plumbline context';
+
+export function wireClaude(root) {
+  const file = join(root, '.claude', 'settings.json');
+  const settings = readJson(file) ?? {};
+  settings.hooks ??= {};
+  const sessionStart = Array.isArray(settings.hooks.SessionStart)
+    ? settings.hooks.SessionStart
+    : [];
+  const already = JSON.stringify(sessionStart).includes('plumbline context');
+  if (!already) {
+    sessionStart.push({ hooks: [{ type: 'command', command: CLAUDE_HOOK }] });
+  }
+  settings.hooks.SessionStart = sessionStart;
+  writeJson(file, settings);
+  return already ? 'unchanged' : 'wired';
+}
+
+export function wireGemini(root) {
+  const file = join(root, '.gemini', 'settings.json');
+  const settings = readJson(file) ?? {};
+  const context = settings.context ?? {};
+  const names = new Set(Array.isArray(context.fileName) ? context.fileName : []);
+  names.add('AGENTS.md');
+  settings.context = { ...context, fileName: [...names] };
+  settings.hooks ??= {};
+  const sessionStart = Array.isArray(settings.hooks.SessionStart)
+    ? settings.hooks.SessionStart
+    : [];
+  if (!JSON.stringify(sessionStart).includes('plumbline context')) {
+    sessionStart.push({
+      hooks: [{ name: 'plumbline-governance', type: 'command', command: CLAUDE_HOOK, timeout: 10000 }],
+    });
+  }
+  settings.hooks.SessionStart = sessionStart;
+  writeJson(file, settings);
+  return 'wired';
+}
+
+export function wireCursor(root, home) {
+  const file = join(root, '.cursor', 'rules', 'plumbline.mdc');
+  mkdirSync(dirname(file), { recursive: true });
+  const body = [
+    '---',
+    'description: Discover this project\'s canonical agent rules',
+    'alwaysApply: true',
+    '---',
+    '',
+    bridgeBlock({ home, tool: 'cursor' }),
+    '',
+  ].join('\n');
+  writeFileSync(file, body);
+  return 'wired';
+}
+
+function readJson(file) {
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new Error(
+      `${file} is not valid JSON, so it cannot be merged safely. Fix or move it, then rerun. (${error.message})`,
+    );
+  }
+}
+
+function writeJson(file, value) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+}

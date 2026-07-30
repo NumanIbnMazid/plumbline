@@ -1,0 +1,84 @@
+# Orchestration and delegation
+
+Managed by Plumbline.
+
+## Tiers — use the smallest that fits
+
+| Tier | Shape | Use when | Hard limits |
+|---|---|---|---|
+| **T0** | one agent, one context | a single focused change | — |
+| **T1** | parent plus parallel workers | independent research, review, or search fan-out | nesting depth ≤ 2; results merged by the parent |
+| **T2** | scripted loop | mechanical batches with objective done-criteria: migrations, coverage backfill, lint debt, dependency bumps | max iterations **and** max cost **and** max wall-clock, all set; completion promise; circuit breaker |
+| **T3** | spec-driven units, one worktree each, merge queue | a large multi-unit change with a written spec | units minimise file overlap; evicted units re-enter with conflict context |
+
+Escalating a tier multiplies both cost and failure modes. Most work is T0 or T1.
+
+## Loop safety (T2) — all five, every time
+
+1. **Completion promise.** A fixed string the agent emits only when the backlog
+   is genuinely finished. Exit after at least two consecutive promises: one
+   premature promise must not end the run.
+2. **Ceilings.** Maximum iterations, cost, and wall-clock. A loop without a
+   ceiling is a defect, not a configuration choice.
+3. **Circuit breaker.** Three consecutive iterations with no new passing state —
+   same failure, no diff, or shrinking tests — stop and escalate. Never retry
+   an identical failure blindly; feed the failure context forward or stop.
+4. **Context bridge.** Each iteration starts fresh, so progress lives in the
+   checkpoint file, never in the loop's memory.
+5. **Per-iteration verification.** An iteration that leaves the tree red fixes
+   it or reverts before the next one starts.
+
+## Parallel implementation (T3)
+
+- Decompose into few, cohesive units. Declare a dependency only where a real
+  code dependency exists. Tests ship inside the same unit as the code.
+- One worktree per unit. Units touching the same files land sequentially;
+  others may land in parallel.
+- Merge queue: rebase onto the integration branch, run the gates, then land or
+  evict. An eviction captures the conflict and test context for the re-run.
+- Tier the pipeline depth: trivial units skip research and review; large units
+  get a plan and an independent review.
+
+## The organizational model — own the task from the root
+
+Treat any T1–T3 effort as a small company assembled for one piece of work. Each
+role exists **only because it produces a distinct artifact**.
+
+| Role | Here | Artifact |
+|---|---|---|
+| CEO / board | **the owner** — goals, budgets, every gated decision | prompts, approvals, decisions |
+| Engineering lead | **the orchestrator** — exactly one accountable parent per run: refines the prompt, plans, staffs, integrates, reports | plan, checkpoint, status report |
+| Researcher | read-only exploration workers | findings, with citations to code and docs |
+| Staff engineer | implementers, one per unit or worktree | a branch that passes its gate |
+| Design / UX | design-lens reviewers on user-facing work | reviewed states, both themes where relevant |
+| QA | verification workers | executed gate evidence |
+| Review board | independent reviewers, never the author; multiple lenses on risky work | written verdicts |
+| Operations | the machinery itself: gates, checkpoints, watchdog | green gates, live run state |
+| Finance | the budget ledger and ceilings | spend records, wind-down at threshold |
+
+Rules that keep it honest:
+
+- **Delegate artifacts, not meetings.** A worker returns a file: a plan, a diff,
+  findings, a verdict. Exchange of artifacts *is* the discussion. No simulated
+  standups, debates, or personas chatting — that burns budget and produces
+  nothing reviewable.
+- **Decisions follow evidence.** Disagreement is settled by tests,
+  measurements, or specification text. If evidence cannot settle it, it is an
+  owner decision, not a vote among models.
+- **Report up one chain.** Workers report to the orchestrator through files;
+  the orchestrator reports to the owner. There is no other executive summary.
+- **Depth ≤ 2.** Orchestrator, then workers. Middle management multiplies cost
+  and loses context without producing an artifact.
+- **No department without a deliverable.** Finance and operations exist here as
+  machinery, not as staffed agents. Never spawn an agent whose only output is
+  commentary.
+- **Review independence is structural.** The reviewer must not be the author.
+  Self-review is not review.
+
+## Explicitly rejected
+
+Swarm frameworks built on consensus protocols, trust scoring, and dozens of
+simultaneous personas. Independent audits of the popular implementations found
+most of that surface non-functional, and it adds exactly the debugging burden an
+unattended run cannot absorb. Keep the useful ideas — role separation, file
+based memory, cost ledgers — as plain files and plain scripts any tool can read.

@@ -1,0 +1,267 @@
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+export function stamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  );
+}
+
+export function dayStamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
+}
+
+export function createRun(paths, { slug, ticket = '', goal = '', mode = 'M2', ceilings }) {
+  if (!SLUG.test(slug)) {
+    throw new Error('run slug must be lowercase kebab-case, e.g. export-hardening');
+  }
+  if (!['M0', 'M1', 'M2'].includes(mode)) {
+    throw new Error('run mode must be M0, M1, or M2');
+  }
+  if (!goal.trim()) {
+    throw new Error('a run needs a goal — an unnamed run cannot be resumed by a stranger');
+  }
+  const runId = `${dayStamp()}-${slug}`;
+  const dir = join(paths.runs, runId);
+  if (existsSync(dir)) {
+    throw new Error(`run already exists: ${runId} (pick another slug)`);
+  }
+  mkdirSync(dir, { recursive: true });
+
+  const manifest = {
+    runId,
+    mode,
+    ticket,
+    goal,
+    started: stamp(),
+    ceilings: {
+      maxCostUsd: ceilings?.maxCostUsd ?? 25,
+      maxHours: ceilings?.maxHours ?? 8,
+      maxIterations: ceilings?.maxIterations ?? 40,
+    },
+    windDownAtPct: ceilings?.windDownPct ?? 80,
+    models: { planningReview: 'frontier', implementation: 'mid', mechanical: 'cheap' },
+  };
+  writeFileSync(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+
+  writeFileSync(
+    join(dir, 'checkpoint.md'),
+    [
+      '## Goal',
+      `${goal}${ticket ? ` (${ticket})` : ''}`,
+      '',
+      '## Done',
+      '',
+      '## In flight',
+      '',
+      '## Not started',
+      '- (fill in during planning)',
+      '',
+      '## Assumptions',
+      '',
+      '## Resume here',
+      'Read the rule surface from disk, then take the first "Not started" item.',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(join(dir, 'journal.md'), `# Run journal — ${runId}\n${stamp()} run created (${mode})\n`);
+  writeFileSync(join(dir, 'budget.jsonl'), '');
+  writeFileSync(join(dir, 'verification.jsonl'), '');
+  return { runId, dir, manifest };
+}
+
+export function appendJournal(dir, line) {
+  appendFileSync(join(dir, 'journal.md'), `${stamp()} ${line}\n`);
+}
+
+export function appendBudget(dir, entry) {
+  appendFileSync(join(dir, 'budget.jsonl'), `${JSON.stringify({ ts: stamp(), ...entry })}\n`);
+}
+
+export function appendVerification(dir, entry) {
+  appendFileSync(join(dir, 'verification.jsonl'), `${JSON.stringify({ ts: stamp(), ...entry })}\n`);
+}
+
+function readJsonl(file) {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+}
+
+/** Count list items under each checkpoint heading. */
+export function parseCheckpoint(text) {
+  const sections = { Done: 0, 'In flight': 0, 'Not started': 0 };
+  let current = null;
+  for (const line of text.split('\n')) {
+    const heading = /^##\s+(.*)$/.exec(line);
+    if (heading) {
+      current = heading[1].trim();
+      continue;
+    }
+    if (current && current in sections && /^\s*(?:[-*]|\d+\.)\s+\S/.test(line)) {
+      if (/\(fill in during planning\)|\(nothing yet\)/.test(line)) continue;
+      sections[current] += 1;
+    }
+  }
+  return {
+    done: sections.Done,
+    inflight: sections['In flight'],
+    notStarted: sections['Not started'],
+  };
+}
+
+export function parseAttention(text) {
+  const entries = [];
+  const blocks = text.split(/^##\s+/m).slice(1);
+  for (const block of blocks) {
+    const header = /^\[(A[012])\]\s*(.*?)\s*(?:\s{2,}|\n)/.exec(block) ?? [];
+    const level = header[1];
+    if (!level) continue;
+    const field = (label) => {
+      const match = new RegExp(`^${label}:\\s*(.*)$`, 'm').exec(block);
+      return match ? match[1].trim() : '';
+    };
+    const tsMatch = /(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(block);
+    entries.push({
+      level,
+      question: (header[2] ?? '').trim(),
+      why: field('WHY IT MATTERS'),
+      recommendation: field('RECOMMENDATION'),
+      needed: field('NEEDED FROM YOU'),
+      ts: tsMatch ? tsMatch[1] : '',
+    });
+  }
+  return entries;
+}
+
+export function writeAttention(dir, entry) {
+  const body = [
+    `## [${entry.level}] ${entry.question}   ${stamp()}`,
+    `WHY IT MATTERS: ${entry.why}`,
+    `RECOMMENDATION: ${entry.recommendation ?? ''}`,
+    `ALTERNATIVES: ${entry.alternatives ?? ''}`,
+    `NEEDED FROM YOU: ${entry.needed}`,
+    `PARKED: ${entry.parked ?? ''}`,
+    `CONTINUING: ${entry.continuing ?? ''}`,
+    '',
+  ].join('\n');
+  appendFileSync(join(dir, 'ATTENTION.md'), `\n${body}`);
+}
+
+export function readRun(dir) {
+  const manifestFile = join(dir, 'manifest.json');
+  if (!existsSync(manifestFile)) return null;
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  } catch {
+    return null;
+  }
+  const checkpointFile = join(dir, 'checkpoint.md');
+  const progress = existsSync(checkpointFile)
+    ? parseCheckpoint(readFileSync(checkpointFile, 'utf8'))
+    : { done: 0, inflight: 0, notStarted: 0 };
+
+  const budgetLines = readJsonl(join(dir, 'budget.jsonl'));
+  const spentUsd = budgetLines.reduce((sum, line) => sum + (Number(line.costUsd) || 0), 0);
+  const tokens = budgetLines.reduce((sum, line) => sum + (Number(line.tokens) || 0), 0);
+  const ceiling = Number(manifest?.ceilings?.maxCostUsd) || 0;
+  const pct = ceiling > 0 ? Math.min(100, (spentUsd / ceiling) * 100) : 0;
+
+  const attentionFile = join(dir, 'ATTENTION.md');
+  const attention = existsSync(attentionFile)
+    ? parseAttention(readFileSync(attentionFile, 'utf8'))
+    : [];
+
+  const gates = readJsonl(join(dir, 'verification.jsonl')).map((line) => ({
+    gate: line.gate ?? 'gate',
+    ok: line.ok === true,
+    ts: line.ts ?? '',
+  }));
+
+  const complete = existsSync(join(dir, 'completion.json'));
+  const state = complete
+    ? 'complete'
+    : attention.some((entry) => entry.level === 'A2')
+      ? 'stopped'
+      : attention.length > 0
+        ? 'parked'
+        : 'active';
+
+  let lastActivity = manifest.started ?? '';
+  for (const name of ['journal.md', 'checkpoint.md', 'budget.jsonl', 'ATTENTION.md']) {
+    const file = join(dir, name);
+    if (!existsSync(file)) continue;
+    const mtime = stamp(statSync(file).mtime);
+    if (mtime > lastActivity) lastActivity = mtime;
+  }
+
+  return {
+    runId: manifest.runId,
+    mode: manifest.mode,
+    ticket: manifest.ticket ?? '',
+    goal: manifest.goal ?? '',
+    started: manifest.started ?? '',
+    state,
+    progress,
+    budget: { spentUsd: Number(spentUsd.toFixed(2)), pct: Number(pct.toFixed(1)), tokens },
+    attention,
+    gates,
+    lastActivity,
+    dir,
+  };
+}
+
+export function listRuns(paths) {
+  if (!existsSync(paths.runs)) return [];
+  return readdirSync(paths.runs)
+    .map((name) => readRun(join(paths.runs, name)))
+    .filter(Boolean)
+    .sort((a, b) => (a.runId < b.runId ? 1 : -1));
+}
+
+export function runStats(runs, now = new Date()) {
+  const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const recent = runs.filter((run) => {
+    const started = new Date((run.started ?? '').replace(' ', 'T'));
+    return !Number.isNaN(started.getTime()) && started >= cutoff;
+  });
+  const gates = recent.flatMap((run) => run.gates);
+  const passed = gates.filter((gate) => gate.ok).length;
+  return {
+    runs7d: recent.length,
+    resumes7d: recent.reduce((sum, run) => sum + (run.resumes ?? 0), 0),
+    spendUsd7d: Number(recent.reduce((sum, run) => sum + run.budget.spentUsd, 0).toFixed(2)),
+    gatePassRate: gates.length ? Number((passed / gates.length).toFixed(2)) : null,
+    attentionOpen: runs.filter((run) => run.attention.length > 0).length,
+  };
+}
+
+export function findRun(paths, runId) {
+  const dir = join(paths.runs, runId);
+  const run = readRun(dir);
+  if (!run) throw new Error(`no run named ${runId} under ${paths.runs}`);
+  return run;
+}

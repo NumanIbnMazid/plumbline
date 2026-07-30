@@ -1,0 +1,138 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { packageVersion } from './paths.mjs';
+
+export const MODES = ['agentic', 'regular'];
+export const SWITCHES = ['on', 'off'];
+
+export function defaultConfig(projectName) {
+  return {
+    plumbline: packageVersion(),
+    projectName,
+    mode: 'agentic',
+    watchdog: 'on',
+    budgets: {
+      maxCostUsd: 25,
+      maxHours: 8,
+      maxIterations: 40,
+      windDownPct: 80,
+    },
+    gates: [],
+    tools: { claude: true, cursor: true, codex: true, gemini: false },
+    dashboard: { port: 7317 },
+  };
+}
+
+/**
+ * Read config with fail-safe defaults. A missing, unreadable, or malformed
+ * config never unlocks the permissive path: mode falls back to `agentic` and
+ * the watchdog to `on`, because the safe failure for a governance harness is
+ * more governance, not less.
+ */
+export function readConfig(configPath) {
+  const fallback = { ...defaultConfig('unknown'), degraded: true, problems: [] };
+  let raw;
+  try {
+    raw = readFileSync(configPath, 'utf8');
+  } catch {
+    return { ...fallback, problems: ['config file missing'] };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return { ...fallback, problems: [`config is not valid JSON: ${error.message}`] };
+  }
+  return normalizeConfig(parsed);
+}
+
+export function normalizeConfig(input) {
+  const problems = [];
+  const base = defaultConfig(
+    typeof input?.projectName === 'string' && input.projectName.trim()
+      ? input.projectName.trim()
+      : 'unknown',
+  );
+
+  const mode = MODES.includes(input?.mode) ? input.mode : base.mode;
+  if (input?.mode !== undefined && !MODES.includes(input.mode)) {
+    problems.push(`unknown mode ${JSON.stringify(input.mode)}; using ${base.mode}`);
+  }
+
+  const watchdog = SWITCHES.includes(input?.watchdog) ? input.watchdog : base.watchdog;
+  if (input?.watchdog !== undefined && !SWITCHES.includes(input.watchdog)) {
+    problems.push(`unknown watchdog ${JSON.stringify(input.watchdog)}; using ${base.watchdog}`);
+  }
+
+  const budgets = { ...base.budgets };
+  for (const key of Object.keys(base.budgets)) {
+    const value = input?.budgets?.[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      problems.push(`budget ${key} must be a non-negative number; using ${budgets[key]}`);
+      continue;
+    }
+    budgets[key] = value;
+  }
+  if (budgets.windDownPct > 100) {
+    problems.push('windDownPct above 100 has no effect; clamped to 100');
+    budgets.windDownPct = 100;
+  }
+
+  const gates = [];
+  const rawGates = Array.isArray(input?.gates) ? input.gates : [];
+  for (const [index, gate] of rawGates.entries()) {
+    const name = typeof gate?.name === 'string' ? gate.name.trim() : '';
+    const command = Array.isArray(gate?.command) ? gate.command : null;
+    if (!name || !command || command.length === 0) {
+      problems.push(`gate ${index} needs a name and a non-empty command array; skipped`);
+      continue;
+    }
+    if (!command.every((part) => typeof part === 'string' && part.length > 0)) {
+      problems.push(`gate ${name} command must be an array of strings; skipped`);
+      continue;
+    }
+    // Commands are executed with execFile and never a shell, so a gate cannot
+    // smuggle shell metacharacters. Reject obvious shell wrappers anyway: they
+    // would reintroduce the interpolation the array form exists to prevent.
+    if (['sh', 'bash', 'zsh', 'fish', 'env', 'eval'].includes(command[0])) {
+      problems.push(`gate ${name} may not wrap a shell; pass the program directly`);
+      continue;
+    }
+    gates.push({ name, command });
+  }
+
+  const tools = { ...base.tools };
+  for (const key of Object.keys(base.tools)) {
+    const value = input?.tools?.[key];
+    if (typeof value === 'boolean') tools[key] = value;
+    else if (value !== undefined) problems.push(`tools.${key} must be a boolean`);
+  }
+
+  let port = base.dashboard.port;
+  const rawPort = input?.dashboard?.port;
+  if (rawPort !== undefined) {
+    if (!Number.isInteger(rawPort) || rawPort < 1024 || rawPort > 65535) {
+      problems.push(`dashboard port must be an integer 1024-65535; using ${port}`);
+    } else {
+      port = rawPort;
+    }
+  }
+
+  return {
+    plumbline: typeof input?.plumbline === 'string' ? input.plumbline : base.plumbline,
+    projectName: base.projectName,
+    mode,
+    watchdog,
+    budgets,
+    gates,
+    tools,
+    dashboard: { port },
+    degraded: problems.length > 0,
+    problems,
+  };
+}
+
+export function writeConfig(configPath, config) {
+  const { degraded, problems, ...persisted } = config;
+  writeFileSync(configPath, `${JSON.stringify(persisted, null, 2)}\n`);
+}

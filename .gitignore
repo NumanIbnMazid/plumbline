@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.DS_Store
+
+# Run state is local evidence, never shared history. Keep it out of git even
+# in this repo, which dogfoods its own harness.
+.plumbline/runs/

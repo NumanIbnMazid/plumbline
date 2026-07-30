@@ -1,0 +1,38 @@
+{
+  "plumbline": "0.1.0",
+  "projectName": "plumbline",
+  "mode": "agentic",
+  "watchdog": "on",
+  "budgets": {
+    "maxCostUsd": 25,
+    "maxHours": 8,
+    "maxIterations": 40,
+    "windDownPct": 80
+  },
+  "gates": [
+    {
+      "name": "tests",
+      "command": [
+        "npm",
+        "test"
+      ]
+    },
+    {
+      "name": "self-check",
+      "command": [
+        "node",
+        "bin/plumb.mjs",
+        "check"
+      ]
+    }
+  ],
+  "tools": {
+    "claude": true,
+    "cursor": true,
+    "codex": true,
+    "gemini": true
+  },
+  "dashboard": {
+    "port": 7317
+  }
+}

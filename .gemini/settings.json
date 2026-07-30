@@ -1,0 +1,21 @@
+{
+  "context": {
+    "fileName": [
+      "AGENTS.md"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "plumbline-governance",
+            "type": "command",
+            "command": "npx plumbline context",
+            "timeout": 10000
+          }
+        ]
+      }
+    ]
+  }
+}

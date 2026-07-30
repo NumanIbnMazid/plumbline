@@ -1,0 +1,27 @@
+{
+  "plumbline": "0.1.0",
+  "installedAt": "2026-07-30T05:06:28.608Z",
+  "core": [
+    "00-golden-rules.md",
+    "10-process.md",
+    "20-prompt-refinement.md",
+    "30-orchestration.md",
+    "40-budget.md",
+    "50-runs-and-resume.md",
+    "60-attention.md",
+    "70-verification.md",
+    "80-security.md",
+    "90-failure-playbook.md"
+  ],
+  "project": [
+    "00-README.md",
+    "10-stack-and-commands.md",
+    "20-git-and-authorship.md"
+  ],
+  "tools": {
+    "claude": true,
+    "cursor": true,
+    "codex": true,
+    "gemini": true
+  }
+}

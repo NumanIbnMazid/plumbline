@@ -1,0 +1,23 @@
+<!-- plumbline:begin — managed block, edits here are overwritten -->
+## Governance (Plumbline)
+
+Claude Code entry point. This block is a bridge: the rules live in the files below.
+Read them from disk at the start of every session and after every resume or
+compaction. Never act on a remembered version of a rule.
+
+1. `.plumbline/core/` — the managed rule surface. Read every file; they apply together.
+2. `.plumbline/project/` — this project's own rules (stack, domain, conventions).
+3. `.plumbline/WORKFLOW.md` — how autonomous and long-running work is governed.
+4. `plumbline.config.json` — current mode, watchdog state, budgets, gates. Read it; never edit it.
+
+Print the current session digest at any time:
+
+```bash
+npx plumbline context
+```
+
+Non-negotiable regardless of task: no unauthorized bypassing of hooks,
+branch protection, or permission checks; no secrets or private data in
+git; report a check as passing only when its command ran here and
+succeeded; escalate owner-gated decisions instead of guessing.
+<!-- plumbline:end -->

@@ -1,0 +1,92 @@
+import { existsSync } from 'node:fs';
+import { listRuns } from './runs.mjs';
+import { ruleSurface } from './rules.mjs';
+
+/**
+ * The session digest.
+ *
+ * A bridge file that merely asks to be read is a request; a digest injected at
+ * session start is a mechanism. This text is what tool hooks print into a fresh
+ * (or resumed, or post-compaction) session so no session can begin unaware of
+ * the rules, the mode, or an unfinished run.
+ *
+ * Keep it short. It is paid for at every session start.
+ */
+export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
+  const lines = [];
+  const surface = ruleSurface(paths);
+  const regular = config.mode === 'regular';
+
+  lines.push(
+    `PLUMBLINE GOVERNANCE — project: ${config.projectName} | mode: ${config.mode} | watchdog: ${config.watchdog}`,
+  );
+  lines.push('');
+
+  if (config.degraded) {
+    lines.push('CONFIG PROBLEMS (failing safe to the stricter setting):');
+    for (const problem of config.problems) lines.push(`  - ${problem}`);
+    lines.push('');
+  }
+
+  if (regular) {
+    lines.push(
+      'Regular mode. The rule surface below is still mandatory. The autonomous',
+      'machinery (formal prompt refinement, run directories, budget ceilings)',
+      'applies when the owner explicitly asks for an autonomous run.',
+    );
+  } else {
+    lines.push(
+      `Agentic mode is ACTIVE and governs this entire session. Read ${home}/WORKFLOW.md`,
+      'now, before non-trivial work — not later, and not from memory of an',
+      'earlier session.',
+    );
+  }
+  lines.push('');
+
+  lines.push('MANDATORY, EVERY SESSION (read from disk, never from memory):');
+  if (surface.coreCount === 0) {
+    lines.push(`  - NO RULES INSTALLED. Run "plumb init" before doing work here.`);
+  } else {
+    lines.push(`  - Core rules (managed, do not edit): ${home}/core/`);
+    for (const name of surface.core) lines.push(`      ${name}`);
+  }
+  if (surface.projectCount > 0) {
+    lines.push(`  - Project rules (this project's own policy): ${home}/project/`);
+    for (const name of surface.project) lines.push(`      ${name}`);
+  }
+  lines.push('  - Both layers apply together. Where they conflict, stop at the');
+  lines.push('    narrower safe boundary and ask the owner.');
+  lines.push('  - Verify before claiming: a check passes only if its command ran');
+  lines.push('    here and succeeded.');
+  lines.push('  - Capability discovery: enumerate the skills, specialized agents,');
+  lines.push('    and commands this runtime actually exposes; record what you used.');
+
+  if (!regular) {
+    lines.push('  - Underspecified prompt: refine it before spending tokens');
+    lines.push(`    (${home}/core/20-prompt-refinement.md).`);
+    if (config.watchdog !== 'off') {
+      lines.push('  - Unattended runs launch through "plumb watch" so a usage-limit');
+      lines.push('    cut resumes by itself.');
+    }
+  }
+
+  const runs = existsSync(paths.runs) ? listRuns(paths) : [];
+  const live = runs.filter((run) => run.state === 'active' || run.state === 'parked');
+  if (live.length > 0) {
+    lines.push('');
+    lines.push('UNFINISHED RUNS — resume from the checkpoint, do not restart:');
+    for (const run of live.slice(0, 5)) {
+      lines.push(
+        `  - ${run.runId} (${run.state}, ${run.progress.done} done / ${run.progress.notStarted} left) ${run.goal}`,
+      );
+      lines.push(`      checkpoint: ${home}/runs/${run.runId}/checkpoint.md`);
+      for (const item of run.attention) {
+        lines.push(`      [${item.level}] AWAITING OWNER: ${item.question}`);
+      }
+    }
+  }
+
+  lines.push('');
+  lines.push(`The owner controls ${'plumbline.config.json'}. Never edit it yourself.`);
+  return `${lines.join('\n')}\n`;
+}
