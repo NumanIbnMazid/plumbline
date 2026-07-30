@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describeMode } from './modes.mjs';
+import { describeLock } from './lock.mjs';
 import { HOOK_MARKER } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
@@ -13,6 +14,14 @@ import { updateStatus } from './selfupdate.mjs';
  * Answer the question an owner actually asks at 2am: is this thing set up
  * correctly, and if not, what do I type? Everything here is read-only.
  */
+function supervisorLine(run) {
+  const lock = describeLock(run.dir);
+  if (!lock) return [];
+  return [
+    `  supervisor: ${lock.live ? 'live' : 'STALE'} — ${lock.why}${lock.command ? ` (${lock.command})` : ''}`,
+  ];
+}
+
 export function doctor(paths, config) {
   const sections = [];
   const { findings, surface } = checkInstall(paths, config);
@@ -105,6 +114,9 @@ export function doctor(paths, config) {
                 ...(run.checkpoint?.stale
                   ? [`  checkpoint ${run.checkpoint.ageMinutes}m old, over this mode's ${run.checkpoint.limitMinutes}m`]
                   : []),
+                // Who is driving, and whether that is still true. A stale lock
+                // and a live one look identical until something says so.
+                ...supervisorLine(run),
               ]),
           ],
   });

@@ -39,6 +39,9 @@ import { updateStatus } from '../src/lib/selfupdate.mjs';
 import { checkpointStaleness, fanOutCeiling, modePolicy, supervisionGap } from '../src/lib/modes.mjs';
 import { listClaims, reapClaims, releaseClaim, takeClaim } from '../src/lib/claims.mjs';
 import { classifyTree, gitReadOnly, readTree, recordTree, resumeAdvice } from '../src/lib/reconcile.mjs';
+import { STALE_AFTER_MINUTES, lockLiveness, readLock, releaseLock, takeLock } from '../src/lib/lock.mjs';
+import { hostname } from 'node:os';
+import { installService } from '../src/lib/service.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2037,5 +2040,94 @@ describe('resume reconciliation', () => {
       assert.throws(() => gitReadOnly(process.cwd(), [forbidden]), /only run read-only git/);
     }
     assert.doesNotThrow(() => gitReadOnly(process.cwd(), ['rev-parse', 'HEAD']));
+  });
+});
+
+describe('the supervisor lock', () => {
+  const setup = () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 's', goal: 'g' });
+    return dir;
+  };
+  const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+
+  it('refuses a second supervisor while the first is alive', () => {
+    const dir = setup();
+    takeLock(dir, { command: ['claude'], now, pid: 111, host: 'boxA', alive: () => true });
+    let error;
+    try {
+      takeLock(dir, { command: ['codex'], now, pid: 222, host: 'boxA', alive: () => true });
+    } catch (thrown) {
+      error = thrown;
+    }
+    assert.ok(error, 'the second supervisor is refused');
+    assert.match(error.message, /already supervising/);
+    // The message has to explain the damage, or it reads as bureaucracy.
+    assert.match(error.message, /ceiling trips at half the real spend/);
+    assert.equal(error.heldBy.pid, 111);
+  });
+
+  it('lets a dead holder go', () => {
+    const dir = setup();
+    takeLock(dir, { now, pid: 111, host: 'boxA', alive: () => true });
+    assert.doesNotThrow(() =>
+      takeLock(dir, { now, pid: 222, host: 'boxA', alive: (pid) => pid !== 111 }),
+    );
+    assert.equal(readLock(dir).pid, 222);
+  });
+
+  it('treats a live pid with a dead heartbeat as gone', () => {
+    const dir = setup();
+    takeLock(dir, { now, pid: 111, host: 'boxA', alive: () => true });
+    // A pid can be reused, and a supervisor that has not beaten in twenty
+    // minutes is not supervising anything.
+    const later = now + (STALE_AFTER_MINUTES + 5) * 60_000;
+    const liveness = lockLiveness(readLock(dir), { now: later, host: 'boxA', alive: () => true });
+    assert.equal(liveness.live, false);
+    assert.match(liveness.why, /has not beaten/);
+  });
+
+  it('falls back to the heartbeat for a lock from another host', () => {
+    const dir = setup();
+    takeLock(dir, { now, pid: 111, host: 'boxA', alive: () => true });
+    // kill(pid, 0) means nothing about another machine, so age is all there is.
+    const fresh = lockLiveness(readLock(dir), { now: now + 60_000, host: 'boxB', alive: () => false });
+    assert.equal(fresh.live, true, 'a fresh heartbeat elsewhere is still a supervisor');
+    const old = lockLiveness(readLock(dir), { now: now + 60 * 60_000, host: 'boxB', alive: () => true });
+    assert.equal(old.live, false);
+  });
+
+  it('takes over explicitly, and records who was displaced', () => {
+    const dir = setup();
+    takeLock(dir, { now, pid: 111, host: 'boxA', alive: () => true });
+    takeLock(dir, { now, pid: 222, host: 'boxA', takeover: true, alive: () => true });
+    const lock = readLock(dir);
+    assert.equal(lock.pid, 222);
+    assert.deepEqual(lock.tookOver, { pid: 111, host: 'boxA' });
+  });
+
+  it('releases only its own lock', () => {
+    const dir = setup();
+    takeLock(dir, { now, pid: 111, host: 'boxA', alive: () => true });
+    // A supervisor that took over from us must not lose its lock to our exit
+    // handler — that is exactly how the second supervisor gets in.
+    assert.equal(releaseLock(dir, { pid: 999, host: 'boxA' }), false);
+    assert.ok(readLock(dir), 'someone else\'s lock survives');
+    assert.equal(releaseLock(dir, { pid: 111, host: 'boxA' }), true);
+    assert.equal(readLock(dir), null);
+  });
+
+  it('refuses to install a service beside a live supervisor', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir, runId } = createRun(paths, { slug: 'served', goal: 'g' });
+    takeLock(dir, { command: ['claude'], pid: process.pid, host: hostname() });
+    assert.throws(
+      () => installService(paths, readConfig(paths.config), runId, ['claude']),
+      /two supervisors/,
+      'the terminal keeps going and the service starts a second one at login',
+    );
   });
 });

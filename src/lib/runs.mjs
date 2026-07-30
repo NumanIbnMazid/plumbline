@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { dayStamp, stamp } from './time.mjs';
 import { appendEvent, liveAgents, readEvents } from './events.mjs';
 import { checkpointStaleness, modePolicy } from './modes.mjs';
+import { describeLock } from './lock.mjs';
 
 // Re-exported so every existing caller keeps one import for run state, and so
 // the timestamp format cannot fork between the modules that write run files.
@@ -449,6 +450,8 @@ export function readRun(dir) {
     resumes,
     attempts,
     supervisor,
+    // Who is driving this run right now, and whether that is still true.
+    lock: describeLock(dir),
     lastActivity,
     checkpointUpdatedMs,
     checkpoint: checkpointStaleness(manifest.mode, checkpointUpdatedMs),
