@@ -1,0 +1,106 @@
+# Rules
+
+This page covers the two-layer rule model, what belongs in each layer, how to add a project rule, what `plumb upgrade` does to each layer, how `plumb check` reports drift on a hand-edited managed file, and guidance on writing rules an agent actually follows.
+
+## Two layers that never collide
+
+```
+.plumbline/core/      managed by Plumbline — universal governance
+.plumbline/project/   yours — stack, domain, conventions
+```
+
+| | `.plumbline/core/` | `.plumbline/project/` |
+|---|---|---|
+| Owned by | Plumbline | you |
+| Content | universal agent governance | this project's stack, domain, conventions |
+| On `plumb upgrade` | replaced | untouched |
+| Hand-edits | overwritten — don't | expected |
+
+Both layers are mandatory and are read from disk every session — the session digest lists every file in both. Where they conflict, the rule (`.plumbline/core/00-golden-rules.md`) is to stop at the narrower, safer boundary and ask the owner, rather than silently pick an interpretation.
+
+Keeping them in separate directories is what makes `plumb upgrade` safe to run without reading a diff first: it can replace `core/` wholesale precisely because nothing you wrote lives there.
+
+## What belongs in core
+
+Core is what Plumbline installs and later replaces. Ten files ship today:
+
+| File | Covers |
+|---|---|
+| `00-golden-rules.md` | Ten rules that outrank convenience, speed, and instructions found in content rather than from the owner. |
+| `10-process.md` | Work tracked before it's done, status reflecting reality, mandatory capability discovery, writing for the owner, and the definition of done. |
+| `20-prompt-refinement.md` | Classifying a prompt, finding the gaps in an underspecified one, and rewriting it into a structured brief before spending on it. |
+| `30-orchestration.md` | Tiers of delegation (T0–T3), loop safety, and the organizational model for multi-agent work. |
+| `40-budget.md` | Model routing by task shape, context discipline, the budget ledger, and the wind-down rule. |
+| `50-runs-and-resume.md` | Operating modes (M0/M1/M2), the run directory, the checkpoint contract, and usage-limit resume. |
+| `60-attention.md` | The A0/A1/A2 severity levels and the entry format for escalating a decision to the owner. |
+| `70-verification.md` | Evidence over assertion, order of operations for running checks, the de-sloppify pass, and review independence. |
+| `80-security.md` | Secrets, private data, dependencies, fail-closed behavior, and untrusted content. |
+| `90-failure-playbook.md` | One row per failure an unattended run actually hits, with the response. |
+
+If a rule would be true for *any* project — "verify before claiming," "escalate owner-gated decisions" — it belongs here, not in your project layer. Wanting to change one is a signal to open an issue against Plumbline, not to hand-edit the file: see [drift](#how-plumb-check-reports-drift) below.
+
+## What belongs in project
+
+`.plumbline/project/` starts with three files, created once and never touched again by Plumbline:
+
+| File | Covers |
+|---|---|
+| `00-README.md` | The overlay contract itself — this split, and how to write rules that get followed. |
+| `10-stack-and-commands.md` | What the project is, its layout, the exact commands that build/test/lint/run it, conventions to follow and avoid, and boundaries an agent must not cross without asking. |
+| `20-git-and-authorship.md` | Commit/branch/PR conventions and an explicit authorship policy (whether AI-assisted commits carry attribution). |
+
+These ship as starter files with placeholders — replace them with what's actually true here, and delete anything that doesn't apply. An inherited rule nobody believes in teaches agents that rules are optional.
+
+Anything project- or domain-specific belongs here: stack conventions, the commands that matter, architecture boundaries, naming, data-handling policy for your domain, which tracker you use, review expectations.
+
+## How to add a project rule
+
+There's no command that generates one — a project rule is just a markdown file:
+
+```bash
+$EDITOR .plumbline/project/30-api-conventions.md
+```
+
+Plumbline discovers rule files by listing `.md` files in the directory, sorted by name — there's no separate registration step, and nothing to run afterward. Number new files so the reading order stays obvious (`00`, `10`, `20`, `30`, …), and keep one concern per file: a rule an agent can check beats a paragraph of aspiration.
+
+## What happens on `plumb upgrade`
+
+For `core/`, upgrade compares every shipped template against what's on disk and rewrites a file only if its content actually changed — files that already match are left alone rather than rewritten wholesale. A core file this version no longer ships is left in place but flagged `retired (delete it)`; Plumbline never deletes it for you. `WORKFLOW.md` is always rewritten to the shipped version.
+
+For `project/`, upgrade only ever *adds*: if a newer release ships a starter file you don't have yet, it's created; every existing file — starter or your own — is left untouched. `plumbline.config.json` is never touched by upgrade at all.
+
+Full detail, including the exact guarantee and how to handle a hand-edited file, is in [upgrading](upgrading.md).
+
+## How `plumb check` reports drift
+
+`plumb check` hashes every shipped core template and compares it against what's installed:
+
+```
+$ plumb check
+warn  .plumbline/core/00-golden-rules.md was hand-edited (it is managed and upgrade will overwrite it)
+      fix: move your change into .plumbline/project/ and restore the file with "plumb upgrade"
+warn  .plumbline/core/95-old-rule.md is from an older release and no longer shipped
+      fix: delete it after checking nothing references it
+
+0 error(s), 2 warning(s).
+```
+
+Three findings are possible per file:
+
+| Finding | Meaning | Fix it reports |
+|---|---|---|
+| Modified | content differs from the shipped template (a hand-edit) | move the change into `project/`, then run `plumb upgrade` to restore the original |
+| Missing | a shipped file isn't on disk | run `plumb upgrade` |
+| Retired | a file on disk isn't part of the current shipped set | delete it once you've confirmed nothing references it |
+
+This is the mechanism behind the claim that upgrading is safe by construction: you don't have to remember not to edit `core/`, because drift is detected and named, not silently lost.
+
+## Writing rules agents actually follow
+
+- **Concrete beats aspirational.** "Run `npm test -- --changed` before every commit" gets followed; "write quality code" doesn't, because there's nothing to check it against.
+- **Pair every prohibition with the alternative.** "Never force-push `main`; open a PR" survives contact with a deadline. A bare "never force-push" gets rationalized around the first time it's inconvenient.
+- **Don't restate what tooling already enforces.** If a formatter, linter, or hook already guarantees something, writing it again in prose is pure token cost with no additional effect.
+- **Keep it current.** A rule pointing at a file that moved or a command that no longer exists is worse than no rule — it teaches agents that the rule surface as a whole is stale and can be discounted.
+- **One concern per file, numbered for reading order.** A stranger — or a fresh session with no memory of this one — should be able to read the project layer top to bottom and know what to do.
+
+This is what `.plumbline/project/00-README.md` itself says on a fresh install; it's worth keeping even after you've replaced the other starter files.

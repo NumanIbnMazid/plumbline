@@ -39,18 +39,21 @@ Work down this list; stop at the first option available to you.
    is always the cheapest correct answer, and it is usually a two-minute
    settings change. Ask the owner before assuming it cannot be done.
 2. **Run the same workflow on free infrastructure.**
-   - A **self-hosted runner** executes your existing workflow files without
-     consuming hosted minutes. Verify in your own account that queued jobs
-     start; treat the first successful run as the proof, not the assumption.
-     Do not attach a self-hosted runner to a public repository — untrusted
-     pull requests would execute on your machine.
-   - **`act`** runs GitHub Actions workflows locally in Docker
-     (`act pull_request -j <job>`). It is close, not identical: services,
-     secrets, matrix OS images, and some runner features differ. Record what
-     it could not cover.
-   - If the repository can be public, standard hosted runners are free for
-     public repositories. This is a project decision with real consequences —
-     the owner makes it, never the agent.
+   - A **self-hosted runner** consumes no GitHub-metered compute, so a
+     spending limit has nothing to act on. Two conditions matter: jobs must
+     target the self-hosted labels, because a job pinned to `ubuntu-latest`
+     stays blocked; and the exemption rests on current billing policy, so
+     verify a queued job actually starts rather than assuming it will.
+     **Never attach a self-hosted runner to a public repository** — any
+     stranger's pull request would then execute on your machine.
+   - **`act`** runs the workflow locally in Docker (`act -j <job>`,
+     `act pull_request`). Useful, and honestly partial: there are no real
+     macOS or Windows images, no OIDC endpoint, and `timeout-minutes`,
+     `continue-on-error`, `concurrency`, environment-scoped secrets, and step
+     summaries are ignored. Record what it could not cover.
+   - Standard hosted runners are free and unmetered for **public**
+     repositories (larger runners are billed regardless). Making a repository
+     public is a consequential decision the owner makes, never the agent.
 3. **Run the gates locally and record it.** The fallback below.
 
 ## The recorded-local-verification protocol
@@ -77,11 +80,14 @@ Permitted **only** when all six conditions hold:
 6. **A follow-up item exists** to re-run the full suite once the provider is
    restored, and to revert anything the fallback could not verify.
 
-Branch protection stays configured. Use the provider's documented, audited
-override for that one merge — GitHub records an administrator bypass in the
-repository audit log — or post an equivalent external status from your local
-run through the Commit Status or Checks API so the required check is satisfied
-by real evidence rather than by removing the requirement.
+Branch protection stays configured. Prefer satisfying the required check with
+real evidence over removing the requirement: the **Commit Status API**
+(`POST /repos/{owner}/{repo}/statuses/{sha}`) needs only push access, so a
+local run can report its true result under the required context name. (The
+Checks API is not an alternative here — it requires a GitHub App, not a
+personal token.) Where a status cannot be posted, use the provider's audited
+administrator override for that single merge; GitHub records the bypass in the
+audit log. Never delete or relax the rule itself.
 
 ## Recording template
 

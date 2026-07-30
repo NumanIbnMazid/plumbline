@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Plumbline</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fbfbfa;
+        --panel: #ffffff;
+        --panel-2: #f5f5f3;
+        --ink: #1a1a18;
+        --ink-2: #55554e;
+        --ink-3: #74746c;
+        --line: #e2e2dd;
+        --line-2: #cfcfc7;
+        --accent: #3a5f8a;
+        --accent-ink: #ffffff;
+        --ok: #2f6b45;
+        --warn: #8a5a12;
+        --stop: #9b2c2c;
+        --park: #6b4a8a;
+        --radius: 10px;
+        --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #16171a;
+          --panel: #1d1f23;
+          --panel-2: #23262b;
+          --ink: #ececeb;
+          --ink-2: #b6b7b3;
+          --ink-3: #92948f;
+          --line: #2e3238;
+          --line-2: #3d424a;
+          --accent: #8fb4dd;
+          --accent-ink: #16171a;
+          --ok: #7fc79b;
+          --warn: #e0b264;
+          --stop: #ef9a9a;
+          --park: #c3a6e0;
+        }
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+        --bg: #fbfbfa; --panel: #fff; --panel-2: #f5f5f3; --ink: #1a1a18;
+        --ink-2: #55554e; --ink-3: #74746c; --line: #e2e2dd; --line-2: #cfcfc7;
+        --accent: #3a5f8a; --accent-ink: #fff; --ok: #2f6b45; --warn: #8a5a12;
+        --stop: #9b2c2c; --park: #6b4a8a;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+        --bg: #16171a; --panel: #1d1f23; --panel-2: #23262b; --ink: #ececeb;
+        --ink-2: #b6b7b3; --ink-3: #92948f; --line: #2e3238; --line-2: #3d424a;
+        --accent: #8fb4dd; --accent-ink: #16171a; --ok: #7fc79b; --warn: #e0b264;
+        --stop: #ef9a9a; --park: #c3a6e0;
+      }
+
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; background: var(--bg); color: var(--ink);
+        font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
+      }
+      a { color: var(--accent); }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+      .skip {
+        position: absolute; left: -9999px; top: 0; background: var(--panel);
+        padding: 10px 14px; z-index: 10;
+      }
+      .skip:focus { left: 8px; top: 8px; }
+
+      .layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+      .side {
+        border-right: 1px solid var(--line); padding: 22px 16px;
+        display: flex; flex-direction: column; gap: 22px; background: var(--panel);
+      }
+      .brand { display: flex; align-items: center; gap: 11px; }
+      .brand h1 { font-size: 16px; margin: 0; letter-spacing: -0.01em; }
+      .brand p { margin: 1px 0 0; font-size: 11.5px; color: var(--ink-3); }
+      nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+      nav a {
+        display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px;
+        border-radius: 7px; text-decoration: none; color: var(--ink-2); font-size: 14px;
+      }
+      nav a:hover { background: var(--panel-2); color: var(--ink); }
+      nav a[aria-current='page'] { background: var(--accent); color: var(--accent-ink); font-weight: 500; }
+      nav .count { font-variant-numeric: tabular-nums; opacity: 0.75; font-size: 12.5px; }
+      .side footer { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+      .themebtn {
+        font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 7px;
+        border: 1px solid var(--line-2); background: var(--panel-2); color: var(--ink-2); cursor: pointer;
+      }
+      .themebtn:hover { color: var(--ink); }
+      .side .ver { font-size: 11.5px; color: var(--ink-3); }
+
+      main { padding: 30px 34px 60px; min-width: 0; }
+      .head { margin-bottom: 24px; }
+      .head h2 { margin: 0 0 4px; font-size: 23px; letter-spacing: -0.02em; }
+      .head p { margin: 0; color: var(--ink-3); font-size: 14px; }
+
+      .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+      .pill {
+        display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px;
+        padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-2);
+        background: var(--panel); color: var(--ink-2);
+      }
+      .pill b { color: var(--ink); font-weight: 600; }
+      .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+      .c-ok { color: var(--ok); } .c-warn { color: var(--warn); }
+      .c-stop { color: var(--stop); } .c-park { color: var(--park); }
+
+      .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); }
+      .card {
+        background: var(--panel); border: 1px solid var(--line);
+        border-radius: var(--radius); padding: 16px 18px;
+      }
+      .tile .k { font-size: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; }
+      .tile .v { font-size: 26px; font-variant-numeric: tabular-nums; margin-top: 5px; letter-spacing: -0.02em; }
+      .tile .s { font-size: 12.5px; color: var(--ink-3); }
+
+      section + section { margin-top: 30px; }
+      h3.sec { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); margin: 0 0 12px; }
+
+      .banner {
+        border: 1px solid var(--line-2); border-left: 3px solid var(--warn);
+        background: var(--panel); border-radius: var(--radius); padding: 15px 18px; margin-bottom: 22px;
+      }
+      .banner.stop { border-left-color: var(--stop); }
+      .banner h4 { margin: 0 0 6px; font-size: 14.5px; }
+      .banner ul { margin: 8px 0 0; padding-left: 18px; }
+      .banner li { margin-bottom: 4px; }
+
+      .run { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 17px 19px; }
+      .run + .run { margin-top: 12px; }
+      .run header { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+      .run h4 { margin: 0; font-size: 15.5px; }
+      .run .id { font-family: var(--mono); font-size: 12px; color: var(--ink-3); }
+      .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-3); margin-top: 6px; }
+
+      .seg { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--panel-2); margin: 13px 0 6px; }
+      .seg i { display: block; }
+      .seg .d { background: var(--ok); }
+      .seg .f { background: var(--accent); }
+      .legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink-3); flex-wrap: wrap; }
+
+      .meter { position: relative; height: 7px; border-radius: 999px; background: var(--panel-2); margin: 13px 0 6px; }
+      .meter i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--accent); }
+      .meter i.hot { background: var(--warn); }
+      .meter .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--line-2); }
+
+      .att { border: 1px solid var(--line-2); border-left: 3px solid var(--park); border-radius: 8px; padding: 12px 14px; margin-top: 11px; background: var(--panel-2); }
+      .att.a2 { border-left-color: var(--stop); }
+      .att .q { font-weight: 600; font-size: 14px; }
+      .att dl { margin: 8px 0 0; display: grid; grid-template-columns: minmax(90px, auto) 1fr; gap: 4px 12px; font-size: 13px; }
+      .att dt { color: var(--ink-3); }
+      .att dd { margin: 0; }
+
+      .kv { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: 9px 18px; font-size: 14px; }
+      .kv dt { color: var(--ink-3); }
+      .kv dd { margin: 0; }
+      code, .chip {
+        font-family: var(--mono); font-size: 12.5px; background: var(--panel-2);
+        border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
+      }
+      pre {
+        background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+        padding: 13px 15px; overflow-x: auto; font-size: 12.5px; line-height: 1.55;
+      }
+      pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+
+      .doclist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+      .doclist button {
+        width: 100%; text-align: left; font: inherit; font-size: 13.5px; cursor: pointer;
+        background: none; border: 0; border-radius: 7px; padding: 7px 10px; color: var(--ink-2);
+      }
+      .doclist button:hover { background: var(--panel-2); color: var(--ink); }
+      .doclist button[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
+      .docwrap { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 24px; align-items: start; }
+      .prose { max-width: 74ch; }
+      .prose h1 { font-size: 22px; letter-spacing: -0.02em; }
+      .prose h2 { font-size: 17px; margin-top: 26px; }
+      .prose h3 { font-size: 15px; margin-top: 20px; }
+      .prose blockquote { margin: 14px 0; padding: 2px 0 2px 15px; border-left: 3px solid var(--line-2); color: var(--ink-2); }
+      .prose table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+      .prose th, .prose td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+      .prose th { background: var(--panel-2); }
+      .tablewrap { overflow-x: auto; }
+      .prose hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
+
+      .empty { color: var(--ink-3); font-size: 14px; }
+      .err { border-left: 3px solid var(--stop); }
+      .btn {
+        font: inherit; font-size: 13.5px; padding: 7px 13px; border-radius: 7px; cursor: pointer;
+        border: 1px solid var(--line-2); background: var(--panel-2); color: var(--ink);
+      }
+      .muted { color: var(--ink-3); font-size: 13px; }
+      .hide { display: none !important; }
+
+      @media (max-width: 820px) {
+        .layout { grid-template-columns: 1fr; }
+        .side { border-right: 0; border-bottom: 1px solid var(--line); }
+        .side footer { margin-top: 12px; }
+        nav ul { flex-direction: row; flex-wrap: wrap; }
+        main { padding: 22px 18px 50px; }
+        .docwrap { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="layout">
+      <div class="side">
+        <div class="brand">
+          <svg width="22" height="30" viewBox="0 0 22 30" aria-hidden="true">
+            <line x1="11" y1="0" x2="11" y2="17" stroke="var(--line-2)" stroke-width="1.5" />
+            <path d="M11 17 L16 22 L11 30 L6 22 Z" fill="var(--accent)" />
+          </svg>
+          <div>
+            <h1>Plumbline</h1>
+            <p>True by construction</p>
+          </div>
+        </div>
+        <nav aria-label="Sections">
+          <ul>
+            <li><a href="#/overview" data-nav="overview">Overview</a></li>
+            <li><a href="#/runs" data-nav="runs">Runs <span class="count" data-count="runs"></span></a></li>
+            <li><a href="#/config" data-nav="config">Configuration</a></li>
+            <li><a href="#/docs" data-nav="docs">Rules &amp; docs</a></li>
+            <li><a href="#/updates" data-nav="updates">Updates</a></li>
+          </ul>
+        </nav>
+        <footer>
+          <button class="themebtn" id="theme" type="button">Theme: system</button>
+          <div class="ver" id="ver"></div>
+        </footer>
+      </div>
+      <main id="main">
+        <div id="view"><p class="empty">Loading…</p></div>
+      </main>
+    </div>
+
+    <script>
+      (function () {
+        'use strict';
+        var state = null;
+        var docCache = {};
+        var currentDoc = null;
+        var THEMES = ['system', 'light', 'dark'];
+
+        /* ---------- theme ---------- */
+        var theme = localStorage.getItem('plumbline-theme') || 'system';
+        function applyTheme() {
+          if (theme === 'system') document.documentElement.removeAttribute('data-theme');
+          else document.documentElement.setAttribute('data-theme', theme);
+          var b = document.getElementById('theme');
+          b.textContent = 'Theme: ' + theme;
+          b.setAttribute('aria-label', 'Theme: ' + theme + '. Activate to change.');
+        }
+        document.getElementById('theme').addEventListener('click', function () {
+          theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+          localStorage.setItem('plumbline-theme', theme);
+          applyTheme();
+        });
+        applyTheme();
+
+        /* ---------- helpers ---------- */
+        function esc(s) {
+          return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+        function el(html) {
+          var t = document.createElement('template');
+          t.innerHTML = html.trim();
+          return t.content;
+        }
+        function pct(n) { return Math.max(0, Math.min(100, Number(n) || 0)); }
+        function stateClass(s) {
+          return s === 'complete' ? 'c-ok' : s === 'stopped' ? 'c-stop' : s === 'parked' ? 'c-park' : 'c-warn';
+        }
+        function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+        /* ---------- markdown (escape first, then transform) ---------- */
+        function inline(s) {
+          return s
+            .replace(/`([^`]+)`/g, function (_, c) { return '<code>' + c + '</code>'; })
+            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|[^):\s]+)\)/g, function (_, text, href) {
+              if (/^https?:\/\//.test(href)) return '<a href="' + href + '" rel="noreferrer noopener">' + text + '</a>';
+              return '<span>' + text + '</span>';
+            });
+        }
+        function markdown(src) {
+          var lines = esc(src).split('\n');
+          var out = [];
+          var i = 0;
+          function table(rows) {
+            var head = rows[0].split('|').slice(1, -1).map(function (c) { return inline(c.trim()); });
+            var body = rows.slice(2).map(function (r) { return r.split('|').slice(1, -1).map(function (c) { return inline(c.trim()); }); });
+            var h = '<div class="tablewrap"><table><thead><tr>' + head.map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr></thead><tbody>';
+            h += body.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('');
+            return h + '</tbody></table></div>';
+          }
+          while (i < lines.length) {
+            var line = lines[i];
+            if (/^```/.test(line)) {
+              var buf = [];
+              i++;
+              while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+              i++;
+              out.push('<pre><code>' + buf.join('\n') + '</code></pre>');
+              continue;
+            }
+            if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] || '')) {
+              var rows = [];
+              while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+              out.push(table(rows));
+              continue;
+            }
+            var h = /^(#{1,4})\s+(.*)$/.exec(line);
+            if (h) { out.push('<h' + h[1].length + '>' + inline(h[2]) + '</h' + h[1].length + '>'); i++; continue; }
+            if (/^\s*(---|\*\*\*)\s*$/.test(line)) { out.push('<hr />'); i++; continue; }
+            if (/^\s*&gt;\s?/.test(line)) {
+              var q = [];
+              while (i < lines.length && /^\s*&gt;\s?/.test(lines[i])) q.push(lines[i++].replace(/^\s*&gt;\s?/, ''));
+              out.push('<blockquote>' + inline(q.join(' ')) + '</blockquote>');
+              continue;
+            }
+            if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+              var ordered = /^\s*\d+\./.test(line);
+              var items = [];
+              while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+                items.push(inline(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, '')));
+              }
+              var tag = ordered ? 'ol' : 'ul';
+              out.push('<' + tag + '>' + items.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</' + tag + '>');
+              continue;
+            }
+            if (!line.trim()) { i++; continue; }
+            var para = [];
+            while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|```|\s*([-*]|\d+\.)\s|\s*&gt;)/.test(lines[i])) para.push(lines[i++]);
+            out.push('<p>' + inline(para.join(' ')) + '</p>');
+          }
+          return out.join('\n');
+        }
+
+        /* ---------- views ---------- */
+        function attentionBlock(run) {
+          return run.attention
+            .map(function (a) {
+              return (
+                '<div class="att ' + (a.level === 'A2' ? 'a2' : '') + '">' +
+                '<div class="q">[' + esc(a.level) + '] ' + esc(a.question) + '</div><dl>' +
+                (a.why ? '<dt>Why it matters</dt><dd>' + esc(a.why) + '</dd>' : '') +
+                (a.recommendation ? '<dt>Recommendation</dt><dd>' + esc(a.recommendation) + '</dd>' : '') +
+                (a.needed ? '<dt>Needed from you</dt><dd>' + esc(a.needed) + '</dd>' : '') +
+                (a.ts ? '<dt>Raised</dt><dd>' + esc(a.ts) + '</dd>' : '') +
+                '</dl></div>'
+              );
+            })
+            .join('');
+        }
+
+        function runCard(run, budgets) {
+          var p = run.progress;
+          var total = p.done + p.inflight + p.notStarted;
+          var wind = budgets ? budgets.windDownPct : 80;
+          var hot = run.budget.pct >= wind;
+          var seg = total
+            ? '<div class="seg" role="img" aria-label="' + p.done + ' done, ' + p.inflight + ' in flight, ' + p.notStarted + ' not started">' +
+              '<i class="d" style="width:' + (p.done / total) * 100 + '%"></i>' +
+              '<i class="f" style="width:' + (p.inflight / total) * 100 + '%"></i></div>' +
+              '<div class="legend"><span>' + p.done + ' done</span><span>' + p.inflight + ' in flight</span><span>' + p.notStarted + ' not started</span></div>'
+            : '<p class="muted">No units planned yet — fill in the checkpoint backlog.</p>';
+
+          return (
+            '<article class="run">' +
+            '<header><h4>' + esc(run.goal || 'Untitled run') + '</h4>' +
+            '<span class="pill ' + stateClass(run.state) + '"><span class="dot"></span><b>' + esc(run.state) + '</b></span></header>' +
+            '<div class="meta"><span class="id">' + esc(run.runId) + '</span>' +
+            (run.ticket ? '<span>' + esc(run.ticket) + '</span>' : '') +
+            '<span>mode ' + esc(run.mode) + '</span>' +
+            (run.resumes ? '<span>' + plural(run.resumes, 'resume', 'resumes') + ' after usage limits</span>' : '') +
+            '<span>last activity ' + esc(run.lastActivity || '—') + '</span></div>' +
+            seg +
+            '<div class="meter" role="meter" aria-valuenow="' + run.budget.pct + '" aria-valuemin="0" aria-valuemax="100" ' +
+            'aria-label="Budget used: ' + run.budget.pct + ' percent of ceiling">' +
+            '<i class="' + (hot ? 'hot' : '') + '" style="width:' + pct(run.budget.pct) + '%"></i>' +
+            '<span class="mark" style="left:' + pct(wind) + '%"></span></div>' +
+            '<div class="legend"><span>$' + run.budget.spentUsd + ' recorded (' + run.budget.pct + '% of ceiling)</span>' +
+            '<span>wind-down at ' + wind + '%</span>' +
+            (hot ? '<span class="c-warn"><span class="dot"></span> past wind-down — no new work should start</span>' : '') +
+            '</div>' +
+            (run.gates.length
+              ? '<div class="legend" style="margin-top:9px">' + run.gates.slice(-6).map(function (g) {
+                  return '<span class="' + (g.ok ? 'c-ok' : 'c-stop') + '"><span class="dot"></span> ' + esc(g.gate) + ' ' + (g.ok ? 'passed' : 'FAILED') + '</span>';
+                }).join('') + '</div>'
+              : '') +
+            attentionBlock(run) +
+            '</article>'
+          );
+        }
+
+        function viewOverview() {
+          var c = state.config, s = state.stats;
+          var waiting = state.runs.filter(function (r) { return r.attention.length; });
+          var worst = waiting.some(function (r) { return r.attention.some(function (a) { return a.level === 'A2'; }); });
+          var html = '<div class="head"><h2>' + esc(c.projectName) + '</h2>' +
+            '<p>Governance status for this project.</p><div class="pills">' +
+            '<span class="pill ' + (c.mode === 'agentic' ? 'c-ok' : 'c-warn') + '"><span class="dot"></span>mode <b>' + esc(c.mode) + '</b></span>' +
+            '<span class="pill ' + (c.watchdog === 'on' ? 'c-ok' : 'c-warn') + '"><span class="dot"></span>watchdog <b>' + esc(c.watchdog) + '</b></span>' +
+            '<span class="pill">rules <b>' + c.rules.core + ' managed / ' + c.rules.project + ' project</b></span>' +
+            '<span class="pill">gates <b>' + c.gates.length + '</b></span></div></div>';
+
+          if (c.problems && c.problems.length) {
+            html += '<div class="banner stop" role="alert"><h4>Configuration problems — the stricter default is in force</h4><ul>' +
+              c.problems.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></div>';
+          }
+
+          html += '<div aria-live="polite">';
+          if (waiting.length) {
+            html += '<div class="banner ' + (worst ? 'stop' : '') + '" role="alert"><h4>' +
+              (worst ? 'A run has stopped and needs you' : plural(waiting.length, 'run needs', 'runs need') + ' a decision') +
+              '</h4><ul>' + waiting.map(function (r) {
+                return '<li><strong>' + esc(r.runId) + '</strong> — ' + esc(r.attention[0].question) + '</li>';
+              }).join('') + '</ul></div>';
+          }
+          html += '</div>';
+
+          html += '<section><h3 class="sec">Last 7 days</h3><div class="grid">' +
+            tile('Runs started', s.runs7d) +
+            tile('Resumes after limits', s.resumes7d) +
+            tile('Recorded spend', '$' + s.spendUsd7d) +
+            tile('Gate pass rate', s.gatePassRate === null ? '—' : Math.round(s.gatePassRate * 100) + '%', s.gatePassRate === null ? 'no gates run yet' : '') +
+            tile('Awaiting you', s.attentionOpen) +
+            '</div></section>';
+
+          html += '<section><h3 class="sec">Runs</h3>' + runList() + '</section>';
+          return html;
+        }
+
+        function tile(k, v, s) {
+          return '<div class="card tile"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div>' +
+            (s ? '<div class="s">' + esc(s) + '</div>' : '') + '</div>';
+        }
+
+        function runList() {
+          if (!state.runs.length) {
+            return '<div class="card"><p class="empty">No runs yet. Start one so the work is resumable:</p>' +
+              '<pre><code>plumb run new my-slug --goal "What finished work looks like"</code></pre></div>';
+          }
+          return state.runs.map(function (r) { return runCard(r, state.config.budgets); }).join('');
+        }
+
+        function viewRuns() {
+          return '<div class="head"><h2>Runs</h2><p>Every run directory under <code>.plumbline/runs/</code>. ' +
+            'The checkpoint is the resume file — a new session should be able to continue from it alone.</p></div>' + runList();
+        }
+
+        function viewConfig() {
+          var c = state.config, b = c.budgets;
+          var tools = Object.keys(c.tools).map(function (t) {
+            return '<span class="pill ' + (c.tools[t] ? 'c-ok' : '') + '"><span class="dot"></span>' + esc(t) + ' <b>' + (c.tools[t] ? 'wired' : 'off') + '</b></span>';
+          }).join('');
+          return '<div class="head"><h2>Configuration</h2><p>Read from <code>plumbline.config.json</code>. ' +
+            'This dashboard never writes it — the switches stay yours, on disk.</p></div>' +
+            '<section><div class="card"><dl class="kv">' +
+            '<dt>Project</dt><dd>' + esc(c.projectName) + '</dd>' +
+            '<dt>Mode</dt><dd><b>' + esc(c.mode) + '</b> — ' + (c.mode === 'agentic' ? 'the workflow governs every session' : 'autonomous machinery is opt-in; the rules still apply') + '</dd>' +
+            '<dt>Watchdog</dt><dd><b>' + esc(c.watchdog) + '</b> — ' + (c.watchdog === 'on' ? 'unattended runs resume themselves after a usage limit' : 'a usage limit stops a run until you restart it') + '</dd>' +
+            '<dt>Cost ceiling</dt><dd>$' + b.maxCostUsd + '</dd>' +
+            '<dt>Time ceiling</dt><dd>' + b.maxHours + ' hours</dd>' +
+            '<dt>Unit ceiling</dt><dd>' + b.maxIterations + '</dd>' +
+            '<dt>Wind-down</dt><dd>' + b.windDownPct + '% of any ceiling — stop spawning, finish or checkpoint what is in flight</dd>' +
+            '<dt>Rules</dt><dd>' + c.rules.core + ' managed in <code>.plumbline/core/</code>, ' + c.rules.project + ' yours in <code>.plumbline/project/</code></dd>' +
+            '</dl></div></section>' +
+            '<section><h3 class="sec">Verification gates</h3><div class="card">' +
+            (c.gates.length
+              ? '<dl class="kv">' + c.gates.map(function (g) {
+                  return '<dt>' + esc(g.name) + '</dt><dd><span class="chip">' + esc(g.command.join(' ')) + '</span></dd>';
+                }).join('') + '</dl><p class="muted" style="margin-bottom:0">Commands run as argument arrays, never through a shell.</p>'
+              : '<p class="empty">No gates configured, so &ldquo;done&rdquo; cannot be proven mechanically. Add one:</p>' +
+                '<pre><code>"gates": [{ "name": "tests", "command": ["npm", "test"] }]</code></pre>') +
+            '</div></section>' +
+            '<section><h3 class="sec">Tool wiring</h3><div class="card"><div class="pills" style="margin-top:0">' + tools + '</div>' +
+            '<p class="muted">Codex CLI and Kimi read <code>AGENTS.md</code> natively and need no extra wiring.</p></div></section>';
+        }
+
+        function viewDocs() {
+          var list = state.docs.map(function (d) {
+            return '<li><button type="button" data-doc="' + esc(d.path) + '" aria-pressed="' + (currentDoc === d.path) + '">' + esc(d.title) + '</button></li>';
+          }).join('');
+          var body = currentDoc
+            ? (docCache[currentDoc] ? '<div class="prose">' + markdown(docCache[currentDoc]) + '</div>' : '<p class="empty">Loading…</p>')
+            : '<p class="empty">Pick a document. These are the rules in force — the same files an agent reads at session start.</p>';
+          return '<div class="head"><h2>Rules &amp; docs</h2><p>Served read-only from the governance directory.</p></div>' +
+            '<div class="docwrap"><div class="card"><ul class="doclist">' + list + '</ul></div><div>' + body + '</div></div>';
+        }
+
+        function viewUpdates() {
+          var v = state.version;
+          return '<div class="head"><h2>Updates</h2><p>The managed rule layer is versioned with the tool.</p></div>' +
+            '<section><div class="card"><dl class="kv">' +
+            '<dt>Installed layer</dt><dd>' + esc(v.current) + '</dd>' +
+            '<dt>This CLI</dt><dd>' + esc(v.latest) + '</dd>' +
+            '</dl>' +
+            (v.upgradeAvailable
+              ? '<p style="margin-bottom:6px">The installed rules are older than the CLI. Refresh them:</p>' +
+                '<pre><code>npx @numanibnmazid/plumbline upgrade</code></pre>' +
+                '<p class="muted" style="margin-bottom:0">Upgrade replaces <code>.plumbline/core/</code> and rewires entrypoints. ' +
+                'It never touches <code>.plumbline/project/</code> or your config.</p>'
+              : '<p class="muted" style="margin-bottom:0">The installed layer matches this CLI. Nothing to do.</p>') +
+            '</div></section>' +
+            '<section><h3 class="sec">Checking the harness</h3><div class="card">' +
+            '<pre><code>plumb check          # is this project actually governed?\nplumb check --gates  # also run the verification gates\nplumb doctor         # environment, wiring, switches, unfinished runs</code></pre>' +
+            '<p class="muted" style="margin-bottom:0">If <code>check</code> reports a hand-edited managed rule, move your change into ' +
+            '<code>.plumbline/project/</code> — that layer is never overwritten.</p></div></section>';
+        }
+
+        var VIEWS = { overview: viewOverview, runs: viewRuns, config: viewConfig, docs: viewDocs, updates: viewUpdates };
+
+        function route() { return (location.hash.replace('#/', '') || 'overview'); }
+
+        function render() {
+          var name = route();
+          if (!VIEWS[name]) name = 'overview';
+          document.querySelectorAll('[data-nav]').forEach(function (a) {
+            if (a.dataset.nav === name) a.setAttribute('aria-current', 'page');
+            else a.removeAttribute('aria-current');
+          });
+          var host = document.getElementById('view');
+          if (!state) { host.innerHTML = '<p class="empty">Loading…</p>'; return; }
+          host.innerHTML = '';
+          host.appendChild(el(VIEWS[name]()));
+          document.querySelector('[data-count="runs"]').textContent = state.runs.length || '';
+          document.getElementById('ver').textContent = 'v' + state.version.current + (state.version.upgradeAvailable ? ' · update available' : '');
+          host.querySelectorAll('[data-doc]').forEach(function (b) {
+            b.addEventListener('click', function () { openDoc(b.dataset.doc); });
+          });
+        }
+
+        function openDoc(path) {
+          currentDoc = path;
+          render();
+          if (docCache[path]) return;
+          fetch('/api/doc?path=' + encodeURIComponent(path))
+            .then(function (r) { if (!r.ok) throw new Error('could not load'); return r.json(); })
+            .then(function (d) { docCache[path] = d.markdown; if (currentDoc === path) render(); })
+            .catch(function () { docCache[path] = '_Could not load this document._'; render(); });
+        }
+
+        function fail(message) {
+          var host = document.getElementById('view');
+          host.innerHTML = '';
+          host.appendChild(el(
+            '<div class="card err" role="alert"><h4 style="margin:0 0 6px">Cannot reach the Plumbline server</h4>' +
+            '<p class="muted">' + esc(message) + '</p>' +
+            '<button class="btn" type="button" id="retry">Retry</button></div>'
+          ));
+          document.getElementById('retry').addEventListener('click', load);
+        }
+
+        var lastPayload = null;
+        function load() {
+          return fetch('/api/state')
+            .then(function (r) { if (!r.ok) throw new Error('server returned ' + r.status); return r.text(); })
+            .then(function (text) {
+              // Re-render only on a real change. Repainting on every poll would
+              // throw away scroll position, focus, and any open document every
+              // few seconds — the page would fight whoever is reading it.
+              if (text === lastPayload) return;
+              lastPayload = text;
+              state = JSON.parse(text);
+              render();
+            })
+            .catch(function (e) { fail(e.message + '. Is "plumb dash" still running?'); });
+        }
+
+        window.addEventListener('hashchange', render);
+
+        load().then(function () {
+          var live = false;
+          try {
+            var es = new EventSource('/api/stream');
+            es.onmessage = function () { live = true; load(); };
+            es.onerror = function () { es.close(); if (!live) setInterval(load, 5000); };
+          } catch (e) {
+            setInterval(load, 5000);
+          }
+          setTimeout(function () { if (!live) setInterval(load, 5000); }, 12000);
+        });
+      })();
+    </script>
+  </body>
+</html>
