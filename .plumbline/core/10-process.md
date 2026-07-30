@@ -43,9 +43,16 @@ At the start of every task or resumed session:
    that it needs nothing from your context.
 4. Record what you selected and why, where the work is tracked.
 
+The catalog includes anything **this project** added — a role in
+`.plumbline/agents/`, a procedure the owner wrote — not only what the tool ships
+with. A capability the owner took the trouble to add is the one most likely to
+matter here.
+
 Re-run that judgment when scope changes, when a new phase begins, when a
 blocker appears, and when the current approach stalls. A capability that suited
-planning is not automatically right for verification or release.
+planning is not automatically right for verification or release. Changing your
+selection mid-run is expected; doing it silently is not. Record the change and
+what forced it, under the rotation rules in `30-orchestration.md`.
 
 Load only what earns its place. Spawning agents for work the current agent
 could do in place is a cost with no product.

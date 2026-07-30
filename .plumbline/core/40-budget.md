@@ -59,6 +59,23 @@ unit, model class, tokens, cost, status. The ledger is the run's own record —
 external usage meters are helpful to a human, but they are not evidence about
 this run.
 
+**Whoever knows, writes.** The agent that finished a unit knows more about what
+it cost than anything watching from outside, so it appends the line itself. A
+supervisor reading an agent's output can only supplement that, never replace it.
+
+**Unknown is not zero.** A run whose ledger holds no cost has an *unrecorded*
+cost, and every report of it says so. Printing `$0.00` for an unmetered run is
+a lie that makes an expensive night look free.
+
+That is also why the ceilings that always work are the ones that need no
+ledger. Elapsed time and units attempted are known regardless of what any tool
+reports, so a cost ceiling is never the only thing standing between a run and a
+runaway.
+
+A tier escalation (`cheap` → `standard` → `strong`) is itself a ledger line,
+carrying the trigger that forced it — see the rotation rules in
+`30-orchestration.md`.
+
 ## The wind-down rule
 
 At **the configured wind-down threshold** (default 80% of any ceiling):

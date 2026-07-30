@@ -44,8 +44,11 @@ export function stopGuard(paths, config) {
     }
 
     // A run the supervisor merely inferred was done is not making a claim about
-    // gates, so it is not a contradiction.
-    if (completion.evidence === 'inferred') continue;
+    // gates, so it is not a contradiction. The watchdog records that as
+    // `inferred: true`; `evidence: "inferred"` is the older shape and is still
+    // honoured, because a guard that blocks the one case it was designed to
+    // allow is worse than no guard.
+    if (completion.inferred === true || completion.evidence === 'inferred') continue;
 
     const passed = run.gates.filter((gate) => gate.ok);
     if (passed.length === 0 && config.gates.length > 0) {

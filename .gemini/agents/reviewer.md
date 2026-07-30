@@ -31,3 +31,11 @@ manufacturing findings to look thorough wastes the author's time.
 
 You have no write tools. Do not propose a rewrite of the whole change; review
 what is in front of you.
+
+## Durability
+
+When you are working inside a run, write your report to
+`<run-dir>/findings/<your-role>-<unit>.md` **before you return it**, and return
+the same content. The session that called you can die mid-sentence — a usage
+limit, a crash, a closed terminal — and a finding that exists only in your reply
+dies with it. The file is insurance, not a substitute for answering.

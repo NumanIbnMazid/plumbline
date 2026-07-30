@@ -38,6 +38,15 @@ genuinely do not touch, and prefer it over sequential only then. Router is what
 the hand-off table in `agents/orchestrator.md` describes: classification, not
 decomposition — use it when the work belongs whole to one role.
 
+Parallel needs **both** of these, not either:
+
+1. the units touch **disjoint file sets, declared in the plan** before any
+   worker starts — "probably independent" is how two workers overwrite each
+   other; and
+2. the parent can actually read everything that comes back. Four or five units
+   in flight is the practical ceiling, because **unread work is unverified
+   work**.
+
 A note on emergence. Behaviour nobody designed appears when agents interact
 freely and at depth. The defences here are structural rather than clever:
 depth ≤ 2, artifacts instead of conversation, one accountable parent, and a
@@ -133,6 +142,14 @@ Rules that keep it honest:
   findings, a verdict. Exchange of artifacts *is* the discussion. No simulated
   standups, debates, or personas chatting — that burns budget and produces
   nothing reviewable.
+- **Reporting is upward; findings move sideways.** A worker reports to the
+  orchestrator, and the orchestrator reports to the owner — that is the only
+  reporting chain. Findings are different: a worker writes them to
+  `findings/<role>-<unit>.md` in the run directory **before it returns**, so the
+  parent's death cannot orphan them, and another worker may read that file.
+  Where the tool lets agents message each other, use it to exchange evidence,
+  never as a second reporting line, and record any finding that arrives by
+  message in the run so it survives the session.
 - **Decisions follow evidence.** Disagreement is settled by tests,
   measurements, or specification text. If evidence cannot settle it, it is an
   owner decision, not a vote among models.
@@ -170,6 +187,33 @@ scope, what is explicitly out of scope, and what the answer should look like.
   obvious cause, have workers pursue different theories and try to disprove each
   other's. Investigating one theory at a time anchors on the first plausible
   answer.
+
+## Rotation — changing role, skill, or model mid-run
+
+Staffing is a decision you revisit, not one you make once. Three things may
+rotate, and the discipline is the same for all three: **rotate at a boundary,
+never mid-unit, and record why.**
+
+| Rotate | When it helps | What it costs |
+|---|---|---|
+| **role** | the work turned out to be a different kind of work — a feature became a fault to isolate | a fresh context that must be briefed from files |
+| **skill** | the current agent needs knowledge it does not have | cheap: context only |
+| **model tier** | the cheap class failed a gate, contradicted itself, or needed a second correction | the point of starting cheap is lost if you escalate on a hunch |
+
+Three legal triggers, and no others:
+
+1. a phase boundary — planning to implementation, implementation to verification;
+2. two consecutive failures on the same unit;
+3. a gate failure whose cause sits outside the current role's competence.
+
+**Never rotate mid-unit.** Finish the unit, or abandon it explicitly and record
+that you did. A half-finished unit handed to a different role or model is how
+work gets silently redone — the new worker cannot tell which half it inherited.
+
+Record every rotation where the work is tracked: what rotated, from what to
+what, which trigger fired. A tier escalation also gets a line in `budget.jsonl`,
+because an unexplained escalation is how a budget disappears without anyone
+being able to say when.
 
 ## Explicitly rejected
 

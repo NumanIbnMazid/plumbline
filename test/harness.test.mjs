@@ -393,15 +393,23 @@ describe('runs', () => {
     install(root);
     const paths = projectPaths(root);
     const { dir } = createRun(paths, { slug: 'parked', goal: 'g' });
+    // An A0 says "keep working", so it must not park the run or appear in the
+    // digest as something awaiting the owner.
+    writeAttention(dir, { level: 'A0', question: 'Noting a constraint', why: 'w', needed: 'nothing' });
+    assert.equal(listRuns(paths)[0].state, 'active', 'an A0 is a note, not a blocker');
+    assert.doesNotMatch(
+      sessionDigest(paths, readConfig(paths.config)),
+      /AWAITING OWNER: Noting a constraint/,
+      'the digest carries questions, not notes',
+    );
     writeAttention(dir, { level: 'A1', question: 'Which format first?', why: 'w', needed: 'pick one' });
     assert.equal(listRuns(paths)[0].state, 'parked');
     writeAttention(dir, { level: 'A2', question: 'Unsafe to continue', why: 'w', needed: 'decide' });
     assert.equal(listRuns(paths)[0].state, 'stopped');
     const entries = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'));
-    assert.equal(entries.length, 2);
-    assert.equal(entries[0].level, 'A1');
-    assert.equal(entries[0].question, 'Which format first?');
-    assert.equal(entries[0].needed, 'pick one');
+    assert.deepEqual(entries.map((entry) => entry.level), ['A0', 'A1', 'A2']);
+    assert.equal(entries[1].question, 'Which format first?');
+    assert.equal(entries[1].needed, 'pick one');
   });
 });
 
@@ -1302,9 +1310,20 @@ describe('the stop guard', () => {
     appendVerification(open.dir, { gate: 'tests', ok: false });
     assert.equal(stopGuard(paths, on).block, false, 'a red gate is a work problem, not a lie');
 
-    // The supervisor inferring completion is not a claim about gates.
+    // The supervisor inferring completion is not a claim about gates. The shape
+    // asserted here is the one watchdog.mjs actually writes — testing a shape
+    // nothing produces let the guard block the exact case it exists to allow.
     const inferred = createRun(paths, { slug: 'inferred', goal: 'g' });
-    finished(inferred.dir, 'inferred');
+    writeFileSync(
+      join(inferred.dir, 'completion.json'),
+      JSON.stringify({ completedAt: '2026-07-31 00:00:00', inferred: true, reason: 'empty backlog' }),
+    );
+    assert.equal(stopGuard(paths, on).block, false);
+
+    // The older `evidence: "inferred"` shape still passes, so a run recorded by
+    // a previous release does not start blocking after an upgrade.
+    const legacy = createRun(paths, { slug: 'legacy-inferred', goal: 'g' });
+    finished(legacy.dir, 'inferred');
     assert.equal(stopGuard(paths, on).block, false);
   });
 

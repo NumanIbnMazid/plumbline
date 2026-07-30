@@ -230,7 +230,10 @@ function cmdStatus(paths, config) {
     );
     out(`           ${run.goal}`);
     for (const item of run.attention) {
-      out(`           [${item.level}] AWAITING YOU: ${item.question}`);
+      // An A0 is context, not a request. Labelling it "awaiting you" is how a
+      // queue stops being read.
+      const prefix = item.level === 'A0' ? 'note' : 'AWAITING YOU';
+      out(`           [${item.level}] ${prefix}: ${item.question}`);
     }
   }
   return 0;

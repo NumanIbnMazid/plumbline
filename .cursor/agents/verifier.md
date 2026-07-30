@@ -34,3 +34,11 @@ Rules you do not bend:
 If the gates cannot run at all — a billing block, an outage, jobs failing in
 seconds with zero steps — that is infrastructure, not a test result. Read
 `.plumbline/core/75-blocked-verification.md` and follow it.
+
+## Durability
+
+When you are working inside a run, write your report to
+`<run-dir>/findings/<your-role>-<unit>.md` **before you return it**, and return
+the same content. The session that called you can die mid-sentence — a usage
+limit, a crash, a closed terminal — and a finding that exists only in your reply
+dies with it. The file is insurance, not a substitute for answering.
