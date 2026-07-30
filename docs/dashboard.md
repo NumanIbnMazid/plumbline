@@ -1,6 +1,6 @@
 # Dashboard
 
-This page covers what `plumb dash` serves, why it is loopback-only and read-only, what it shows, its theming, and its three API endpoints.
+This page covers what `plumb dash` serves, why it is loopback-only, what it may and may not write, what it shows, its theming, and its API.
 
 ## Starting it
 
@@ -9,11 +9,11 @@ plumb dash
 plumb dash --port 8080
 ```
 
-`plumb dash` refuses to start if `plumbline.config.json` doesn't exist yet: `no governance installed here yet — run "plumb init" first`. Otherwise it binds to `127.0.0.1` on the configured port (`dashboard.port` in `plumbline.config.json`, default `7317`; see [configuration](configuration.md)) or the `--port` override, serves a single bundled HTML page plus a small JSON/SSE API, prints the URL, and runs until stopped:
+`plumb dash` refuses to start if `plumbline.config.json` doesn't exist yet: `no governance installed here yet — run "plumb init" first`. Otherwise it binds to `127.0.0.1` on the configured port (`dashboard.port` in `plumbline.config.json`, default `7317`; see [configuration](configuration.md)) or the `--port` override, serves the page and its modules plus a small JSON/SSE API, prints the URL, and runs until stopped:
 
 ```
 Plumbline dashboard: http://127.0.0.1:7317
-Read-only. Configuration stays yours, on disk. Ctrl+C to stop.
+Loopback only. Edits land on disk; gate commands stay file-only. Ctrl+C to stop.
 ```
 
 Starting it doesn't require any tool wiring — it only needs `plumbline.config.json` to exist, so it works even with every `tools.*` switch off.
@@ -26,17 +26,52 @@ Ctrl+C (SIGINT) or SIGTERM both trigger the same shutdown: every filesystem watc
 
 The server always binds to `127.0.0.1`. There is no `--host` flag and no config field that widens it: a plain `plumb dash` is never reachable from another machine on the network, only from the machine running it.
 
-## Read-only
+## What it may write
 
-The server only serves `GET` requests. Anything else — `POST`, `PUT`, `DELETE`, whatever — gets a `405` with `{"error":"read-only dashboard"}`. No endpoint accepts a request body, and nothing the dashboard does writes to `plumbline.config.json` or anywhere else in the repository. Configuration stays owner-edited, on disk: a dashboard that could flip the mode switch would defeat the point of an owner-controlled switch.
+The dashboard reads freely and writes narrowly. Two `POST` endpoints exist, and everything else is `GET`; any other method gets a `405`.
+
+It **may** write:
+
+- rule and workflow documents under `.plumbline/`, resolved so a path cannot escape that directory, and only ending in `.md`;
+- the inert half of `plumbline.config.json` — `mode`, `watchdog`, `budgets`, `tracker`, `dashboard`.
+
+It **may not** write:
+
+- `gates`. A gate is a command that `plumb check --gates` executes, so a browser-reachable way to define one is a code-execution path. The field is refused with `403` and shown read-only in the interface, so its absence is visible rather than mysterious.
+- anything outside `.plumbline/` and the fields listed above.
+
+Every write also checks the request's own origin, because a page on any other origin in the same browser can reach loopback. A missing `Origin`/`Referer` is refused rather than assumed friendly.
+
+Two guards protect edits from surprise:
+
+- **Managed files need an acknowledgement.** Everything directly under `.plumbline/core/`, and `.plumbline/WORKFLOW.md`, is replaced by `plumb upgrade`. Saving one returns `409` with `managed: true` until the request repeats with `acknowledgeManaged: true`, so the interface can say what will happen instead of creating silent drift.
+- **A stale edit is a conflict, not an overwrite.** The load returns a content hash; the save sends it back as `baseHash`. If the file changed on disk in between — agents write to these directories constantly — the save returns `409` rather than discarding the other writer's work.
+
+## The page itself
+
+The interface is a small [Preact](https://preactjs.com/) application served as ES modules from `dash/app/`, with the view layer vendored at `dash/vendor/preact.js` — Preact, its hooks, and `htm` in one prebuilt bundle. It is committed rather than installed so that cloning the repository and running `npm install` still yields a working dashboard with no build step and no runtime dependency to resolve.
+
+That bundle contains no `eval` and no `new Function`, which is what lets the page ship a genuinely strict policy:
+
+```
+default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self';
+img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'
+```
+
+`script-src 'self'` replaced `'unsafe-inline'` when the page stopped carrying inline script. `style-src` keeps `'unsafe-inline'` because the view layer sets style attributes for things like a progress width; no author string is ever parsed as script.
+
+Static routes are served from an allowlist built by listing `dash/app/` and `dash/vendor/` at startup, restricted to `.js` and `.css`. A path that is not in that list is a `404` — there is no directory resolution to walk out of.
 
 ## Endpoints
 
 | Endpoint | Method | Query | Returns |
 |---|---|---|---|
-| `/` and `/index.html` | GET | — | the bundled dashboard page (`text/html`) |
-| `/api/state` | GET | — | one JSON snapshot: version, config, runs, stats, docs |
-| `/api/doc` | GET | `path` (required) | `{"path", "markdown"}` for one file inside `.plumbline/` |
+| `/` and `/index.html` | GET | — | the dashboard page (`text/html`) |
+| `/app/*.js`, `/app/*.css`, `/vendor/*.js` | GET | — | the application modules and the vendored view layer |
+| `/api/state` | GET | — | one JSON snapshot: version, config, runs, stats, docs, agents, projects |
+| `/api/doc` | GET | `path` (required), `project` | `{"path", "markdown", "hash", "managed"}` for one file inside `.plumbline/` |
+| `/api/doc` | POST | — | write that file back; same-origin, hash-checked, managed files gated |
+| `/api/config` | POST | — | write the inert config fields; same-origin, validated, `gates` refused |
 | `/api/stream` | GET | — | `text/event-stream`; a `state` event on every change under `.plumbline/` |
 | anything else | GET | — | `404 {"error":"not found"}` |
 
@@ -57,7 +92,8 @@ The shape the page is built from:
   },
   "runs": [ { "runId": "20260730-export-fix", "state": "parked", "progress": { "done": 3, "inflight": 0, "notStarted": 1 }, "budget": { "spentUsd": 4.2, "pct": 16.8 } } ],
   "stats": { "runs7d": 2, "spendUsd7d": 6.1, "gatePassRate": 0.9, "attentionOpen": 1 },
-  "docs": [ { "path": ".plumbline/WORKFLOW.md", "title": "Workflow manual" }, { "path": ".plumbline/core/00-golden-rules.md", "title": "Golden rules" } ]
+  "docs": [ { "path": ".plumbline/WORKFLOW.md", "title": "Workflow manual" }, { "path": ".plumbline/core/00-golden-rules.md", "title": "Golden rules" } ],
+  "agents": [ { "name": "reviewer", "description": "Reviews a change it did not write…", "tools": ["Read", "Grep", "Glob", "Bash"], "writes": false } ]
 }
 ```
 
@@ -215,26 +251,57 @@ document offers to restore it. The file itself changes only on an explicit save.
 
 ## Navigation
 
-The sidebar has three parts, in this order:
+The sidebar has two groups, and which group a destination sits in is the
+whole point:
 
-1. **The project switcher** — every registered project, with a status dot and a
-   badge counting anything awaiting you.
-2. **A project-scoped group**, titled with the selected project's name:
-   Overview, Runs, Configuration, Rules & docs. These always describe the
-   selected project.
-3. **A global group**: All projects, Updates.
+1. **Everything** — Overview and All runs. These span every registered project.
+   Overview answers one question before it answers any other: is anything
+   waiting on me? The attention queue is the first thing on the page, above the
+   statistics and above the board, and it is drawn from all projects, because a
+   run stopped on an A2 in another repository is exactly what a project-scoped
+   view would hide.
+2. **Project** — the project switcher, then Runs, Rules & docs, Agents, and
+   Settings. These always describe the selected project.
 
-Keeping global destinations out of the scoped list is what makes the switcher's
-effect legible — otherwise "All projects" reads as one more page about the
-current project.
+Keeping the global destinations out of the scoped group is what makes the
+switcher's effect legible — otherwise "All runs" reads as one more page about
+the current project.
 
 The sidebar is sticky with its own scrollbar, so navigation stays put while a
 long run list scrolls. Focused elements carry a scroll margin so the sticky
 region can never hide what has keyboard focus (WCAG 2.2 SC 2.4.11).
 
+The view is in the URL fragment — `#/runs`, `#/docs?project=…&doc=…` — so
+reloading lands where you were, and a link to one rule file can be handed to a
+teammate.
+
+## Runs: board and table
+
+Runs appear in three columns — **Needs you**, **In progress**, **Complete** —
+and a run lands in the first column that matches, so anything with an open
+question is never buried under work that is merely running. Each card carries
+the run's slug, its goal, a backlog bar, the worst open attention level, and
+when it last did anything.
+
+The **Table** toggle is the same data at higher density: one row per run with
+backlog, recorded spend, gate results, and last activity. Use the board to see
+shape, the table to compare many runs at once.
+
+Selecting a run opens its detail: the full attention entries with their
+recommendations, the verification log, supervisor heartbeat, and the command
+that resumes it.
+
+## Agents
+
+The Agents tab lists the roles shipped with this version — what each is for,
+and what tools it may use. The tools column is the interesting one: five of the
+six roles have no write tools, because the property that makes an independent
+review worth anything is that the reviewer did not write the code. See
+[tools](tools.md) for where each tool's copy is installed.
+
 ## Editing settings
 
-The Configuration tab is a form. Mode, watchdog, and the cost, time, unit, and
+The Settings tab is a form. Mode, watchdog, and the cost, time, unit, and
 wind-down ceilings save directly to that project's `plumbline.config.json`.
 
 Three deliberate limits:

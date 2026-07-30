@@ -53,12 +53,35 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
   sidebar that keeps the nav in place while content scrolls.
 - **`plumb init --dry-run`**, and a **glossary** on the dashboard: hovering
   `A2`, `M2`, a run state, wind-down, or watchdog explains the term.
+- **Built-in agents.** `plumb init` installs six roles — `reviewer`,
+  `security-reviewer`, `verifier`, `explorer`, `planner`, `debugger` — in each
+  tool's own format (`.claude/agents/`, `.cursor/agents/`, `.gemini/agents/`,
+  and `.codex/agents/` as TOML), plus a tool-neutral copy in
+  `.plumbline/agents/` named by `AGENTS.md`. Five of the six have no write
+  tools: the property that justifies an independent review is that the reviewer
+  did not write the code. Managed, so `plumb upgrade` replaces them.
+- **The dashboard is a real application.** It is now a Preact + htm front end
+  served as ES modules from `dash/app/`, with the view layer vendored at
+  `dash/vendor/preact.js` — committed rather than installed, so clone plus
+  `npm install` still yields a working console with no build step. Runs render
+  as a board (Needs you / In progress / Complete) with a dense table toggle and
+  a per-run detail view; the attention queue leads the overview, across every
+  project; an Agents tab lists the installed roles and what each may touch; and
+  the view lives in the URL fragment, so a reload lands where you were and a
+  link to one rule file can be shared.
+- **`/api/state` reports the shipped agent catalog**, parsed from the agent
+  definitions themselves rather than a second list that could drift.
 - Managed rules `30-orchestration.md` gained the organizational delegation
   model; `75-blocked-verification.md` and the project-layer `30-tracker.md`
   are new.
 
 ### Fixed
 
+- **The dashboard did not treat `.plumbline/WORKFLOW.md` as managed**, even
+  though `plumb upgrade` rewrites it unconditionally. Editing the workflow
+  manual from the browser saved without a word of warning and the next upgrade
+  discarded the change silently.
+- **`plumb dash` still announced itself as read-only** after the editor landed.
 - **Every budget ceiling was inert.** `maxHours` and `maxIterations` were never
   enforced, and the cost ceiling read a ledger nothing wrote. The supervisor now
   records a ledger line per attempt and all three are enforced; a run with no
@@ -83,6 +106,12 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
   to npm — install is by clone — but the bare names `plumbline` and `plumb` on
   npm belong to unrelated projects, and nothing here should ever resolve a bare
   name that could execute a stranger's package.
+- The dashboard's content security policy tightened from
+  `script-src 'unsafe-inline'` to `script-src 'self'`. The page carries no
+  inline script now, and the vendored view layer contains no `eval` or
+  `new Function`, so the stricter policy actually holds. Static assets are
+  served from an allowlist built by listing `dash/app/` and `dash/vendor/` at
+  startup, so there is no path resolution to walk out of.
 - The dashboard is no longer read-only. See `docs/security.md` for the limits.
 
 ## [0.1.0] — 2026-07-30

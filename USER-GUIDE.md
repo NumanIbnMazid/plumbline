@@ -332,22 +332,69 @@ plumb dash              # every registered project
 plumb dash --project    # only this one
 ```
 
-Loopback-only. A sidebar switcher picks a project and the Overview, Runs,
-Configuration, and Rules & docs tabs all follow it; a separate global group
-holds All projects and Updates.
+Loopback-only. The sidebar keeps two things apart: **Everything** (Overview,
+All runs) spans every registered project, and **Project** (Runs, Rules & docs,
+Agents, Settings) follows whichever project the switcher has selected.
+
+Open it and the first thing on the page is the attention queue — every open
+question, from every project, hard stops first. Only below that come the
+statistics and the run board. That ordering is the whole design: a run stopped
+in another repository is the single worst thing a dashboard could hide.
+
+The board has three columns — Needs you, In progress, Complete — and a run
+lands in the first one that matches, so an open question is never buried under
+work that merely happens to be running. Switch to **Table** when you want to
+compare many runs at once instead of seeing their shape. Click a run for its
+attention entries, its verification log, whether a supervisor is still
+heartbeating, and the command that resumes it.
 
 **You can edit from it.** Mode, watchdog, and budget ceilings save to
 `plumbline.config.json`; rules and docs save to disk. Writes are refused
 cross-origin, values are validated rather than coerced, managed files warn
-*before* you start editing, and a file that changed on disk since you opened it
-returns a conflict rather than being overwritten.
+*before* the save lands, and a file that changed on disk since you opened it
+returns a conflict rather than being overwritten. Gates are the one thing you
+cannot edit here — a gate command is *executed*, so defining one stays a
+file-only act.
 
-Hover any piece of jargon — `A2`, `M2`, wind-down, a run state — and it explains
-itself.
+Hover or tab to any piece of jargon — `A2`, `M2`, wind-down, a run state — and
+it explains itself.
 
 ---
 
-## 11. Working across several projects
+## 11. The agents you already have
+
+`plumb init` put six roles in your project. You do not have to write a reviewer
+prompt to get a review:
+
+| Role | Ask for it when |
+|---|---|
+| `reviewer` | a change is written and you want it read by something that did not write it |
+| `security-reviewer` | the change touches auth, input handling, config, or dependencies |
+| `verifier` | you are about to claim work is done |
+| `explorer` | you need to understand unfamiliar code before planning |
+| `planner` | the work spans several files and wants ordering |
+| `debugger` | something is broken and the cause is not obvious |
+
+In a tool with subagents, name one:
+
+> *"Use the security-reviewer agent on the auth changes in this branch."*
+
+In a tool without them, point at the file — it is written to be adopted
+directly:
+
+> *"Read `.plumbline/agents/verifier.md`, adopt that role, and tell me whether
+> this is actually done."*
+
+Two things are worth knowing. First, five of the six **cannot edit anything**.
+That is deliberate: a reviewer that can fix what it finds stops being a second
+opinion. Only `debugger` can, because isolating a fault and fixing it is one
+motion. Second, a delegate loads your project's rules the same way a fresh
+session does — but it does **not** inherit your conversation. Give it the
+specifics, or you get a well-governed agent working on the wrong thing.
+
+---
+
+## 12. Working across several projects
 
 ```bash
 plumb projects          # every project Plumbline is installed in
@@ -367,7 +414,7 @@ change the rules a running project is held to.
 
 ---
 
-## 12. Worked example: an overnight migration
+## 13. Worked example: an overnight migration
 
 ```bash
 cd ~/code/acme-api
@@ -410,7 +457,7 @@ on disk: what was decided, what it cost, what passed.
 
 ---
 
-## 13. Worked example: joining a run you did not start
+## 14. Worked example: joining a run you did not start
 
 Someone else — or a different tool — left a run unfinished. You open any agent
 and say:
@@ -429,7 +476,7 @@ files and the rules are read from disk.
 
 ---
 
-## 14. Troubleshooting
+## 15. Troubleshooting
 
 | Symptom | What it means |
 |---|---|
@@ -442,7 +489,7 @@ files and the rules are read from disk.
 
 ---
 
-## 15. Command reference
+## 16. Command reference
 
 | Command | Purpose |
 |---|---|
@@ -461,7 +508,7 @@ files and the rules are read from disk.
 
 ---
 
-## 16. The rules you are agreeing to
+## 17. The rules you are agreeing to
 
 Installing Plumbline means agents in that repo are told, every session:
 

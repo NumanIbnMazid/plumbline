@@ -123,7 +123,7 @@ function cmdInit(root, rest) {
   }
   const agents = agentNames();
   if (agents.length > 0) {
-    out(`Built-in agents installed: ${agents.join(', ')} — all reviewers and researchers, never authors.`);
+    out(`Built-in agents installed: ${agents.join(', ')} — reviewers and researchers; only debugger may edit.`);
   }
   return 0;
 }
@@ -329,7 +329,7 @@ async function cmdDash(paths, config, rest) {
       ? `Scoped to ${config.projectName} only.`
       : 'Showing every registered project. Use --project for this one alone.',
   );
-  out('Read-only. Configuration stays yours, on disk. Ctrl+C to stop.');
+  out('Loopback only. Edits land on disk; gate commands stay file-only. Ctrl+C to stop.');
   await new Promise((resolve) => {
     process.on('SIGINT', () => {
       server.close();

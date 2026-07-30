@@ -147,16 +147,28 @@ onto the owner.
 plumb dash
 ```
 
-One console for **every** project. A sidebar switcher picks one and the Runs,
-Configuration, and Rules & docs tabs all follow it; "All projects" keeps an
-aggregate overview that surfaces escalations from anywhere. `plumb dash
---project` limits it to the project you are standing in.
+One console for **every** project. The sidebar separates what spans all of them
+— Overview and All runs — from what belongs to the project you picked in the
+switcher: its Runs, Rules & docs, Agents, and Settings. `plumb dash --project`
+limits the whole console to the project you are standing in.
 
-It shows live run progress, budget meters against the wind-down threshold,
-anything awaiting you, rule documents, statistics, and whether an upgrade is
-available. Runs sort with whatever needs you first, timestamps read as "2m
-ago", and hovering a term — `A2`, `M2`, wind-down, a run state — explains it,
-so the dashboard never assumes its own jargon. Light, dark, and system themes.
+Overview answers one question before any other: **is anything waiting on me?**
+The attention queue is the first thing on the page, drawn from every registered
+project, because a run stopped in another repository is exactly what a
+project-scoped view would hide. Runs then appear as a board — Needs you, In
+progress, Complete — with a table toggle when you want density instead of
+shape.
+
+It shows live run progress, budget meters against the wind-down threshold, rule
+documents, statistics, and whether an upgrade is available. Timestamps read as
+"2m ago", and hovering or tabbing to a term — `A2`, `M2`, wind-down, a run
+state — explains it, so the dashboard never assumes its own jargon. Light,
+dark, and system themes.
+
+It is a small Preact application, vendored into the repository rather than
+installed, so cloning and running `npm install` still gives you a working
+console: no build step, no runtime dependency to resolve, and a strict CSP with
+`script-src 'self'`.
 
 Loopback-only, and **you** can edit the switches from it: mode, watchdog, and
 budget ceilings save straight to `plumbline.config.json`. Three limits make that
@@ -214,6 +226,31 @@ They are installed where each tool actually looks:
 
 Command support differs by tool and version. The tool-neutral copy is the
 reason the feature does not depend on any of them.
+
+## Agents that ship with it
+
+`plumb init` installs six roles, so a project has something to delegate to
+without inventing a reviewer per repository:
+
+| Role | For |
+|---|---|
+| `reviewer` | reviewing a change it did not write — correctness, clarity, risk |
+| `security-reviewer` | secrets, injection, unsafe defaults, dependency risk |
+| `verifier` | running the real build, tests, and gates, and reporting what happened |
+| `explorer` | answering "how does this work" and "where is this", with citations |
+| `planner` | decomposing a goal into ordered units with an explicit out-of-scope list |
+| `debugger` | reproducing, isolating, and root-causing a failure |
+
+Five of the six have **no write tools**. That is the design: the one property
+that justifies an independent review is that the reviewer did not write the
+code, and a shipped default that could edit would quietly erase it. `debugger`
+is the documented exception, since isolating a fault and fixing it is one
+motion.
+
+They install in each tool's own format — `.claude/agents/`, `.cursor/agents/`,
+`.gemini/agents/`, `.codex/agents/` as TOML — plus a neutral copy in
+`.plumbline/agents/` that `AGENTS.md` names, so a tool without subagents can be
+told to read the role file and adopt it inline.
 
 ## Keeping it up to date
 

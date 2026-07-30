@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
 import { sessionDigest } from '../src/lib/context.mjs';
-import { buildState, startDashboard } from '../src/lib/dash.mjs';
+import { assetIndex, buildState, startDashboard } from '../src/lib/dash.mjs';
 import { install, planInstall, upgrade } from '../src/lib/install.mjs';
 import { projectPaths } from '../src/lib/paths.mjs';
 import {
@@ -760,6 +760,96 @@ describe('dashboard across projects', () => {
     const entry = state.projects.find((p) => p.path === gone);
     assert.ok(entry, 'a deleted project still appears');
     assert.match(entry.unreadable, /gone|installed/);
+  });
+});
+
+describe('dashboard assets', () => {
+  it('serves the app and the vendored view layer, and nothing else', async () => {
+    const index = assetIndex();
+    assert.ok(index.has('/app/main.js'), 'entry module');
+    assert.ok(index.has('/app/app.css'), 'stylesheet');
+    assert.ok(index.has('/app/views/runs.js'), 'nested view modules are reachable');
+    assert.ok(index.has('/vendor/preact.js'), 'view layer');
+    for (const route of index.keys()) {
+      assert.match(route, /^\/(app|vendor)\/[\w./-]+\.(js|css)$/, `${route} is inside the served tree`);
+    }
+
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const port = 7413;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    try {
+      const page = await fetch(server.url);
+      const policy = page.headers.get('content-security-policy');
+      // The page carries no inline script now, so the stricter policy holds.
+      assert.match(policy, /script-src 'self'/);
+      assert.doesNotMatch(policy, /script-src[^;]*unsafe-inline/);
+
+      const module = await fetch(`${server.url}/app/main.js`);
+      assert.equal(module.status, 200);
+      assert.match(module.headers.get('content-type'), /text\/javascript/);
+
+      // An allowlist cannot be walked out of, encoded or not.
+      for (const attempt of ['/app/../../package.json', '/app/%2e%2e/%2e%2e/package.json', '/vendor/../../../etc/passwd']) {
+        assert.equal((await fetch(`${server.url}${attempt}`)).status, 404, attempt);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  it('pins the vendored bundle and keeps it free of runtime code generation', () => {
+    const bundle = readFileSync(join(PKG, 'dash', 'vendor', 'preact.js'), 'utf8');
+    // `script-src 'self'` without `unsafe-eval` is only honest if the bundle
+    // never builds a function from a string.
+    assert.doesNotMatch(bundle, /new Function|\beval\(/);
+    assert.match(bundle, /export\{[^}]*\bhtml\b/, 'exports the tagged-template entry point');
+  });
+});
+
+describe('dashboard document writes', () => {
+  const save = async (server, body, headers = {}) => {
+    const res = await fetch(`${server.url}/api/doc`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  it('treats the workflow manual as managed, because upgrade overwrites it', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const port = 7414;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    const origin = { Origin: `http://127.0.0.1:${port}` };
+    try {
+      for (const path of ['.plumbline/WORKFLOW.md', '.plumbline/core/00-golden-rules.md']) {
+        const loaded = await (await fetch(`${server.url}/api/doc?path=${encodeURIComponent(path)}`)).json();
+        assert.equal(loaded.managed, true, `${path} is replaced on upgrade`);
+        const refused = await save(server, { path, markdown: 'tampered' }, origin);
+        assert.equal(refused.status, 409, `${path} needs an acknowledgement`);
+        assert.equal(readFileSync(join(root, path), 'utf8').includes('tampered'), false, 'nothing was written');
+      }
+
+      // The owner's own layer is theirs: no warning, and the edit lands.
+      const mine = '.plumbline/project/00-README.md';
+      const loaded = await (await fetch(`${server.url}/api/doc?path=${encodeURIComponent(mine)}`)).json();
+      assert.equal(loaded.managed, false);
+      const saved = await save(server, { path: mine, markdown: '# mine\n', baseHash: loaded.hash }, origin);
+      assert.equal(saved.status, 200);
+      assert.equal(readFileSync(join(root, mine), 'utf8'), '# mine\n');
+
+      // A stale hash is a conflict, not a silent overwrite: agents write here
+      // constantly while a browser tab sits open.
+      const stale = await save(server, { path: mine, markdown: 'x', baseHash: loaded.hash }, origin);
+      assert.equal(stale.status, 409);
+      assert.match(stale.body.error, /changed on disk/);
+    } finally {
+      server.close();
+    }
   });
 });
 

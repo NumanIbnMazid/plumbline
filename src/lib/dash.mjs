@@ -1,23 +1,54 @@
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, watch as fsWatch, writeFileSync as fsWriteFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, watch as fsWatch, writeFileSync as fsWriteFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join, relative, resolve } from 'node:path';
-import { HOME_DIR, packageVersion, projectPaths, templatePaths } from './paths.mjs';
+import { HOME_DIR, PACKAGE_ROOT, packageVersion, projectPaths, templatePaths } from './paths.mjs';
 import { listProjects } from './registry.mjs';
 import { normalizeConfig, readConfig, writeConfig } from './config.mjs';
 import { listRuns, runStats } from './runs.mjs';
 import { readInstalledManifest } from './install.mjs';
-import { ruleSurface } from './rules.mjs';
+import { agentCatalog, ruleSurface } from './rules.mjs';
 
 /**
- * Local, read-only dashboard.
+ * Every file the dashboard is allowed to serve, listed once at startup.
  *
- * It binds to loopback only and never writes: configuration stays owner-edited
- * on disk. A dashboard that could flip the mode switch would defeat the point
- * of having an owner-controlled switch.
+ * The alternative — resolving a request path against a directory and checking
+ * it did not escape — is a guard that has to be right every time. An allowlist
+ * built from a directory listing cannot be walked out of at all, and the page
+ * is a fixed set of assets, so nothing is lost by naming them.
+ */
+export function assetIndex(dir = join(PACKAGE_ROOT, 'dash')) {
+  const types = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+  const assets = new Map();
+  const walk = (current, prefix) => {
+    if (!existsSync(current)) return;
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const route = `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        walk(join(current, entry.name), route);
+        continue;
+      }
+      const dot = entry.name.lastIndexOf('.');
+      const type = types[entry.name.slice(dot)];
+      if (type) assets.set(route, { file: join(current, entry.name), type });
+    }
+  };
+  walk(join(dir, 'app'), '/app');
+  walk(join(dir, 'vendor'), '/vendor');
+  return assets;
+}
+
+/**
+ * Local dashboard, bound to loopback only.
+ *
+ * It reads freely and writes narrowly: rule documents and the inert half of
+ * the config. Gate commands are executed by `plumb check`, so they are never
+ * writable over HTTP, and every write checks the request's own origin — a page
+ * on any other origin in this browser can still reach loopback.
  */
 export function startDashboard(paths, config, { port = config.dashboard.port, host = '127.0.0.1', scope = 'all' } = {}) {
   const html = readFileSync(templatePaths.dash, 'utf8');
+  const assets = assetIndex();
   const clients = new Set();
 
   const server = createServer((req, res) => {
@@ -34,12 +65,27 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
+        // `script-src 'self'` rather than `'unsafe-inline'`: the page carries no
+        // inline script at all now, and the vendored view layer contains no
+        // `eval` or `new Function`, so the stricter policy actually holds.
+        // Styles keep `'unsafe-inline'` because the view layer sets style
+        // attributes for things like a progress width, which CSP counts as
+        // inline even though no author string is ever parsed as script.
         'content-security-policy':
-          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'",
+          "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'",
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       });
       return res.end(html);
+    }
+    const asset = assets.get(url.pathname);
+    if (asset) {
+      res.writeHead(200, {
+        'content-type': asset.type,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      return res.end(readFileSync(asset.file));
     }
     if (url.pathname === '/api/state') return send(res, 200, buildState(paths, config, { scope }));
     if (url.pathname === '/api/doc')
@@ -134,6 +180,7 @@ export function buildState(paths, config, { scope = 'all' } = {}) {
     runs: runs.map(({ dir, ...rest }) => rest),
     stats: runStats(runs),
     docs: docIndex(paths),
+    agents: agentCatalog(),
     scope,
     projects: scope === 'project' ? allProjects(paths.root).filter((p) => p.current) : allProjects(paths.root),
   };
@@ -228,6 +275,20 @@ function titleFor(name) {
 }
 
 /**
+ * Will `plumb upgrade` overwrite this file?
+ *
+ * Everything directly under `core/` is replaced, and so is `WORKFLOW.md` —
+ * `installCore` rewrites it unconditionally. Leaving the manual out of this
+ * check made the editor save it without a word of warning, and the next
+ * upgrade would have thrown the edit away silently.
+ */
+function isManaged(root, target) {
+  const paths = projectPaths(root);
+  if (resolve(target) === resolve(paths.workflow)) return true;
+  return relative(paths.core, target) === basename(target);
+}
+
+/**
  * Serve a document only if it resolves inside the governance home. Any path
  * escaping it — absolute, traversal, or symlink-shaped — is refused.
  */
@@ -251,7 +312,7 @@ function sendDoc(res, paths, requested, project, scope = 'all') {
   }
   if (!existsSync(target)) return send(res, 404, { error: 'no such document' });
   const text = readFileSync(target, 'utf8');
-  const managed = relative(projectPaths(root).core, target) === basename(target);
+  const managed = isManaged(root, target);
   return send(res, 200, { project: root, path: requested, markdown: text, hash: docHash(text), managed });
 }
 
@@ -420,7 +481,7 @@ function saveDoc(req, res, paths, scope) {
       });
     }
 
-    const managed = relative(projectPaths(root).core, target) === basename(target);
+    const managed = isManaged(root, target);
     if (managed && payload.acknowledgeManaged !== true) {
       return send(res, 409, {
         error: 'that file is managed by Plumbline',

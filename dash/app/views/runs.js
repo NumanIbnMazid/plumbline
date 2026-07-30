@@ -1,0 +1,198 @@
+import { Bar, Card, Copy, Empty, Pill, StatePill, Term, ago, byUrgency, html, plural } from '../ui.js';
+import { useState } from '../../vendor/preact.js';
+
+const COLUMNS = [
+  { key: 'needs-you', label: 'Needs you', match: (run) => run.attention.length > 0 },
+  { key: 'active', label: 'In progress', match: (run) => run.state === 'active' },
+  { key: 'complete', label: 'Complete', match: (run) => run.state === 'complete' },
+];
+
+function backlog(run) {
+  const total = run.progress.done + run.progress.inflight + run.progress.notStarted;
+  return { total, pct: total > 0 ? (run.progress.done / total) * 100 : 0 };
+}
+
+function RunCard({ run, onOpen, showProject }) {
+  const tone = run.state === 'complete' ? 'c-ok' : run.state === 'stopped' ? 'c-stop' : run.state === 'parked' ? 'c-park' : 'c-warn';
+  const { total, pct } = backlog(run);
+  const worst = run.attention.find((entry) => entry.level === 'A2') ?? run.attention[0];
+  return html`<button type="button" class=${`run-card ${tone}`} onClick=${() => onOpen(run)}>
+    <div class="slug truncate">${run.runId}</div>
+    ${run.goal ? html`<div class="goal">${run.goal}</div>` : null}
+    ${total > 0 ? html`<${Bar} pct=${pct} tone=${run.state === 'complete' ? 'ok' : ''} />` : null}
+    <div class="meta">
+      ${worst ? html`<${Pill} tone=${worst.level === 'A2' ? 'stop' : 'park'}><${Term} k=${worst.level} /><//>` : null}
+      ${total > 0 ? html`<span>${run.progress.done}/${total} done</span>` : null}
+      <span>${ago(run.lastActivity)}</span>
+      ${showProject && run.projectName ? html`<span class="truncate">· ${run.projectName}</span>` : null}
+    </div>
+  </button>`;
+}
+
+export function RunBoard({ runs, onOpen, showProject = false }) {
+  const placed = new Set();
+  const columns = COLUMNS.map((column) => {
+    const items = runs.filter((run) => !placed.has(run) && column.match(run));
+    for (const item of items) placed.add(item);
+    return { ...column, items: items.sort(byUrgency) };
+  });
+  return html`<div class="board">
+    ${columns.map(
+      (column) => html`<div class="column">
+        <header>${column.label}<span class="n">${column.items.length}</span></header>
+        ${column.items.length === 0
+          ? html`<p class="empty">Nothing here.</p>`
+          : column.items.map(
+              (run) => html`<${RunCard} key=${run.project + run.runId} run=${run} onOpen=${onOpen} showProject=${showProject} />`,
+            )}
+      </div>`,
+    )}
+  </div>`;
+}
+
+export function RunTable({ runs, onOpen, showProject = false }) {
+  if (runs.length === 0) return html`<${Empty}>No runs recorded yet.<//>`;
+  return html`<div class="table-wrap">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Run</th>
+          ${showProject ? html`<th>Project</th>` : null}
+          <th>State</th>
+          <th>Backlog</th>
+          <th>Spend</th>
+          <th>Gates</th>
+          <th>Activity</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${runs.sort(byUrgency).map((run) => {
+          const { total } = backlog(run);
+          const passed = run.gates.filter((gate) => gate.ok).length;
+          return html`<tr class="clickable" key=${run.project + run.runId} onClick=${() => onOpen(run)}>
+            <td>
+              <div class="mono truncate">${run.runId}</div>
+              ${run.goal ? html`<div class="tiny muted truncate">${run.goal}</div>` : null}
+            </td>
+            ${showProject ? html`<td class="tiny truncate">${run.projectName ?? run.project}</td>` : null}
+            <td><${StatePill} state=${run.state} /></td>
+            <td class="mono tiny">${total > 0 ? `${run.progress.done}/${total}` : '—'}</td>
+            <td class="mono tiny">
+              ${run.budget.costRecorded ? `$${run.budget.spentUsd.toFixed(2)}` : html`<span class="muted">none recorded</span>`}
+            </td>
+            <td class="mono tiny">${run.gates.length > 0 ? `${passed}/${run.gates.length}` : '—'}</td>
+            <td class="tiny muted">${ago(run.lastActivity)}</td>
+          </tr>`;
+        })}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+export function RunDetail({ run, onBack }) {
+  const { total, pct } = backlog(run);
+  const passed = run.gates.filter((gate) => gate.ok).length;
+  const beat = run.supervisor;
+  return html`<div class="stack">
+    <div class="row">
+      <button type="button" class="btn ghost" onClick=${onBack}>← All runs</button>
+      <${StatePill} state=${run.state} />
+      <${Pill}><${Term} k=${run.mode}>${run.mode}<//><//>
+      ${run.ticket ? html`<${Pill}>${run.ticket}<//>` : null}
+    </div>
+
+    <${Card} title=${run.runId}>
+      ${run.goal ? html`<p style="margin:0 0 12px">${run.goal}</p>` : null}
+      ${total > 0 ? html`<${Bar} pct=${pct} tone=${run.state === 'complete' ? 'ok' : ''} />` : null}
+      <dl class="kv" style="margin-top:14px">
+        <dt>Backlog</dt>
+        <dd>${total > 0 ? `${run.progress.done} done · ${run.progress.inflight} in flight · ${run.progress.notStarted} not started` : 'no checkpoint yet'}</dd>
+        <dt><${Term} k="spend">Spend<//></dt>
+        <dd>
+          ${run.budget.costRecorded
+            ? `$${run.budget.spentUsd.toFixed(2)}${run.budget.pct ? ` — ${run.budget.pct}% of ceiling` : ''}`
+            : 'no spend recorded'}
+        </dd>
+        <dt><${Term} k="gate">Gates<//></dt>
+        <dd>${run.gates.length > 0 ? `${passed} of ${run.gates.length} passing` : 'none run here yet'}</dd>
+        <dt><${Term} k="resumes">Resumes<//></dt>
+        <dd>${run.resumes} · ${plural(run.attempts, 'attempt', 'attempts')}</dd>
+        <dt>Started</dt>
+        <dd>${run.started || '—'}</dd>
+        <dt>Last activity</dt>
+        <dd>${ago(run.lastActivity)} <span class="muted tiny">${run.lastActivity}</span></dd>
+        <dt><${Term} k="heartbeat">Supervisor<//></dt>
+        <dd>${beat ? `${beat.state ?? 'running'} · ${ago(beat.ts)}` : html`<span class="muted">not supervised</span>`}</dd>
+      </dl>
+    <//>
+
+    ${run.attention.length > 0
+      ? html`<${Card} title="Waiting on you" flush=${true}>
+          ${run.attention.map(
+            (entry, index) => html`<div class=${`attn ${entry.level}`} key=${index}>
+              <div class="q">${entry.question}</div>
+              ${entry.why ? html`<p class="small" style="margin:6px 0 0">${entry.why}</p>` : null}
+              ${entry.recommendation ? html`<p class="small" style="margin:4px 0 0"><strong>Recommended:</strong> ${entry.recommendation}</p>` : null}
+              ${entry.needed ? html`<p class="small" style="margin:4px 0 0"><strong>Needed from you:</strong> ${entry.needed}</p>` : null}
+              <div class="where">${entry.level} · ${entry.ts}</div>
+            </div>`,
+          )}
+        <//>`
+      : null}
+
+    ${run.gates.length > 0
+      ? html`<${Card} title="Verification log" flush=${true}>
+          <div class="table-wrap">
+            <table class="data">
+              <thead>
+                <tr><th>Gate</th><th>Result</th><th>When</th></tr>
+              </thead>
+              <tbody>
+                ${run.gates
+                  .slice()
+                  .reverse()
+                  .map(
+                    (gate, index) => html`<tr key=${index}>
+                      <td class="mono">${gate.gate}</td>
+                      <td><${Pill} tone=${gate.ok ? 'ok' : 'stop'}>${gate.ok ? 'passed' : 'failed'}<//></td>
+                      <td class="tiny muted">${gate.ts}</td>
+                    </tr>`,
+                  )}
+              </tbody>
+            </table>
+          </div>
+        <//>`
+      : null}
+
+    <${Card} title="Continue this run">
+      <p class="small muted" style="margin:0 0 8px">
+        Say <em>continue the plumbline run</em> in any wired tool, or run it directly:
+      </p>
+      <${Copy} text=${`plumb run resume ${run.runId}`} />
+    <//>
+  </div>`;
+}
+
+/** The runs view: board and table are the same data at two densities. */
+export function RunsView({ runs, showProject }) {
+  const [openId, setOpenId] = useState(null);
+  const [layout, setLayout] = useState('board');
+  const open = runs.find((run) => `${run.project}::${run.runId}` === openId);
+  if (open) return html`<${RunDetail} run=${open} onBack=${() => setOpenId(null)} />`;
+
+  const onOpen = (run) => setOpenId(`${run.project}::${run.runId}`);
+  return html`<div class="stack">
+    <div class="row">
+      <span class="small muted">${plural(runs.length, 'run', 'runs')}</span>
+      <div style="margin-left:auto" class="row">
+        <button type="button" class=${`btn sm ${layout === 'board' ? 'primary' : ''}`} onClick=${() => setLayout('board')}>Board</button>
+        <button type="button" class=${`btn sm ${layout === 'table' ? 'primary' : ''}`} onClick=${() => setLayout('table')}>Table</button>
+      </div>
+    </div>
+    ${runs.length === 0
+      ? html`<${Card}><${Empty}>No runs here yet. Ask any wired tool to start work and it will open one.<//><//>`
+      : layout === 'board'
+        ? html`<${RunBoard} runs=${runs} onOpen=${onOpen} showProject=${showProject} />`
+        : html`<${Card} flush=${true}><${RunTable} runs=${runs} onOpen=${onOpen} showProject=${showProject} /><//>`}
+  </div>`;
+}

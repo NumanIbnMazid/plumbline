@@ -17,6 +17,7 @@
     "src",
     "dash",
     "docs",
+    "USER-GUIDE.md",
     "README.md",
     "PHILOSOPHY.md",
     "CHANGELOG.md",

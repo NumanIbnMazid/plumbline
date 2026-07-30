@@ -259,6 +259,26 @@ export function installAgents(root, config) {
   return actions;
 }
 
+/**
+ * The shipped agent roles, parsed from their own definitions.
+ *
+ * Reading the frontmatter rather than keeping a second list means the catalog
+ * cannot drift from the files that are actually installed.
+ */
+export function agentCatalog() {
+  return listMarkdown(templatePaths.agents).map((name) => {
+    const body = readTemplate(join(templatePaths.agents, name));
+    const field = (key) => (new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(body)?.[1] ?? '').trim();
+    const tools = field('tools');
+    return {
+      name: name.replace(/\.md$/, ''),
+      description: field('description'),
+      tools: tools ? tools.split(',').map((tool) => tool.trim()).filter(Boolean) : [],
+      writes: /\b(Edit|Write)\b/.test(tools),
+    };
+  });
+}
+
 export function agentNames() {
   return listMarkdown(templatePaths.agents).map((name) => name.replace(/\.md$/, ''));
 }
