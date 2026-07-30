@@ -16,6 +16,40 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
 
 ### Added
 
+- **`VISION.md`, and it is canonical.** The owner's direction in one document:
+  what Plumbline is and is not, the three layers a capability must exist at
+  (rules, mechanisms, surfaces), ten principles, sixteen binding decisions, an
+  honest per-capability status map, a four-phase sequence, and a definition of
+  done. Where any other document disagrees with it, it wins. Tracked as
+  [#25](https://github.com/NumanIbnMazid/plumbline/issues/25).
+- **Rules for multi-agent work that the vision made explicit.** Reporting is
+  upward and singular while findings move sideways as files written *before* a
+  worker returns; parallel work requires disjoint file sets declared in the plan
+  *and* a parent that can read it all back; a new rotation section covering when
+  a role, a skill, or a model tier may change (three triggers, never mid-unit,
+  always recorded); the five-part test for what must be escalated and the
+  fields of a decision record for everything else; handoff rules that keep a run
+  directory free of tool-specific state; and the interview for an owner who is
+  not yet sure what they want.
+- **A durability clause on every worker role.** A worker writes its report to
+  `<run>/findings/<role>-<unit>.md` before returning it, so a usage limit cannot
+  orphan an hour of research. `orchestrator` gained staffing and rotation
+  guidance to match.
+
+### Fixed
+
+- **The completion guard blocked the one case it was written to allow.**
+  `guard.mjs` treated a completion as supervisor-inferred only when it carried
+  `evidence: "inferred"`, while `watchdog.mjs` writes `inferred: true` — so with
+  `guard: "on"`, a run the supervisor correctly inferred was finished could not
+  end its turn. The test asserted a shape nothing in production writes, so it was
+  green against a fiction. Both shapes are now accepted, and the test asserts the
+  real one.
+- **An A0 no longer looks like a blocker.** An A0 is a note that says "keep
+  working", but any attention entry parked the run and printed as "AWAITING
+  YOU" in `plumb status` and "AWAITING OWNER" in the session digest. Only an A1
+  parks now, and the digest carries questions rather than notes.
+
 - **Continuous operation.** `plumb watch` keeps working while scope remains
   instead of giving up after five usage limits: across a long run a limit is
   normal operation, so limit waits are unbounded while genuine faults back off

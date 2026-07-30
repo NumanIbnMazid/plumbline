@@ -53,6 +53,27 @@ verify it.
 | About to claim work is done | `verifier` | read the gate output it returns |
 | Something broken with no obvious cause | `debugger` | give it the reproduction, not a theory |
 
+## How many, and when to change your mind
+
+Start at one — yourself. Add a worker when the work genuinely splits, not when
+it feels large.
+
+Before running anything in parallel, both of these must hold: the units touch
+**disjoint file sets you declared in the plan**, and you can actually read
+everything that comes back. Four or five in flight is the real ceiling, because
+unread work is unverified work.
+
+Re-staff at boundaries, never mid-unit. Three triggers justify it: a phase
+change, two consecutive failures on the same unit, or a gate failure whose cause
+is outside the current role's competence. You may rotate the role, the knowledge
+loaded into it, or the model tier — and each time, record what changed and which
+trigger fired. A half-finished unit handed to a different worker is how work
+gets silently redone, so finish it or abandon it out loud.
+
+Escalating a tier is evidence-driven, one step at a time. Starting strong "to be
+safe" spends the ceiling on work that never needed it, and a run that hits its
+ceiling early stops for the whole night.
+
 ## Briefing a worker
 
 A worker loads this project's rules the same way a fresh session does. It does

@@ -279,11 +279,14 @@ export function readRun(dir) {
 
   const lessons = readLessons(dir);
   const complete = existsSync(join(dir, 'completion.json'));
+  // Only A1 parks. An A0 is a note that says "keep working" — treating it as
+  // attention labelled a resolved decision as though it were still blocking,
+  // which teaches the owner to skim the queue that exists to be read.
   const state = complete
     ? 'complete'
     : attention.some((entry) => entry.level === 'A2')
       ? 'stopped'
-      : attention.length > 0
+      : attention.some((entry) => entry.level === 'A1')
         ? 'parked'
         : 'active';
 

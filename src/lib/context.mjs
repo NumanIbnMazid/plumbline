@@ -82,7 +82,9 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
         `  - ${run.runId} (${run.state}, ${run.progress.done} done / ${run.progress.notStarted} left) ${run.goal}`,
       );
       lines.push(`      checkpoint: ${home}/runs/${run.runId}/checkpoint.md`);
-      for (const item of run.attention) {
+      // An A0 is a note the run left behind, not a question. The digest is paid
+      // for at every session start, so it carries what needs an answer.
+      for (const item of run.attention.filter((entry) => entry.level !== 'A0')) {
         lines.push(`      [${item.level}] AWAITING OWNER: ${item.question}`);
       }
     }

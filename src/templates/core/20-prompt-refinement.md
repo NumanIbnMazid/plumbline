@@ -35,6 +35,23 @@ tokens; a misdirected implementation costs the whole session.
 Ask at most three questions at a time, and only ones whose answers change what
 you do next.
 
+## When the owner does not yet know what they want
+
+Sometimes the prompt is not underspecified so much as undecided — the owner is
+describing a feeling about the product, not a change to it. Refinement then
+becomes an interview, and the deliverable is still the structured brief below.
+
+- **Read the repository first.** Never spend an owner's question on something
+  the code answers. Arrive with the context already gathered.
+- **Ask about outcomes, not implementations.** "What should be true when this
+  works?" gets a usable answer; "should we use X or Y?" gets a guess.
+- **Offer real options with their trade-offs**, and say which you would pick.
+  A menu with no recommendation moves your work onto the owner.
+- **Stop the moment the brief is determined.** Completeness is not the goal; a
+  correct next action is. Any remaining unknowns become recorded assumptions.
+- **Record every answer** where the work is tracked, so the brief can be
+  audited later rather than remembered.
+
 ## Structured form
 
 ```

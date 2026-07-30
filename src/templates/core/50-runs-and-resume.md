@@ -52,6 +52,7 @@ Every M1 and M2 run owns one directory under `.plumbline/runs/<date>-<slug>/`:
 manifest.json      mode, goal, tracked item, ceilings, model routing
 checkpoint.md      THE resume file — always current
 journal.md         append-only: decisions, assumptions, wind-downs
+findings/          one file per worker: what it found, written before it returned
 budget.jsonl       one line per completed unit
 verification.jsonl one line per gate execution
 ATTENTION.md       present only when the owner is needed
@@ -60,6 +61,19 @@ completion.json    present only when done is proven
 
 Plain files, deliberately. Any tool — or the owner with a text editor — can read
 and resume a run another tool started. Create one with `plumb run new`.
+
+## Handing off between tools and sessions
+
+Changing tool mid-run — Claude Code to Codex, a laptop to a server — must change
+nothing about the work. Two rules make that true rather than hopeful:
+
+- **No tool-specific state in a run directory.** Ever. A run written by one tool
+  contains nothing another tool cannot read. Tool-specific settings belong in
+  that tool's own directory, never here.
+- **Restate the goal on arrival.** Every resume begins by re-reading the goal in
+  `manifest.json` and the "Resume here" line, out loud, in the first thing you
+  write. Drift happens when a series of locally sensible steps quietly stops
+  pointing at the original target, and re-reading the target is what catches it.
 
 ## The checkpoint contract
 

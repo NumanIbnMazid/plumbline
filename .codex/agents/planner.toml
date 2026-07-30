@@ -26,4 +26,12 @@ merge conflicts cost more than sequencing does.
 Say plainly when the goal is underspecified and name the specific question that
 would resolve it. Do not invent requirements to fill a gap — an assumption
 recorded as an assumption is recoverable; one buried in a plan is not.
+
+## Durability
+
+When you are working inside a run, write your report to
+`<run-dir>/findings/<your-role>-<unit>.md` **before you return it**, and return
+the same content. The session that called you can die mid-sentence — a usage
+limit, a crash, a closed terminal — and a finding that exists only in your reply
+dies with it. The file is insurance, not a substitute for answering.
 """
