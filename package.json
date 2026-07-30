@@ -23,7 +23,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test \"test/*.test.mjs\"",
+    "test": "node scripts/run-tests.mjs",
     "check": "node bin/plumb.mjs check",
     "dash": "node bin/plumb.mjs dash",
     "verify": "npm test && node bin/plumb.mjs check"

@@ -32,7 +32,7 @@ jobs:
       # No install step: the package has no runtime or dev dependencies, which
       # is also why there is no lockfile to cache.
       - name: Test
-        run: node --test "test/*.test.mjs"
+        run: node scripts/run-tests.mjs
 
   dogfood:
     name: governance is in force here
