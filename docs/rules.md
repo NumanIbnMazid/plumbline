@@ -34,6 +34,7 @@ Core is what Plumbline installs and later replaces. Eleven files ship today:
 | `50-runs-and-resume.md` | Operating modes (M0/M1/M2), the run directory, the checkpoint contract, and usage-limit resume. |
 | `60-attention.md` | The A0/A1/A2 severity levels and the entry format for escalating a decision to the owner. |
 | `70-verification.md` | Evidence over assertion, order of operations for running checks, the de-sloppify pass, and review independence. |
+| `30-tracker.md` (project layer) | Where work is tracked and how status stays true. Ships configured for GitHub Issues plus Projects and is written to be swapped for Jira, Linear, or nothing. |
 | `75-blocked-verification.md` | What to do when hosted CI can't run at all — a billing failure, an exhausted spending limit, an outage. The provider is not the gate; the evidence is. |
 | `80-security.md` | Secrets, private data, dependencies, fail-closed behavior, and untrusted content. |
 | `90-failure-playbook.md` | One row per failure an unattended run actually hits, with the response. |

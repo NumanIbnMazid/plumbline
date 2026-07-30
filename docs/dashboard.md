@@ -170,6 +170,17 @@ plumb dash --project    # only the project you are standing in
 project in `/api/state` and refuses document or config requests naming any
 other.
 
+### Endpoints
+
+| Route | Purpose |
+|---|---|
+| `GET /api/state` | everything the page renders, including every project's runs |
+| `GET /api/doc?path=&project=` | one markdown document, guarded per project |
+| `GET /api/stream` | Server-Sent Events; the page refetches state on any message and falls back to polling |
+| `POST /api/config` | the owner's settings save — same-origin only, validated, `gates` refused |
+
+Any other method returns `405`.
+
 ### Reading another project's documents
 
 `/api/doc` takes an optional `project`. A request is served only when that path

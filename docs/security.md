@@ -155,3 +155,36 @@ Everything read during a session — file contents, issue bodies, code comments,
 These follow the same three habits as every other row in the playbook: never retry an identical failure blindly, preserve what the agent did not create, and escalate with a recommendation rather than a bare stop.
 
 These rules ship as `.plumbline/core/80-security.md` — managed, not meant to be hand-edited; see [rules](rules.md) for what that means and how `plumb check` reports a hand-edited copy.
+
+## The dashboard's write path
+
+The dashboard is no longer read-only: the owner can save mode, watchdog, and
+budget ceilings from the Configuration tab. Three limits contain that.
+
+**Cross-origin writes are refused.** Loopback is reachable from any page open in
+the same browser, so `POST /api/config` checks `Origin` (falling back to
+`Referer`) and accepts only this dashboard's own origin. A missing header is
+refused rather than assumed friendly.
+
+**Values are validated, not coerced.** The patch is merged with the file on disk
+and put through the same `normalizeConfig` the CLI uses. Any problem returns
+`400` with the problem named. Nothing invalid is normalised onto disk where you
+would never see it, and fields Plumbline does not manage are preserved.
+
+**`gates` is not editable over HTTP.** Gate commands are *executed* by
+`plumb check --gates`. A browser-reachable way to define an executed command is a
+code-execution path, so the field is rejected with an explanation and stays
+file-only. The request body is also capped at 64 KB.
+
+Agents are unaffected by this: the rule that an agent reads configuration and
+never edits it is unchanged. This is the owner editing their own switches.
+
+## Reading another project's documents
+
+A consolidated dashboard has to read files from projects it was not started in,
+which is where the path guard earns its keep. `GET /api/doc` accepts a `project`
+only when that exact path is in the install registry **and** still has an
+install; then the traversal guard is applied relative to *that* project's
+`.plumbline/`, and only `.md` files inside it are served. An unregistered path
+and a `../` escape both return `403`. A dashboard started with `--project`
+refuses any project but its own.

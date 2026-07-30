@@ -164,3 +164,28 @@ plumb doctor
 ```
 
 `plumb check` confirms the surface is intact — no missing files, no drift, and (if `tools.claude` is on) the `SessionStart` hook still wired. `plumb doctor` additionally confirms the installed version now matches the CLI, since `plumb upgrade` just rewrote `.plumbline/installed.json` to say so.
+
+## Updating every project at once
+
+`plumb init` records each project it installs into, in
+`~/.plumbline/projects.json`. Without that list, updating the tool would leave
+every other project silently running last month's rules.
+
+```bash
+plumb update           # pull the clone, then refresh this project
+plumb update --all     # pull, then refresh every registered project
+plumb update --check    # report whether an update exists, change nothing
+plumb projects         # list them, with stale entries flagged
+plumb projects prune   # drop entries whose directory is gone or uninstalled
+plumb projects forget <path>
+```
+
+`--all` deliberately continues when the clone cannot be pulled — a dirty clone
+or an unreachable remote is no reason to leave projects on stale rules, so it
+reports the failure and refreshes them with the rules already present. Each
+project's result is printed, and a failure in one does not stop the rest.
+
+The registry is a plain list of paths you can read, edit, or delete. Nothing
+scans your filesystem looking for installs. `PLUMBLINE_HOME` redirects it, which
+is how the test suite avoids writing to your real one — see
+[configuration](configuration.md).

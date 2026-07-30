@@ -8,6 +8,77 @@ Because `plumb upgrade` replaces the managed rule layer wholesale, every release
 notes exactly which managed rules changed. Your `.plumbline/project/` rules and
 `plumbline.config.json` are never touched by an upgrade.
 
+## [Unreleased]
+
+Everything below landed after the `0.1.0` tag and is not yet released. Managed
+rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
+`.plumbline/project/` layer and config are untouched as always.
+
+### Added
+
+- **Continuous operation.** `plumb watch` keeps working while scope remains
+  instead of giving up after five usage limits: across a long run a limit is
+  normal operation, so limit waits are unbounded while genuine faults back off
+  and stop after `autonomy.maxConsecutiveFailures`. It ends on a defined set of
+  conditions — completion, an A2, a ceiling, or the `autonomy.maxDays` horizon —
+  and says which.
+- **The completion signal.** A clean exit no longer means done; a run ends when
+  `completion.json` records evidence, or when the backlog empties and the
+  supervisor records completion as `inferred`.
+- **`plumb service install|list|uninstall`** — registers the supervisor with
+  launchd or systemd so a long run survives a terminal close or reboot.
+- **`heartbeat.json`** per run, so a run working now is distinguishable from one
+  stopped hours ago.
+- **Slash commands.** `plumb init` installs six workflow prompts (`plumb-run`,
+  `plumb-resume`, `plumb-status`, `plumb-check`, `plumb-attention`,
+  `plumb-done`) for Claude Code, Cursor, Codex, and Gemini CLI, plus a
+  tool-neutral copy in `.plumbline/commands/` that any agent can follow.
+- **Runs start from an ordinary prompt.** The digest instructs the agent to
+  create the run itself and prints the invocation that resolves in this project,
+  so the owner never types CLI syntax.
+- **Install registry** (`~/.plumbline/projects.json`) with `plumb projects`,
+  `plumb projects prune|forget`, and `plumb update [--check|--all]`.
+- **A consolidated dashboard.** One console for every registered project: a
+  sidebar switcher scopes the Runs, Configuration, and Rules & docs tabs, while
+  "All projects" aggregates and surfaces escalations from anywhere.
+  `plumb dash --project` limits it to one project.
+- **Owner-editable settings.** Mode, watchdog, and the ceilings save to
+  `plumbline.config.json` from the dashboard, guarded by a same-origin check,
+  full validation, and a refusal to ever edit `gates` over HTTP.
+- **`plumb init --dry-run`**, and a **glossary** on the dashboard: hovering
+  `A2`, `M2`, a run state, wind-down, or watchdog explains the term.
+- Managed rules `30-orchestration.md` gained the organizational delegation
+  model; `75-blocked-verification.md` and the project-layer `30-tracker.md`
+  are new.
+
+### Fixed
+
+- **Every budget ceiling was inert.** `maxHours` and `maxIterations` were never
+  enforced, and the cost ceiling read a ledger nothing wrote. The supervisor now
+  records a ledger line per attempt and all three are enforced; a run with no
+  recorded spend reports that rather than `$0`.
+- **The session hook did not fire for a clone install** — it named a
+  `node_modules` path that did not exist, so the project was ungoverned while
+  looking governed. The command is now computed from what is actually reachable.
+- **The hook was invalid on Windows**, appending a POSIX `2>/dev/null` that cmd
+  passed to node as an argument.
+- **Templates read as CRLF on Windows** broke the Gemini frontmatter stripper,
+  embedding raw `---` markers in generated prompts.
+- `resumes` was reported from a field nothing set, so the statistic was always
+  zero.
+- Upgrading left a stale session hook beside the current one.
+- The test suite wrote to the real install registry; `PLUMBLINE_HOME` now
+  redirects it.
+- `node --test` invocation now works across Node 20.11 through 26.
+
+### Changed
+
+- The package name is scoped to `@numanibnmazid/plumbline`. Nothing is published
+  to npm — install is by clone — but the bare names `plumbline` and `plumb` on
+  npm belong to unrelated projects, and nothing here should ever resolve a bare
+  name that could execute a stranger's package.
+- The dashboard is no longer read-only. See `docs/security.md` for the limits.
+
 ## [0.1.0] — 2026-07-30
 
 First public release. The API and the managed rule set should be treated as
