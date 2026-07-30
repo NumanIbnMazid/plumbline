@@ -17,6 +17,22 @@ The two most common budget mistakes are opposites: running mechanical work on
 the strongest model, and letting the cheapest model make architectural
 decisions. Guard both directions.
 
+Two habits make that routing real rather than aspirational:
+
+- **Classify before spending, not after.** Decide what class of work a request
+  is before the first expensive call. A prompt whose shape is unclear is a
+  prompt to refine (`20-prompt-refinement.md`), not a prompt to throw the
+  strongest model at.
+- **Start low and escalate on evidence.** Take the cheapest class that could
+  plausibly do the job; if it fails a gate, produces something incoherent, or
+  needs a second correction, escalate — and say in the journal what forced the
+  escalation. Starting high "to be safe" spends the ceiling on work that never
+  needed it, and a run that hits its ceiling early stops for the whole night.
+
+The same ladder applies to reasoning effort where the tool exposes one. Effort
+is a dial, not a personality: raise it for the decision, lower it for the
+typing.
+
 ## Context discipline
 
 - Reference files by path instead of pasting them when the reader can open the

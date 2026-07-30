@@ -71,6 +71,17 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
   link to one rule file can be shared.
 - **`/api/state` reports the shipped agent catalog**, parsed from the agent
   definitions themselves rather than a second list that could drift.
+- Managed rule `40-budget.md` gained a routing ladder: classify the work before
+  the first expensive call, start on the cheapest class that could plausibly do
+  it, and escalate on evidence rather than starting high "to be safe". Reasoning
+  effort follows the same ladder — raise it for the decision, lower it for the
+  typing.
+- Managed rule `30-orchestration.md` gained a delegation section: a delegate
+  loads the rule surface but never your conversation, so a brief carries goal,
+  scope, out-of-scope, and expected shape. Three focused workers beat five
+  scattered ones; several workers on one artifact get distinct lenses rather
+  than the same review repeated; a fault with no obvious cause gets competing
+  hypotheses instead of sequential investigation.
 - Managed rules `30-orchestration.md` gained the organizational delegation
   model; `75-blocked-verification.md` and the project-layer `30-tracker.md`
   are new.

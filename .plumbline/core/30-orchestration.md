@@ -75,6 +75,31 @@ Rules that keep it honest:
 - **Review independence is structural.** The reviewer must not be the author.
   Self-review is not review.
 
+## Delegating well
+
+A delegate loads this project's rule surface the same way a fresh session does —
+that is precisely why the rules live on disk and not in a prompt. What it does
+**not** inherit is your conversation. A delegation that omits the specifics
+produces a well-governed agent working on the wrong thing.
+
+So a delegation brief carries: the goal in one sentence, the files or area in
+scope, what is explicitly out of scope, and what the answer should look like.
+
+- **Size the work.** Too small and coordination costs more than it saves; too
+  large and the delegate runs a long way before anyone can tell it is off. A
+  unit that produces one clear artifact — a review, a test file, a root cause —
+  is the right size.
+- **Size the team.** Three focused workers beat five scattered ones. Past a
+  handful, coordination and token cost grow faster than throughput.
+- **Separate perspectives deliberately.** When several workers examine the same
+  thing, give each a distinct lens — correctness, security, test coverage —
+  rather than running the same review several times. Redundancy finds the same
+  issue twice; diversity finds the second issue.
+- **Competing hypotheses beat sequential investigation.** For a fault with no
+  obvious cause, have workers pursue different theories and try to disprove each
+  other's. Investigating one theory at a time anchors on the first plausible
+  answer.
+
 ## Explicitly rejected
 
 Swarm frameworks built on consensus protocols, trust scoring, and dozens of
