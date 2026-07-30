@@ -154,6 +154,14 @@ for the rules above — and for the wind-down rule in `40-budget.md`, which mean
 hard cut at 100% loses at most one unit's uncommitted progress, and the
 checkpoint says exactly which unit that was.
 
+**One supervisor, always.** `plumb watch` takes a lock on the run. A second
+supervisor — another terminal, or a service installed beside a running one —
+is refused, because two of them do the same units twice and both append to the
+same ledger, so the cost ceiling trips at half the real spend while the budget
+looks fine. A holder whose process is gone, or whose heartbeat has stopped, is
+not live and does not block; `--takeover` covers the case where you know it is
+gone and the lock says otherwise.
+
 **Resume is external.** An agent cannot reschedule itself once its tool refuses
 to run. A watchdog outside the agent detects the limit message, parses the reset
 time, waits past it with jitter, and relaunches with a cold-start prompt that

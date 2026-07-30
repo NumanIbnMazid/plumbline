@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
+import { describeLock } from './lock.mjs';
 import { join } from 'node:path';
 import { assertSafeCommand } from './watchdog.mjs';
 import { PACKAGE_ROOT } from './paths.mjs';
@@ -97,6 +98,16 @@ WantedBy=default.target
 
 export function installService(paths, config, runId, command, { dryRun = false } = {}) {
   assertSafeCommand(command);
+  // Installing a service beside a supervisor that is already running is the
+  // clearest route to two agents driving one run: the terminal keeps going and
+  // the service starts a second one at login. Refuse while the lock is live.
+  const holder = describeLock(join(paths.runs, runId));
+  if (holder?.live && !dryRun) {
+    throw new Error(
+      `${runId} is already supervised by ${holder.host} pid ${holder.pid} (${holder.why}). ` +
+        'Installing a service now would give this run two supervisors. Stop that one first.',
+    );
+  }
   const kind = supportedPlatform();
   if (!kind) {
     throw new Error(

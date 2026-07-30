@@ -25,6 +25,7 @@ import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
 import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
 import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } from '../lib/claims.mjs';
 import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
+import { describeLock } from '../lib/lock.mjs';
 import {
   addUnit,
   planCheck,
@@ -69,7 +70,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb resume check [--run ID]
                              whose uncommitted changes are these, before you write
   plumb hud [--line]         what the agents on this run are doing right now
-  plumb watch <runId> -- <agent command...>
+  plumb watch <runId> [--takeover] -- <agent command...>
                              keep working while scope remains: waits out usage
                              limits, retries crashes, and stops when the work is
                              done, the owner is needed, or a ceiling is reached
@@ -734,7 +735,9 @@ async function cmdWatch(paths, config, rest) {
   }
   const runId = rest.slice(0, separator).find((arg) => !arg.startsWith('--'));
   if (!runId) throw new Error('name the run to resume: plumb watch <runId> -- <agent command...>');
-  return watch(paths, config, runId, rest.slice(separator + 1));
+  return watch(paths, config, runId, rest.slice(separator + 1), {
+    takeoverLock: rest.slice(0, separator).includes('--takeover'),
+  });
 }
 
 function cmdService(paths, config, rest) {

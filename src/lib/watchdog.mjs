@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
 import { classifyTree, recordTree, resumeAdvice } from './reconcile.mjs';
+import { releaseLock, takeLock, touchLock } from './lock.mjs';
 
 /**
  * Pull usage figures out of an agent's own output when it prints them.
@@ -140,6 +141,7 @@ export async function watch(
     crashBackoffMs = 30 * 1000,
     maxDays = config.autonomy?.maxDays ?? 3,
     maxConsecutiveFailures = config.autonomy?.maxConsecutiveFailures ?? 5,
+    takeoverLock = false,
     log = (line) => process.stdout.write(`${line}\n`),
     now = () => new Date(),
     random = Math.random,
@@ -155,6 +157,23 @@ export async function watch(
     throw new Error(
       'run is stopped for owner attention (A2). Resolve ATTENTION.md before relaunching.',
     );
+  }
+
+  // Take the lock before anything else: a second supervisor that gets as far as
+  // launching has already done damage the lock exists to prevent.
+  takeLock(first.dir, { command, takeover: takeoverLock });
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    releaseLock(first.dir);
+  };
+  process.once('exit', release);
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => {
+      release();
+      process.exit(signal === 'SIGINT' ? 130 : 143);
+    });
   }
 
   const outFile = join(first.dir, 'agent-output.log');
@@ -181,6 +200,7 @@ export async function watch(
   for (;;) {
     attempt += 1;
     const run = findRun(paths, runId);
+    touchLock(run.dir);
     heartbeat(run.dir, {
       state: 'running',
       attempt,
@@ -224,6 +244,7 @@ export async function watch(
     // Completion and attention come from disk, not from an exit code: what the
     // agent recorded outranks how its process happened to end.
     if (after.state === 'complete') {
+      release();
       record('run recorded durable completion');
       appendJournal(after.dir, 'watchdog: run complete');
       heartbeat(after.dir, { state: 'complete', attempt, resumes, updated: stamp(now()) });
@@ -231,6 +252,7 @@ export async function watch(
     }
     const stopper = after.attention.find((entry) => entry.level === 'A2');
     if (stopper) {
+      release();
       record(`stopping: A2 raised — ${stopper.question}`);
       heartbeat(after.dir, { state: 'stopped', attempt, resumes, updated: stamp(now()) });
       return 2;
@@ -300,6 +322,7 @@ export async function watch(
         return 3;
       }
       if (consecutiveFailures >= maxConsecutiveFailures) {
+        release();
         record(`stopping after ${consecutiveFailures} consecutive failures (exit ${result.code})`);
         writeAttention(after.dir, {
           level: 'A2',
@@ -321,6 +344,7 @@ export async function watch(
     }
 
     if (now().getTime() >= deadline) {
+      release();
       record(`reached the ${maxDays}-day horizon; stopping with the checkpoint current`);
       appendJournal(after.dir, `watchdog: ${maxDays}-day horizon reached`);
       writeAttention(after.dir, {
@@ -355,6 +379,7 @@ export async function watch(
             : null;
 
     if (hit) {
+      release();
       record(`${hit.what} reached — ${hit.detail}; stopping`);
       appendJournal(after.dir, `watchdog: ${hit.what} reached (${hit.detail})`);
       writeAttention(after.dir, {
