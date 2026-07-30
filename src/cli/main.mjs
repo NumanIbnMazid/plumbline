@@ -4,7 +4,7 @@ import { readConfig } from '../lib/config.mjs';
 import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
-import { install, readInstalledManifest, upgrade } from '../lib/install.mjs';
+import { install, planInstall, readInstalledManifest, upgrade } from '../lib/install.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { appendVerification, createRun, findRun, listRuns, runStats } from '../lib/runs.mjs';
 import { watch } from '../lib/watchdog.mjs';
@@ -13,7 +13,7 @@ import { doctor } from '../lib/doctor.mjs';
 
 const HELP = `plumbline ${packageVersion()} — governance harness for autonomous AI coding agents
 
-  plumb init                 install or repair governance in this project
+  plumb init [--dry-run]     install or repair governance in this project
   plumb context              print the session digest (used by tool hooks)
   plumb check [--gates]      verify the governance surface; --gates also runs them
   plumb doctor               diagnose the environment and tool wiring
@@ -78,6 +78,16 @@ export async function main(argv) {
 
 function cmdInit(root, rest) {
   const force = rest.includes('--force');
+  if (rest.includes('--dry-run')) {
+    const plan = planInstall(root, { force });
+    out(`Plumbline ${packageVersion()} — would ${plan.fresh ? 'install into' : 'refresh'} ${root}`);
+    out('');
+    for (const entry of plan.actions) out(`  ${entry.action.padEnd(42)} ${entry.item}`);
+    out('');
+    out(`Session hook it would write: ${plan.hookCommand}`);
+    out('Nothing was written. Run "plumb init" to apply.');
+    return 0;
+  }
   const result = install(root, { force });
   out(`Plumbline ${packageVersion()} — ${result.fresh ? 'installed in' : 'refreshed'} ${root}`);
   out('');

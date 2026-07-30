@@ -158,7 +158,7 @@ and system themes.
 
 | Command | What it does |
 |---|---|
-| `plumb init` | install or repair governance (merge-safe) |
+| `plumb init [--dry-run]` | install or repair governance (merge-safe); `--dry-run` shows the plan and writes nothing |
 | `plumb context` | print the session digest — what hooks call |
 | `plumb check [--gates]` | verify the surface; optionally run your gates |
 | `plumb doctor` | environment, tool wiring, switches, unfinished runs |

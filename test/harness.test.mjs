@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -10,7 +10,7 @@ import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
 import { sessionDigest } from '../src/lib/context.mjs';
 import { buildState } from '../src/lib/dash.mjs';
-import { install, upgrade } from '../src/lib/install.mjs';
+import { install, planInstall, upgrade } from '../src/lib/install.mjs';
 import { projectPaths } from '../src/lib/paths.mjs';
 import {
   createRun,
@@ -164,6 +164,34 @@ describe('install', () => {
     const settings = readFileSync(join(root, '.claude', 'settings.json'), 'utf8');
     assert.equal(settings.split(HOOK_MARKER).length - 1, 1, 'hook not duplicated');
     assert.equal(readFileSync(join(root, 'AGENTS.md'), 'utf8').split('plumbline:begin').length - 1, 1);
+  });
+
+  it('--dry-run reports the plan and writes absolutely nothing', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'AGENTS.md'), '# Mine\n\nHouse rules.\n');
+    const before = readdirSync(root).sort();
+
+    const plan = planInstall(root);
+    assert.ok(plan.fresh);
+    assert.ok(plan.actions.some((a) => a.item === 'plumbline.config.json' && a.action === 'would create'));
+    assert.ok(
+      plan.actions.some((a) => a.item === 'AGENTS.md' && /keeping your content/.test(a.action)),
+      'says it will preserve an existing file rather than replace it',
+    );
+    assert.match(plan.hookCommand, /plumb\.mjs context/);
+
+    assert.deepEqual(readdirSync(root).sort(), before, 'nothing created on disk');
+    assert.ok(!existsSync(join(root, 'plumbline.config.json')));
+    assert.equal(readFileSync(join(root, 'AGENTS.md'), 'utf8'), '# Mine\n\nHouse rules.\n');
+  });
+
+  it('--dry-run distinguishes an update from a fresh install', () => {
+    const root = scratch();
+    install(root);
+    const plan = planInstall(root);
+    assert.equal(plan.fresh, false);
+    assert.ok(plan.actions.some((a) => a.item === 'plumbline.config.json' && /keep \(yours\)/.test(a.action)));
+    assert.ok(plan.actions.some((a) => a.item === 'AGENTS.md' && /only its managed block/.test(a.action)));
   });
 
   it('upgrade restores managed rules and preserves the project layer', () => {

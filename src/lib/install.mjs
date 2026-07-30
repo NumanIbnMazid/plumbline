@@ -1,9 +1,73 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { bridgeBlock, upsertBlock, wireClaude, wireCursor, wireGemini } from './bridges.mjs';
+import { BEGIN, bridgeBlock, contextCommand, upsertBlock, wireClaude, wireCursor, wireGemini } from './bridges.mjs';
 import { defaultConfig, readConfig, writeConfig } from './config.mjs';
 import { HOME_DIR, packageVersion, projectPaths } from './paths.mjs';
-import { coreDrift, installCore, installProject, ruleSurface } from './rules.mjs';
+import { coreDrift, installCore, installProject, listMarkdown, readTemplateSet, ruleSurface } from './rules.mjs';
+
+/**
+ * Report what `install` would do, touching nothing.
+ *
+ * `init` writes to files the owner may care about — root bridges and tool
+ * settings. It is merge-safe and tested, but "trust me" is a poor answer for
+ * someone about to run it against a repository they maintain, so the same
+ * decisions are reported without side effects.
+ */
+export function planInstall(root, { force = false } = {}) {
+  const paths = projectPaths(root);
+  const fresh = !existsSync(paths.config);
+  const actions = [];
+
+  actions.push({
+    item: 'plumbline.config.json',
+    action: fresh ? 'would create' : force ? 'would reset' : 'would keep (yours)',
+  });
+
+  const shipped = readTemplateSet('core');
+  for (const [name, body] of shipped) {
+    const target = join(paths.core, name);
+    const current = existsSync(target) ? readFileSync(target, 'utf8') : null;
+    if (current === null) actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'would add' });
+    else if (current !== body) actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'would update' });
+  }
+  for (const name of listMarkdown(paths.core)) {
+    if (!shipped.has(name)) {
+      actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'retired (yours to delete)' });
+    }
+  }
+
+  for (const name of readTemplateSet('project').keys()) {
+    if (!existsSync(join(paths.project, name))) {
+      actions.push({ item: `${HOME_DIR}/project/${name}`, action: 'would create' });
+    } else {
+      actions.push({ item: `${HOME_DIR}/project/${name}`, action: 'would keep (yours)' });
+    }
+  }
+
+  const config = fresh ? defaultConfig(basename(root)) : readConfig(paths.config);
+  const bridges = [['AGENTS.md', true], ['CLAUDE.md', config.tools.claude]];
+  for (const [file, enabled] of bridges) {
+    if (!enabled) continue;
+    const full = join(root, file);
+    if (!existsSync(full)) actions.push({ item: file, action: 'would create' });
+    else if (readFileSync(full, 'utf8').includes(BEGIN)) {
+      actions.push({ item: file, action: 'would replace only its managed block' });
+    } else {
+      actions.push({ item: file, action: 'would append a managed block, keeping your content' });
+    }
+  }
+  if (config.tools.claude) {
+    actions.push({ item: '.claude/settings.json', action: 'would merge a SessionStart hook' });
+  }
+  if (config.tools.cursor) {
+    actions.push({ item: '.cursor/rules/plumbline.mdc', action: 'would write (managed file)' });
+  }
+  if (config.tools.gemini) {
+    actions.push({ item: '.gemini/settings.json', action: 'would merge context and hook' });
+  }
+
+  return { paths, config, actions, fresh, hookCommand: contextCommand(root) };
+}
 
 export function install(root, { force = false } = {}) {
   const paths = projectPaths(root);
