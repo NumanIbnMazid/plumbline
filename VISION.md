@@ -466,10 +466,10 @@ nobody is going to build.
 
 | # | Owner's point | Decision | Layer | Status | Tickets |
 |---|---|---|---|---|---|
-| V1 | agents share context and findings | D1 | L1+L2+L3 | partial — rules say it; `findings/` and `events.jsonl` landing | #8, #7 |
+| V1 | agents share context and findings | D1 | L1+L2+L3 | partial — `findings/` and `events.jsonl` landed (#42); no dashboard surface yet | #8, #7 |
 | V2 | intelligent fan-out, parallelism, rotation | D2, D3 | L1+L2 | partial — rules written; no plan artifact, no rotation record | #30, #31 |
 | V3 | chain every instruction without loss, no reminders | D4 | L1+L2 | partial — digest ships; nothing re-injects after compaction | #39, #22 |
-| V4 | concise activity indication, icons, observatory | D5 | L2+L3 | partial — event log landing; no status line, no observatory | #7, #14, #15 |
+| V4 | concise activity indication, icons, observatory | D5 | L2+L3 | partial — event log landed (#42); no status line wiring, no observatory, no in-reply indicator | #7, #14, #15, #60 |
 | V5 | orchestration follows the plan and hierarchy | D1, D2 | L1+L2 | partial — documented, unenforced, uncheckable | #33, #30 |
 | V6 | owner visibility: progress, achieved, remaining | D16 | L3 | partial — counts only, no per-unit detail | #15, #38 |
 | V7 | owner control over work and tool | D16 | L3 | partial — settings editable; no pause/stop/answer | #16 |
@@ -477,7 +477,7 @@ nobody is going to build.
 | V9 | no conflicts or inconsistency in multi-agent work | D7 | L1+L2 | missing — worktree guidance only | #10, #30 |
 | V10 | smart handoff across tools and sessions | D8 | L1+L2 | partial — checkpoint exists; no `plumb handoff` | #23, #39 |
 | V11 | usable from every tool, every mode, auto-invoked | D9 | L2 | partial — 4 tools wired, none verified to fire | #35, #24 |
-| V12 | decide what it can, escalate what it must, show both | D6 | L1+L2+L3 | partial — decision record landing; no dashboard view | #9 |
+| V12 | decide what it can, escalate what it must, show both | D6 | L1+L2+L3 | partial — decision record landed (#42); no dashboard view | #9, #15 |
 | V13 | custom agents and skills auto-included | D13 | L2 | missing — catalog reads package templates only | #18 |
 | V14 | interview the owner when intent is unclear | D15 | L1+L2 | partial — rule written; no command | #20 |
 | V15 | zero configuration | D9 | L2 | shipped, unproven — no test asserts it | #41 |
@@ -512,6 +512,12 @@ otherwise a promise made in §4 has nobody assigned to it.
 | D7 | a worktree that is actually ready to work in | #49 |
 | D7 | a merge queue that gates every unit and records evictions | #50 |
 | D8 | a resuming run classifies the tree before it writes anything | #51 |
+| D5 | every governed turn says so in the reply itself | #60 |
+| D16 | closing a run is one command that proves it | #61 |
+| D2, D9 | the operating modes actually change run behaviour | #55 |
+| §1 | every enforcement hook the tools expose is used or declined with a reason | #56 |
+| §1 | adopt-then-delete has an owner, a register, and a review | #57 |
+| §1 | zero dependencies and no shelling out are gated, not promised | #58 |
 
 ---
 
@@ -520,23 +526,23 @@ otherwise a promise made in §4 has nobody assigned to it.
 Order is chosen so each phase makes the next one cheap. **Nothing here is
 delivered until it exists at every layer it needs.**
 
-**Phase 1 — the spine (make agent work observable).** #7, #8, #9.
+**Phase 1 — the spine (make agent work observable).** #7, #8, #9 (landed); #62 closes the documentation half.
 `events.jsonl` and `plumb event`; the `findings/` contract; `plumb decide` and
 the decision record. Everything after this reads from these files.
 
 **Phase 2 — enforcement (make the promises cost something).** #10–#13, #30–#34,
-#37. The staffing plan that says which units are independent; claims that refuse
+#37, #44, #45, #49–#51, #55, #56, #61. The staffing plan that says which units are independent; claims that refuse
 an overlap; rotation recorded with its trigger; routing measured rather than
 asserted; the hierarchy checked against what actually ran; revival from every
 stop reason, not just usage limits; loop safety with an owner-set persistence
 level; wind-down enforced in every mode; a ledger with attribution.
 
-**Phase 3 — surfaces (make it visible).** #14–#17, #38, #40.
+**Phase 3 — surfaces (make it visible).** #14–#17, #38, #40, #47, #48, #60.
 Status line and HUD; the dashboard observatory, decisions view, and full ledger;
 the one-page session summary; dashboard control actions; notifications; and the
 craft pass that makes it worth leaving open.
 
-**Phase 4 — extension (make it the owner's).** #18–#24, #35, #36, #39, #41.
+**Phase 4 — extension (make it the owner's).** #18–#24, #35, #36, #39, #41, #43, #46, #52, #57, #58.
 Custom agent and skill discovery; skills as a first-class tier; automatic
 pattern extraction; the interview; retention and pruning; the handoff command;
 the context chain that survives compaction; the natural-language entry path; and
