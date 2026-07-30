@@ -45,6 +45,12 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
 - **Owner-editable settings.** Mode, watchdog, and the ceilings save to
   `plumbline.config.json` from the dashboard, guarded by a same-origin check,
   full validation, and a refusal to ever edit `gates` over HTTP.
+- **Editable rules and docs.** The Rules & docs tab writes markdown back to
+  disk at either scope, with a managed-file warning shown before editing
+  begins, hash-based conflict detection, and a local draft that survives a lost
+  tab.
+- **Navigation split into project-scoped and global groups**, with a sticky
+  sidebar that keeps the nav in place while content scrolls.
 - **`plumb init --dry-run`**, and a **glossary** on the dashboard: hovering
   `A2`, `M2`, a run state, wind-down, or watchdog explains the term.
 - Managed rules `30-orchestration.md` gained the organizational delegation

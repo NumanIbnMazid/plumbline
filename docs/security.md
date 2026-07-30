@@ -179,6 +179,26 @@ file-only. The request body is also capped at 64 KB.
 Agents are unaffected by this: the rule that an agent reads configuration and
 never edits it is unchanged. This is the owner editing their own switches.
 
+## Writing a document
+
+`POST /api/doc` carries the same guards as the config write — same-origin only,
+a project the registry knows, and a path that resolves inside that project's
+`.plumbline/` and ends in `.md` — plus two of its own.
+
+A **hash check**: the read that opened the editor returned a hash, the save
+sends it back, and a mismatch returns `409` rather than overwriting a change
+made on disk in the meantime. This matters because agents write to these
+directories while a browser tab sits open.
+
+A **managed-file acknowledgement**: a file under `.plumbline/core/` is replaced
+by the next upgrade, so writing one requires `acknowledgeManaged: true` and the
+first attempt returns `409` explaining where lasting rules belong. The
+alternative — refusing outright — would push the edit into an editor that gives
+no warning at all.
+
+Bodies are capped at 512 KB. Rule files are read by agents, never executed, so
+this path does not carry the code-execution risk that keeps `gates` file-only.
+
 ## Reading another project's documents
 
 A consolidated dashboard has to read files from projects it was not started in,

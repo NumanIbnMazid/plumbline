@@ -188,6 +188,50 @@ is in the registry **and** still has an install, and then the usual traversal
 guard is applied relative to *that* project's `.plumbline/`. An unregistered
 path and a `../` escape both return `403`.
 
+## Editing rules and documents
+
+The **Rules & docs** tab reads and writes. A document opens in read mode with an
+**Edit** button; editing gives a plain textarea, an explicit **Save to disk**,
+and a **Cancel** that confirms before discarding.
+
+Editing these is safe in a way editing `gates` is not: rule files are *read* by
+agents, never executed. Two risks remain, and both are handled.
+
+**Managed files warn before you start.** A file in `.plumbline/core/` is
+replaced by the next `plumb upgrade`, so the banner appears in read mode rather
+than after you have begun typing, and saving requires an explicit
+acknowledgement. It is not refused outright — that would only push the edit
+outside the tool, where nothing warns you at all — and `plumb check` still
+reports the drift afterwards.
+
+**A file may change under you.** Agents write to these directories constantly.
+Every read hands back a hash; the save sends it back, and a mismatch returns
+`409` with the advice to reload and reapply rather than silently overwriting
+someone else's work.
+
+Unsaved work is kept in a local draft as you type, because `beforeunload` is
+only a prompt and is unreliable when a tab is backgrounded. Reopening the
+document offers to restore it. The file itself changes only on an explicit save.
+
+## Navigation
+
+The sidebar has three parts, in this order:
+
+1. **The project switcher** — every registered project, with a status dot and a
+   badge counting anything awaiting you.
+2. **A project-scoped group**, titled with the selected project's name:
+   Overview, Runs, Configuration, Rules & docs. These always describe the
+   selected project.
+3. **A global group**: All projects, Updates.
+
+Keeping global destinations out of the scoped list is what makes the switcher's
+effect legible — otherwise "All projects" reads as one more page about the
+current project.
+
+The sidebar is sticky with its own scrollbar, so navigation stays put while a
+long run list scrolls. Focused elements carry a scroll margin so the sticky
+region can never hide what has keyboard focus (WCAG 2.2 SC 2.4.11).
+
 ## Editing settings
 
 The Configuration tab is a form. Mode, watchdog, and the cost, time, unit, and
