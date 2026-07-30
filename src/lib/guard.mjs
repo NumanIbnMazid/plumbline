@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { listRuns } from './runs.mjs';
+import { windDownBlocker } from './budget.mjs';
 
 /**
  * The enforcement half of the tool's central promise.
@@ -25,6 +26,15 @@ import { listRuns } from './runs.mjs';
  */
 export function stopGuard(paths, config) {
   if (config.guard !== 'on') return { block: false, reason: 'guard is off' };
+
+  // Wind-down, checked in every mode and enforced where the mode makes it
+  // mandatory. It used to live only inside the watchdog loop, which meant only
+  // unattended runs had it — that is, not the common case.
+  for (const run of listRuns(paths)) {
+    if (run.state === 'complete' || run.state === 'stopped') continue;
+    const blocker = windDownBlocker(run, config);
+    if (blocker) return { block: true, runId: run.runId, message: blocker.message };
+  }
 
   for (const run of listRuns(paths)) {
     const completionFile = join(run.dir, 'completion.json');

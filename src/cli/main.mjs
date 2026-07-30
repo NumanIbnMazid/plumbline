@@ -12,6 +12,7 @@ import {
   appendEvent,
   appendJournal,
   appendLesson,
+  appendSpend,
   appendVerification,
   createRun,
   findRun,
@@ -26,6 +27,7 @@ import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
 import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } from '../lib/claims.mjs';
 import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
 import { describeLock } from '../lib/lock.mjs';
+import { budgetState, describeBudget } from '../lib/budget.mjs';
 import {
   addUnit,
   planCheck,
@@ -69,6 +71,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              refuse two agents editing the same file
   plumb resume check [--run ID]
                              whose uncommitted changes are these, before you write
+  plumb spend --unit U [--cost N] [--tokens N] [--model M] [--role R]
+                             record what a unit cost, from whoever knows
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> [--takeover] -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -126,6 +130,8 @@ export async function main(argv) {
       return cmdClaim(paths, rest);
     case 'resume':
       return cmdResume(paths, rest);
+    case 'spend':
+      return cmdSpend(paths, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -290,8 +296,8 @@ function cmdStatus(paths, config) {
     const progress = total === 0 ? 'not planned yet' : `${p.done}/${total} done`;
     // "$0" for a run nobody metered would imply it was free, so the ledger's
     // own flag decides which of the two things this is.
-    const spend = run.budget.costRecorded ? `$${run.budget.spentUsd} (${run.budget.pct}%)` : 'cost not recorded';
-    out(`  ${run.state.padEnd(8)} ${run.runId}  [${run.mode}]  ${progress}  ${spend}`);
+    const budget = budgetState(run, config);
+    out(`  ${run.state.padEnd(8)} ${run.runId}  [${run.mode}]  ${progress}  ${describeBudget(budget)}`);
     out(`           ${run.goal}`);
     // Only M2 states a duration, so only M2 can be reported stale. A mode with
     // no clock is reported as having no clock rather than as fresh.
@@ -592,6 +598,40 @@ function cmdResume(paths, rest) {
   out('');
   out('Recorded an A1. Nothing was reset, stashed, or checked out.');
   return 2;
+}
+
+/**
+ * The ledger, written by whoever knows.
+ *
+ * Parsing an agent's stdout is a best-effort supplement and never the basis of
+ * a ceiling: most tools report nothing, and a ceiling that silently does not
+ * exist is worse than no ceiling.
+ */
+function cmdSpend(paths, rest) {
+  const run = resolveRun(paths, flag(rest, '--run'));
+  const line = appendSpend(run.dir, {
+    unit: flag(rest, '--unit'),
+    costUsd: flag(rest, '--cost'),
+    tokens: flag(rest, '--tokens'),
+    ms: flag(rest, '--ms'),
+    model: flag(rest, '--model'),
+    tier: flag(rest, '--tier'),
+    tool: flag(rest, '--tool'),
+    skill: flag(rest, '--skill'),
+    agent: flag(rest, '--agent'),
+    role: flag(rest, '--role'),
+    phase: flag(rest, '--phase'),
+    outcome: flag(rest, '--outcome'),
+  });
+  const state = budgetState(findRun(paths, run.runId), readConfig(paths.config));
+  out(`Recorded ${line.unit}: ${line.costRecorded ? `$${line.costUsd}` : 'cost not recorded'}${line.tokens ? `, ${line.tokens} tokens` : ''}`);
+  out(`  ${describeBudget(state)}`);
+  if (state.windingDown) {
+    out('');
+    out('  Past the wind-down threshold: stop spawning workers and stop starting units.');
+    out('  Finish or checkpoint what is in flight so reaching the ceiling is a non-event.');
+  }
+  return 0;
 }
 
 function cmdEvent(paths, rest) {
