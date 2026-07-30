@@ -488,6 +488,25 @@ nobody is going to build.
 | V26 | notifications to Telegram/Slack/Discord/WhatsApp | D12 | L2+L3 | missing | #17 |
 | V27 | a beautiful, capable dashboard with real control | D16 | L3 | partial | #40, #15, #16 |
 
+### Features that live inside the decisions
+
+The table above tracks the twenty-seven points. The decisions themselves commit
+to more than those points name, and each of those commitments is a ticket too —
+otherwise a promise made in §4 has nobody assigned to it.
+
+| Where | The commitment | Ticket |
+|---|---|---|
+| §2 | a capability must exist at all three layers, and something must check | #43 |
+| §3 P4 | smallest sufficient machinery — over-staffing must be visible | #52 |
+| §3 P9 | the owner's layer is untouchable, and that is enforced not assumed | #44 |
+| D1 | a worker cannot grant permission on the owner's behalf | #45 |
+| D4 | the checkpoint carries the brief, decisions, and claims | #46 |
+| D5 | the observatory's efficiency figure and files-touched column | #47 |
+| D5 | per-tool detail comes from tool telemetry, never agent narration | #48 |
+| D7 | a worktree that is actually ready to work in | #49 |
+| D7 | a merge queue that gates every unit and records evictions | #50 |
+| D8 | a resuming run classifies the tree before it writes anything | #51 |
+
 ---
 
 ## 6. Sequencing
