@@ -16,6 +16,7 @@ import { projectPaths } from '../src/lib/paths.mjs';
 import {
   appendDecision,
   appendEvent,
+  appendBudget,
   appendLesson,
   appendSpend,
   appendVerification,
@@ -27,6 +28,7 @@ import {
   readDecisions,
   readEvents,
   readFindings,
+  readLedger,
   readLessons,
   runStats,
   stamp,
@@ -45,6 +47,7 @@ import { hostname } from 'node:os';
 import { installService } from '../src/lib/service.mjs';
 import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.mjs';
 import { closeRun, closingReport } from '../src/lib/close.mjs';
+import { ledgerReport } from '../src/lib/budget.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2320,5 +2323,57 @@ describe('closing a run', () => {
     const again = await closeRun(paths, config, runId, { runGatesFn: greenGates });
     assert.equal(again.closed, false);
     assert.match(again.why, /already closed/);
+  });
+});
+
+describe('the ledger', () => {
+  it('reads lines older releases wrote without inventing attribution', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ledger', goal: 'g' });
+    // The shape the watchdog has always written: no model, no role, no phase.
+    appendBudget(dir, { unit: 'attempt 1', outcome: 'clean', ms: 900, tokens: 1000, costUsd: 0.5 });
+    appendSpend(dir, { unit: 'new', costUsd: 1, tokens: 2000, model: 'big', tier: 'strong', role: 'implementer' });
+
+    const lines = readLedger(dir);
+    assert.equal(lines.length, 2);
+    // Guessing a tier for an old line would put spend in a bucket it never
+    // belonged to, and the roll-up exists to answer where the money went.
+    assert.equal(lines[0].tier, null);
+    assert.equal(lines[1].tier, 'strong');
+  });
+
+  it('cuts by tier, model, role and phase, and counts the unattributed', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ledger', goal: 'g' });
+    appendSpend(dir, { unit: 'a', costUsd: 3, tier: 'strong', model: 'big', role: 'implementer', phase: 'impl' });
+    appendSpend(dir, { unit: 'b', costUsd: 0.1, tier: 'cheap', model: 'small', role: 'implementer', phase: 'mech' });
+    appendBudget(dir, { unit: 'attempt 1', costUsd: 2 });
+
+    const report = ledgerReport(readLedger(dir));
+    assert.equal(report.costUsd, 5.1);
+    assert.equal(report.unattributed, 1, 'the old line names no model or tier');
+    assert.equal(report.byTier.find((b) => b.name === 'strong').costUsd, 3);
+    // Unattributed spend is bucketed, never dropped: hiding it would make the
+    // roll-up add up to less than the total and understate the run.
+    assert.equal(report.byTier.find((b) => b.name === 'unattributed').costUsd, 2);
+    assert.equal(
+      report.byTier.reduce((sum, b) => sum + b.costUsd, 0).toFixed(2),
+      report.costUsd.toFixed(2),
+      'the cuts must add up to the total',
+    );
+    assert.equal(report.byRole.find((b) => b.name === 'implementer').units, 2);
+  });
+
+  it('distinguishes an empty ledger from a free run', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ledger', goal: 'g' });
+    appendBudget(dir, { unit: 'attempt 1', outcome: 'clean', ms: 5 });
+    const report = ledgerReport(readLedger(dir));
+    assert.equal(report.lines, 1);
+    assert.equal(report.recorded, 0, 'a line without a cost is not a measurement');
+    assert.equal(report.costUsd, 0);
   });
 });

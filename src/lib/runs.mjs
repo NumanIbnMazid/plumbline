@@ -263,6 +263,29 @@ export function appendBudget(dir, entry) {
   appendFileSync(join(dir, 'budget.jsonl'), `${JSON.stringify({ ts: stamp(), ...entry })}\n`);
 }
 
+/** Every ledger line, tolerant of the shapes older releases wrote. */
+export function readLedger(dir) {
+  return readJsonl(join(dir, 'budget.jsonl')).map((line) => ({
+    ts: line.ts ?? '',
+    unit: line.unit ?? 'unknown',
+    tokens: Number(line.tokens) || 0,
+    costUsd: Number(line.costUsd) || 0,
+    ms: Number(line.ms) || 0,
+    // Absent attribution reads as unknown, never as a default. Guessing a tier
+    // for an old line would put spend in a bucket it never belonged to, and the
+    // roll-up exists precisely to answer "where did the money go".
+    model: line.model ?? null,
+    tier: line.tier ?? null,
+    tool: line.tool ?? null,
+    skill: line.skill ?? null,
+    agent: line.agent ?? null,
+    role: line.role ?? null,
+    phase: line.phase ?? null,
+    outcome: line.outcome ?? null,
+    costRecorded: line.costRecorded === true || Number(line.costUsd) > 0,
+  }));
+}
+
 export function appendVerification(dir, entry) {
   appendFileSync(join(dir, 'verification.jsonl'), `${JSON.stringify({ ts: stamp(), ...entry })}\n`);
 }

@@ -120,3 +120,54 @@ export function windDownBlocker(run, config, options) {
       'If the ceiling is wrong, raise it in plumbline.config.json — that is the owner\'s call, not yours.',
   };
 }
+
+/**
+ * Where the money went.
+ *
+ * The ledger answered "how much" and nothing else, so the routing rule in
+ * `40-budget.md` could not be checked: nobody could tell whether mechanical
+ * work had run on the strongest model, which is the most common and most
+ * expensive budget mistake there is.
+ *
+ * Three cuts, because those are the three questions actually asked after a long
+ * night: which model class, which role, and which phase.
+ */
+export function ledgerReport(lines) {
+  const recorded = lines.filter((line) => line.costRecorded);
+  const group = (key) => {
+    const buckets = new Map();
+    for (const line of lines) {
+      // An unattributed line is counted as unknown rather than dropped: hiding
+      // it would make the roll-up add up to less than the total and quietly
+      // understate the run.
+      const name = line[key] ?? 'unattributed';
+      const bucket = buckets.get(name) ?? { name, costUsd: 0, tokens: 0, ms: 0, units: 0, costRecorded: false };
+      bucket.costUsd += line.costUsd;
+      bucket.tokens += line.tokens;
+      bucket.ms += line.ms;
+      bucket.units += 1;
+      bucket.costRecorded = bucket.costRecorded || line.costRecorded;
+      buckets.set(name, bucket);
+    }
+    return [...buckets.values()]
+      .map((bucket) => ({ ...bucket, costUsd: Number(bucket.costUsd.toFixed(4)) }))
+      .sort((a, b) => b.costUsd - a.costUsd || b.units - a.units);
+  };
+
+  return {
+    lines: lines.length,
+    // Two different facts: how many lines exist, and how many carry a cost.
+    // Reporting only the first is how an unmetered run looks measured.
+    recorded: recorded.length,
+    costUsd: Number(recorded.reduce((sum, line) => sum + line.costUsd, 0).toFixed(4)),
+    tokens: lines.reduce((sum, line) => sum + line.tokens, 0),
+    byTier: group('tier'),
+    byModel: group('model'),
+    byRole: group('role'),
+    byPhase: group('phase'),
+    byTool: group('tool'),
+    // The share of lines that say nothing about what ran them. A high number
+    // means the other cuts are describing a minority of the run.
+    unattributed: lines.filter((line) => !line.tier && !line.model).length,
+  };
+}

@@ -18,6 +18,7 @@ import {
   findRun,
   listRuns,
   liveAgents,
+  readLedger,
   runStats,
   writeAttention,
   writeFinding,
@@ -27,7 +28,7 @@ import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
 import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } from '../lib/claims.mjs';
 import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
 import { describeLock } from '../lib/lock.mjs';
-import { budgetState, describeBudget } from '../lib/budget.mjs';
+import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
 import {
   addUnit,
@@ -76,6 +77,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              whose uncommitted changes are these, before you write
   plumb spend --unit U [--cost N] [--tokens N] [--model M] [--role R]
                              record what a unit cost, from whoever knows
+  plumb budget [--run ID]    where the money went: by model tier, role, phase
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> [--takeover] -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -135,6 +137,8 @@ export async function main(argv) {
       return cmdResume(paths, rest);
     case 'spend':
       return cmdSpend(paths, rest);
+    case 'budget':
+      return cmdBudget(paths, config, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -661,6 +665,52 @@ function cmdSpend(paths, rest) {
     out('  Past the wind-down threshold: stop spawning workers and stop starting units.');
     out('  Finish or checkpoint what is in flight so reaching the ceiling is a non-event.');
   }
+  return 0;
+}
+
+/**
+ * Where the money went.
+ *
+ * "How much" was already answerable and never the useful question. Without the
+ * attribution, the routing rule cannot be checked at all: nobody can tell
+ * whether mechanical work ran on the strongest model.
+ */
+function cmdBudget(paths, config, rest) {
+  const run = resolveRun(paths, flag(rest, '--run'));
+  const report = ledgerReport(readLedger(run.dir));
+  const state = budgetState(run, config);
+
+  out(`${run.runId} — ${describeBudget(state)}`);
+  if (report.lines === 0) {
+    out('');
+    out('Nothing in the ledger yet. Record a unit as it finishes:');
+    out(`  plumb spend --run ${run.runId} --unit <slug> --cost <usd> --model <id>`);
+    return 0;
+  }
+  out(
+    `  ${report.lines} ledger line(s), ${report.recorded} carrying a cost, ` +
+      `${report.tokens.toLocaleString('en-US')} tokens`,
+  );
+  if (report.unattributed > 0) {
+    // Say it before the cuts, not after: a reader who sees the tables first
+    // will believe they describe the whole run.
+    out(`  ${report.unattributed} line(s) name no model or tier, so the cuts below describe only the rest.`);
+  }
+
+  const table = (title, rows) => {
+    const real = rows.filter((row) => row.name !== 'unattributed' || row.costUsd > 0);
+    if (real.length === 0) return;
+    out('');
+    out(`  by ${title}`);
+    for (const row of real) {
+      const cost = row.costRecorded ? `$${row.costUsd.toFixed(2)}` : 'not recorded';
+      out(`    ${String(row.name).padEnd(22)} ${cost.padStart(14)}  ${String(row.units).padStart(3)} unit(s)  ${row.tokens ? `${Math.round(row.tokens / 1000)}k tokens` : ''}`);
+    }
+  };
+  table('model tier', report.byTier);
+  table('model', report.byModel);
+  table('role', report.byRole);
+  table('phase', report.byPhase);
   return 0;
 }
 
