@@ -8,6 +8,7 @@ Managed by Plumbline. One row per failure an unattended run actually hits.
 | Agent or process crash | non-limit, non-zero exit | one relaunch from the checkpoint; a second crash is an A2 |
 | Working tree disagrees with the checkpoint on resume | `git status`, branch check | reconcile only what is provably the run's own leftovers; anything possibly the owner's is an A1 — never reset it |
 | Gate red after a change | gate output | fix in a focused pass; three failed fix attempts is an A1 with the failing output quoted |
+| Hosted CI cannot run at all | jobs fail in seconds with zero steps, annotated about billing, spending limits, or quota | not a code failure: follow `75-blocked-verification.md` — restore the provider, or run the same gates on free infrastructure, or use the owner-authorized recorded-local protocol. Never report it as CI passing |
 | Flaky test | passes and fails on an identical tree | quarantine per project convention and file a follow-up; never delete the test to go green |
 | Merge conflict storm | repeated evictions from the queue | land sequentially by file overlap; restructure the units; persistent conflict is an A1 |
 | Context degradation | compaction thrash, plans contradicting earlier plans | checkpoint, end the session; a fresh session resumes from files |

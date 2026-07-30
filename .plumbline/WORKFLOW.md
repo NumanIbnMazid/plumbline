@@ -96,6 +96,16 @@ A0 is a note, A1 parks one thread, A2 stops the run. Every escalation states the
 decision as a question and carries your recommendation. Detail in
 `core/60-attention.md`.
 
+## When CI itself is unavailable
+
+A billing block, exhausted quota, or provider outage stops the gates from
+running without saying anything about your code — on GitHub it looks like jobs
+failing in seconds with zero steps executed. That is infrastructure, not a test
+result. The provider is not the gate; the evidence is. Restore the provider,
+run the same workflow on free infrastructure, or use the owner-authorized
+recorded-local-verification protocol — and never report it as CI passing.
+Detail in `core/75-blocked-verification.md`.
+
 ## Failure
 
 Every failure an unattended run actually hits, with the response, is tabulated

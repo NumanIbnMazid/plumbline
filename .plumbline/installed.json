@@ -1,6 +1,6 @@
 {
   "plumbline": "0.1.0",
-  "installedAt": "2026-07-30T05:06:28.608Z",
+  "installedAt": "2026-07-30T05:11:58.479Z",
   "core": [
     "00-golden-rules.md",
     "10-process.md",
@@ -10,6 +10,7 @@
     "50-runs-and-resume.md",
     "60-attention.md",
     "70-verification.md",
+    "75-blocked-verification.md",
     "80-security.md",
     "90-failure-playbook.md"
   ],
