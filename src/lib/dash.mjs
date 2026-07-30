@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, watch as fsWatch } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, watch as fsWatch, writeFileSync as fsWriteFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { basename, join, relative, resolve } from 'node:path';
 import { HOME_DIR, packageVersion, projectPaths, templatePaths } from './paths.mjs';
 import { listProjects } from './registry.mjs';
 import { normalizeConfig, readConfig, writeConfig } from './config.mjs';
@@ -23,6 +24,9 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
     const url = new URL(req.url, `http://${host}:${port}`);
     if (req.method === 'POST' && url.pathname === '/api/config') {
       return saveConfig(req, res, paths, scope);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/doc') {
+      return saveDoc(req, res, paths, scope);
     }
     if (req.method !== 'GET') return send(res, 405, { error: 'not supported' });
 
@@ -217,26 +221,20 @@ function sendDoc(res, paths, requested, project, scope = 'all') {
   // must be one the registry knows and still has an install, or the project the
   // dashboard was started in — never an arbitrary directory from a query
   // string. Only then is the per-project traversal guard applied.
-  let root = paths.root;
-  if (project && resolve(project) !== resolve(paths.root)) {
-    if (scope === 'project') {
-      return send(res, 403, { error: 'this dashboard is scoped to a single project' });
-    }
-    const known = listProjects().projects.find(
-      (entry) => resolve(entry.path) === resolve(project) && !entry.missing && entry.installed,
-    );
-    if (!known) return send(res, 403, { error: 'unknown project' });
-    root = known.path;
+  const root = resolveProject(project, paths, scope);
+  if (!root) {
+    return send(res, 403, {
+      error: scope === 'project' ? 'this dashboard is scoped to a single project' : 'unknown project',
+    });
   }
-
-  const home = projectPaths(root).home;
-  const target = resolve(root, requested);
-  const inside = relative(home, target);
-  if (inside.startsWith('..') || inside === '' || !target.endsWith('.md')) {
+  const target = resolveDoc(root, requested);
+  if (!target) {
     return send(res, 403, { error: 'only markdown inside the governance directory can be read' });
   }
   if (!existsSync(target)) return send(res, 404, { error: 'no such document' });
-  return send(res, 200, { project: root, path: requested, markdown: readFileSync(target, 'utf8') });
+  const text = readFileSync(target, 'utf8');
+  const managed = relative(projectPaths(root).core, target) === basename(target);
+  return send(res, 200, { project: root, path: requested, markdown: text, hash: docHash(text), managed });
 }
 
 /**
@@ -321,6 +319,106 @@ function saveConfig(req, res, paths, scope) {
     // does not manage survive untouched.
     writeConfig(target.config, { ...merged, gates: onDisk.gates ?? [] });
     return send(res, 200, { saved: true, project: root, config: readConfig(target.config) });
+  });
+}
+
+function readBody(req, res, then) {
+  let body = '';
+  let tooBig = false;
+  req.on('data', (chunk) => {
+    body += chunk;
+    if (body.length > 512 * 1024) {
+      tooBig = true;
+      req.destroy();
+    }
+  });
+  req.on('end', () => {
+    if (tooBig) return send(res, 413, { error: 'payload too large' });
+    try {
+      return then(JSON.parse(body));
+    } catch {
+      return send(res, 400, { error: 'body must be JSON' });
+    }
+  });
+}
+
+/** Resolve a request's project, or null when it is not one we may touch. */
+function resolveProject(requested, paths, scope) {
+  if (!requested || resolve(requested) === resolve(paths.root)) return paths.root;
+  if (scope === 'project') return null;
+  const known = listProjects().projects.find(
+    (entry) => resolve(entry.path) === resolve(requested) && !entry.missing && entry.installed,
+  );
+  return known ? known.path : null;
+}
+
+/** Resolve a document path inside a project's governance directory, or null. */
+function resolveDoc(root, requested) {
+  const home = projectPaths(root).home;
+  const target = resolve(root, requested);
+  const inside = relative(home, target);
+  if (inside.startsWith('..') || inside === '' || !target.endsWith('.md')) return null;
+  return target;
+}
+
+export function docHash(text) {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+/**
+ * Write a rule or document back to disk.
+ *
+ * Editing here is safe in a way editing `gates` was not: these files are read,
+ * never executed. Two things still need care. A managed `core/` file will be
+ * overwritten by the next upgrade, so the write requires an explicit
+ * acknowledgement rather than silently creating drift. And the file may have
+ * changed on disk since the browser loaded it — an agent writes to these
+ * directories constantly — so the client sends the hash it started from and a
+ * mismatch is a conflict, not a silent overwrite.
+ */
+function saveDoc(req, res, paths, scope) {
+  const port = Number(req.headers.host?.split(':').pop());
+  if (!sameOrigin(req, port)) return send(res, 403, { error: 'cross-origin writes are refused' });
+
+  return readBody(req, res, (payload) => {
+    const root = resolveProject(payload.project, paths, scope);
+    if (!root) return send(res, 403, { error: 'unknown project' });
+    if (typeof payload.path !== 'string' || typeof payload.markdown !== 'string') {
+      return send(res, 400, { error: 'path and markdown are required' });
+    }
+
+    const target = resolveDoc(root, payload.path);
+    if (!target) {
+      return send(res, 403, { error: 'only markdown inside the governance directory can be written' });
+    }
+    if (!existsSync(target)) return send(res, 404, { error: 'no such document' });
+
+    const current = readFileSync(target, 'utf8');
+    if (payload.baseHash && payload.baseHash !== docHash(current)) {
+      return send(res, 409, {
+        error: 'this file changed on disk since you opened it',
+        hint: 'reload the document, reapply your edit, and save again',
+        currentHash: docHash(current),
+      });
+    }
+
+    const managed = relative(projectPaths(root).core, target) === basename(target);
+    if (managed && payload.acknowledgeManaged !== true) {
+      return send(res, 409, {
+        error: 'that file is managed by Plumbline',
+        hint: 'plumb upgrade will overwrite it. Put lasting changes in .plumbline/project/ instead, or confirm to edit anyway.',
+        managed: true,
+      });
+    }
+
+    fsWriteFileSync(target, payload.markdown);
+    return send(res, 200, {
+      saved: true,
+      project: root,
+      path: payload.path,
+      hash: docHash(payload.markdown),
+      managed,
+    });
   });
 }
 

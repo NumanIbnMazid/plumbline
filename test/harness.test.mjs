@@ -865,6 +865,87 @@ describe('dashboard settings writes', () => {
   });
 });
 
+describe('editing documents from the dashboard', () => {
+  const post = async (server, body, headers = {}) => {
+    const res = await fetch(`${server.url}/api/doc`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  it('saves a project rule, and refuses everything it should', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const port = 7421;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    const origin = { Origin: `http://127.0.0.1:${port}` };
+    const docPath = '.plumbline/project/00-README.md';
+    try {
+      const read = await (await fetch(`${server.url}/api/doc?path=${encodeURIComponent(docPath)}`)).json();
+      assert.ok(read.hash, 'a read hands back the hash an edit is based on');
+      assert.equal(read.managed, false, 'the project layer is not managed');
+
+      assert.equal((await post(server, { path: docPath, markdown: 'x' }, { Origin: 'http://evil.test' })).status, 403);
+      assert.equal((await post(server, { path: docPath, markdown: 'x' })).status, 403, 'no origin refused');
+      assert.equal((await post(server, { path: 'README.md', markdown: 'x' }, origin)).status, 403, 'outside the governance dir');
+      assert.equal(
+        (await post(server, { path: '.plumbline/../../escape.md', markdown: 'x' }, origin)).status,
+        403,
+        'traversal refused',
+      );
+
+      // The file may change under the browser while an agent works.
+      const stale = await post(server, { path: docPath, markdown: 'x', baseHash: 'deadbeef' }, origin);
+      assert.equal(stale.status, 409);
+      assert.match(stale.body.error, /changed on disk/);
+
+      const saved = await post(server, { path: docPath, markdown: '# Mine\n', baseHash: read.hash }, origin);
+      assert.equal(saved.status, 200);
+      assert.equal(readFileSync(join(root, docPath), 'utf8'), '# Mine\n', 'the edit reached disk');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('will not silently create drift in a managed rule', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const port = 7422;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    const origin = { Origin: `http://127.0.0.1:${port}` };
+    const corePath = '.plumbline/core/00-golden-rules.md';
+    const before = readFileSync(join(root, corePath), 'utf8');
+    try {
+      const blocked = await post(server, { path: corePath, markdown: 'tampered\n' }, origin);
+      assert.equal(blocked.status, 409);
+      assert.equal(blocked.body.managed, true);
+      assert.match(blocked.body.hint, /project/, 'it points at where lasting rules belong');
+      assert.equal(readFileSync(join(root, corePath), 'utf8'), before, 'nothing written without acknowledgement');
+
+      // Refusing outright would push people to edit it outside the tool, where
+      // nothing warns them at all — so an explicit acknowledgement is allowed.
+      const forced = await post(
+        server,
+        { path: corePath, markdown: 'tampered\n', acknowledgeManaged: true },
+        origin,
+      );
+      assert.equal(forced.status, 200);
+      assert.equal(forced.body.managed, true);
+      assert.equal(readFileSync(join(root, corePath), 'utf8'), 'tampered\n');
+
+      // And the drift is still reported, so it cannot pass unnoticed.
+      const findings = checkInstall(paths, readConfig(paths.config)).findings;
+      assert.ok(findings.some((f) => /hand-edited/.test(f.what)));
+    } finally {
+      server.close();
+    }
+  });
+});
+
 describe('cli', () => {
   const bin = join(PKG, 'bin', 'plumb.mjs');
   const run = (args, cwd) => execFileSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8' });

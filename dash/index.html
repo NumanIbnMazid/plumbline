@@ -66,17 +66,28 @@
       }
       a { color: var(--accent); }
       :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+      /* WCAG 2.2 SC 2.4.11: a sticky region must not hide what has focus. */
+      a, button, select, input, textarea, [tabindex] { scroll-margin-top: 24px; scroll-margin-bottom: 24px; }
       .skip {
         position: absolute; left: -9999px; top: 0; background: var(--panel);
         padding: 10px 14px; z-index: 10;
       }
       .skip:focus { left: 8px; top: 8px; }
 
-      .layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+      .layout { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; align-items: start; }
       .side {
-        border-right: 1px solid var(--line); padding: 22px 16px;
-        display: flex; flex-direction: column; gap: 22px; background: var(--panel);
+        border-right: 1px solid var(--line); padding: 20px 14px;
+        display: flex; flex-direction: column; gap: 18px; background: var(--panel);
+        /* Sticky, with its own scrollbar: the nav must stay put while a long
+           run list scrolls, and must still reach its own footer on a short
+           screen. */
+        position: sticky; top: 0; height: 100vh; overflow-y: auto; overscroll-behavior: contain;
       }
+      .navgroup > span {
+        display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em;
+        color: var(--ink-3); padding: 0 10px 5px;
+      }
+      .navgroup + .navgroup { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
       .brand { display: flex; align-items: center; gap: 11px; }
       .brand h1 { font-size: 16px; margin: 0; letter-spacing: -0.01em; }
       .brand p { margin: 1px 0 0; font-size: 11.5px; color: var(--ink-3); }
@@ -239,6 +250,25 @@
       .prow .pbadge { margin-left: auto; font-size: 12px; }
       .prow .pgo { margin-left: auto; color: var(--ink-3); font-size: 12px; }
       .prow .pbadge + .pgo { margin-left: 10px; }
+      .docbar {
+        display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+        padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
+      }
+      .docbar .who { font-size: 12.5px; color: var(--ink-3); margin-right: auto; overflow-wrap: anywhere; }
+      .editor {
+        width: 100%; min-height: 60vh; font-family: var(--mono); font-size: 13px; line-height: 1.6;
+        padding: 14px; border-radius: 8px; border: 1px solid var(--line-2);
+        background: var(--panel-2); color: var(--ink); resize: vertical; tab-size: 2;
+      }
+      .editor:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .warn {
+        border: 1px solid var(--line-2); border-left: 3px solid var(--warn); background: var(--panel);
+        border-radius: 8px; padding: 11px 14px; margin-bottom: 12px; font-size: 13px;
+      }
+      .warn.stop { border-left-color: var(--stop); }
+      .warn b { color: var(--ink); }
+      .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 500; }
+      .dirty::after { content: ' •'; color: var(--warn); }
       .empty { color: var(--ink-3); font-size: 14px; }
       .err { border-left: 3px solid var(--stop); }
       .btn {
@@ -272,16 +302,24 @@
             <p>True by construction</p>
           </div>
         </div>
-        <div class="switcher" id="switcher" role="group" aria-label="Project"></div>
+        <div class="switcher" id="switcher" role="group" aria-label="Select project"></div>
         <nav aria-label="Sections">
-          <ul>
-            <li><a href="#/overview" data-nav="overview">Overview</a></li>
-            <li><a href="#/runs" data-nav="runs">Runs <span class="count" data-count="runs"></span></a></li>
-            <li><a href="#/config" data-nav="config">Configuration</a></li>
-            <li><a href="#/docs" data-nav="docs">Rules &amp; docs</a></li>
-            <li><a href="#/projects" data-nav="projects">All projects <span class="count" data-count="projects"></span></a></li>
-            <li><a href="#/updates" data-nav="updates">Updates</a></li>
-          </ul>
+          <div class="navgroup" id="projectnav">
+            <span id="projectnavlabel">Project</span>
+            <ul>
+              <li><a href="#/overview" data-nav="overview">Overview</a></li>
+              <li><a href="#/runs" data-nav="runs">Runs <span class="count" data-count="runs"></span></a></li>
+              <li><a href="#/config" data-nav="config">Configuration</a></li>
+              <li><a href="#/docs" data-nav="docs">Rules &amp; docs</a></li>
+            </ul>
+          </div>
+          <div class="navgroup">
+            <span>Global</span>
+            <ul>
+              <li><a href="#/projects" data-nav="projects">All projects <span class="count" data-count="projects"></span></a></li>
+              <li><a href="#/updates" data-nav="updates">Updates</a></li>
+            </ul>
+          </div>
         </nav>
         <footer>
           <button class="themebtn" id="theme" type="button">Theme: system</button>
@@ -298,7 +336,23 @@
         'use strict';
         var state = null;
         var selected = null;   // project path, or null for the all-projects overview
+        var editing = null;    // { path, project, base, hash, managed, text } while editing
         var docCache = {};
+        var docMeta = {};
+
+        // beforeunload is only a prompt, and it is unreliable when a tab is
+        // backgrounded on mobile. A local draft means a lost tab never costs
+        // the edit; the file itself still changes only on an explicit Save.
+        function draftKey(path) { return 'plumbline-draft::' + docKey(path); }
+        function draftFor(path) {
+          try { return localStorage.getItem(draftKey(path)); } catch (e) { return null; }
+        }
+        function saveDraft(path, text) {
+          try { localStorage.setItem(draftKey(path), text); } catch (e) { /* quota */ }
+        }
+        function clearDraft(path) {
+          try { localStorage.removeItem(draftKey(path)); } catch (e) { /* ignore */ }
+        }
         var currentDoc = null;
         var THEMES = ['system', 'light', 'dark'];
 
@@ -731,13 +785,58 @@
         }
 
         function viewDocs() {
-          var list = scopedDocs().map(function (d) {
-            return '<li><button type="button" data-doc="' + esc(d.path) + '" aria-pressed="' + (currentDoc === d.path) + '">' + esc(d.title) + '</button></li>';
+          var proj = activeProject();
+          var docs = scopedDocs();
+          var list = docs.map(function (d) {
+            var open = currentDoc === d.path;
+            return '<li><button type="button" data-doc="' + esc(d.path) + '" aria-pressed="' + open + '"' +
+              (open && editing && editing.text !== editing.base ? ' class="dirty"' : '') + '>' +
+              esc(d.title) + '</button></li>';
           }).join('');
-          var body = currentDoc
-            ? (docCache[currentDoc] ? '<div class="prose">' + markdown(docCache[currentDoc]) + '</div>' : '<p class="empty">Loading…</p>')
-            : '<p class="empty">Pick a document. These are the rules in force — the same files an agent reads at session start.</p>';
-          return '<div class="head"><h2>Rules &amp; docs</h2><p>Served read-only from the governance directory.</p></div>' +
+
+          var body;
+          if (!currentDoc) {
+            body = '<p class="empty">Pick a document. These are the rules in force — the same files an agent ' +
+              'reads at session start, and you can edit them here.</p>';
+          } else if (editing) {
+            body =
+              (editing.managed
+                ? '<div class="warn stop"><b>This file is managed by Plumbline.</b> ' +
+                  '<code>plumb upgrade</code> replaces it, so an edit here is temporary. Lasting rules belong in ' +
+                  '<code>.plumbline/project/</code>, which upgrades never touch.</div>'
+                : '') +
+              (editing.conflict ? '<div class="warn stop"><b>Saved elsewhere.</b> ' + esc(editing.conflict) + '</div>' : '') +
+              '<div class="docbar"><span class="who">Editing <code>' + esc(currentDoc) + '</code>' +
+              (editing.text !== editing.base ? ' — unsaved changes' : '') + '</span>' +
+              '<button class="btn" type="button" data-act="cancel">Cancel</button>' +
+              '<button class="btn primary" type="button" data-act="save">Save to disk</button>' +
+              '<span class="muted" id="docmsg" aria-live="polite"></span></div>' +
+              '<label class="skip" for="editor">Document contents</label>' +
+              '<textarea id="editor" class="editor" spellcheck="false">' + esc(editing.text) + '</textarea>';
+          } else if (docCache[docKey(currentDoc)] !== undefined) {
+            var meta = docMeta[docKey(currentDoc)] || {};
+            body =
+              // Shown before the edit begins, not after: a warning that only
+              // appears once you are already typing has arrived too late.
+              (meta.managed
+                ? '<div class="warn"><b>Managed by Plumbline.</b> <code>plumb upgrade</code> replaces this file. ' +
+                  'Lasting rules belong in <code>.plumbline/project/</code>.</div>'
+                : '') +
+              (draftFor(currentDoc) !== null
+                ? '<div class="warn"><b>Unsaved draft recovered.</b> An edit from an earlier visit was never saved. ' +
+                  '<button class="btn" type="button" data-act="restore">Restore it</button> ' +
+                  '<button class="btn" type="button" data-act="discard">Discard</button></div>'
+                : '') +
+              '<div class="docbar"><span class="who"><code>' + esc(currentDoc) + '</code>' +
+              (meta.managed ? ' · managed' : ' · yours') + '</span>' +
+              '<button class="btn" type="button" data-act="edit">Edit</button></div>' +
+              '<div class="prose">' + markdown(docCache[docKey(currentDoc)]) + '</div>';
+          } else {
+            body = '<p class="empty">Loading…</p>';
+          }
+
+          return '<div class="head"><h2>Rules &amp; docs</h2><p>' + (proj ? esc(proj.name || proj.path) + ' — ' : '') +
+            'the rule surface in force here. Managed files come from Plumbline; the project layer is yours.</p></div>' +
             '<div class="docwrap"><div class="card"><ul class="doclist">' + list + '</ul></div><div>' + body + '</div></div>';
         }
 
@@ -805,6 +904,10 @@
 
         var VIEWS = { overview: viewOverview, runs: viewRuns, config: viewConfig, docs: viewDocs, projects: viewProjects, updates: viewUpdates };
 
+        function docKey(path) {
+          var p = activeProject();
+          return (p ? p.path : '') + '::' + path;
+        }
         function projects() { return (state && state.projects) || []; }
         function readable() { return projects().filter(function (p) { return !p.unreadable; }); }
         function activeProject() {
@@ -863,6 +966,9 @@
           var host = document.getElementById('view');
           if (!state) { host.innerHTML = '<p class="empty">Loading…</p>'; return; }
           renderSwitcher();
+          var ap = activeProject();
+          var label = document.getElementById('projectnavlabel');
+          if (label) label.textContent = ap ? (ap.name || 'Project') : 'Project';
           host.innerHTML = '';
           host.appendChild(el(VIEWS[name]()));
           document.querySelector('[data-count="runs"]').textContent = state.runs.length || '';
@@ -881,6 +987,40 @@
           });
           host.querySelectorAll('[data-doc]').forEach(function (b) {
             b.addEventListener('click', function () { openDoc(b.dataset.doc); });
+          });
+          var area = host.querySelector('#editor');
+          if (area) {
+            area.addEventListener('input', function () {
+              var wasClean = editing.text === editing.base;
+              editing.text = area.value;
+              if (editing.text === editing.base) clearDraft(editing.path);
+              else saveDraft(editing.path, editing.text);
+              // Only re-render when the dirty flag flips, so typing is not
+              // interrupted by the page rebuilding under the cursor.
+              if (wasClean !== (editing.text === editing.base)) {
+                var pos = area.selectionStart;
+                render();
+                var again = document.getElementById('editor');
+                if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+              }
+            });
+          }
+          host.querySelectorAll('[data-act]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              if (b.dataset.act === 'edit') return startEdit();
+              if (b.dataset.act === 'save') return saveDoc(false);
+              if (b.dataset.act === 'cancel') {
+                if (editing.text !== editing.base && !confirm('Discard unsaved changes?')) return;
+                clearDraft(editing.path);
+                editing = null;
+                render();
+              }
+              if (b.dataset.act === 'restore') {
+                startEdit();
+                if (editing) { editing.text = draftFor(currentDoc); render(); }
+              }
+              if (b.dataset.act === 'discard') { clearDraft(currentDoc); render(); }
+            });
           });
           var form = host.querySelector('#cfgform');
           if (form) {
@@ -930,15 +1070,69 @@
         }
 
         function openDoc(path) {
+          if (editing && editing.text !== editing.base && !confirm('Discard unsaved changes to ' + currentDoc + '?')) return;
+          editing = null;
           currentDoc = path;
           render();
           var p = activeProject();
-          var key = (p ? p.path : '') + '::' + path;
-          if (docCache[key]) { docCache[path] = docCache[key]; render(); return; }
+          var key = docKey(path);
+          if (docCache[key] !== undefined) { render(); return; }
           fetch('/api/doc?path=' + encodeURIComponent(path) + (p ? '&project=' + encodeURIComponent(p.path) : ''))
             .then(function (r) { if (!r.ok) throw new Error('could not load'); return r.json(); })
-            .then(function (d) { docCache[key] = d.markdown; docCache[path] = d.markdown; if (currentDoc === path) render(); })
-            .catch(function () { docCache[path] = '_Could not load this document._'; render(); });
+            .then(function (d) {
+              docCache[key] = d.markdown;
+              docMeta[key] = { hash: d.hash, managed: d.managed };
+              if (currentDoc === path) render();
+            })
+            .catch(function () { docCache[key] = '_Could not load this document._'; render(); });
+        }
+
+        function startEdit() {
+          var key = docKey(currentDoc);
+          var text = docCache[key];
+          if (text === undefined) return;
+          var meta = docMeta[key] || {};
+          editing = { path: currentDoc, base: text, text: text, hash: meta.hash, managed: !!meta.managed };
+          render();
+        }
+
+        function saveDoc(acknowledge) {
+          var p = activeProject();
+          var msg = document.getElementById('docmsg');
+          if (msg) msg.textContent = 'saving…';
+          fetch('/api/doc', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              project: p ? p.path : undefined,
+              path: editing.path,
+              markdown: editing.text,
+              baseHash: editing.hash,
+              acknowledgeManaged: acknowledge === true,
+            }),
+          })
+            .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
+            .then(function (out) {
+              if (out.status === 409 && out.j.managed) {
+                if (confirm(out.j.hint + '\n\nEdit it anyway?')) return saveDoc(true);
+                if (msg) msg.textContent = 'not saved';
+                return;
+              }
+              if (!out.ok && out.status !== 200) {
+                editing.conflict = out.j.hint || out.j.error || 'could not save';
+                render();
+                return;
+              }
+              var key = docKey(editing.path);
+              clearDraft(editing.path);
+              docCache[key] = editing.text;
+              docMeta[key] = { hash: out.j.hash, managed: out.j.managed };
+              editing = null;
+              lastPayload = null;
+              render();
+              load();
+            })
+            .catch(function (e) { if (msg) msg.textContent = 'could not save: ' + e.message; });
         }
 
         function fail(message) {
@@ -961,6 +1155,8 @@
               // throw away scroll position, focus, and any open document every
               // few seconds — the page would fight whoever is reading it.
               if (text === lastPayload) return;
+              // Never rebuild the page out from under someone typing.
+              if (editing && editing.text !== editing.base) { lastPayload = text; state = JSON.parse(text); return; }
               lastPayload = text;
               state = JSON.parse(text);
               render();
@@ -969,6 +1165,9 @@
         }
 
         window.addEventListener('hashchange', render);
+        window.addEventListener('beforeunload', function (e) {
+          if (editing && editing.text !== editing.base) { e.preventDefault(); e.returnValue = ''; }
+        });
 
         load().then(function () {
           var live = false;
