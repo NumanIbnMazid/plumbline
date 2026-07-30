@@ -29,7 +29,9 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              done, the owner is needed, or a ceiling is reached
   plumb service install <runId> -- <cmd>   keep it running across reboots
   plumb service list|uninstall <runId>
-  plumb dash [--port N]      open the local dashboard
+  plumb dash [--port N] [--project]
+                             open the local dashboard (every registered project
+                             by default; --project limits it to this one)
   plumb update [--check|--all]
                              pull the newer Plumbline, then refresh this project
                              (--all refreshes every registered project)
@@ -315,8 +317,14 @@ async function cmdDash(paths, config, rest) {
     throw new Error('no governance installed here yet — run "plumb init" first');
   }
   const port = Number(flag(rest, '--port') ?? config.dashboard.port);
-  const server = await startDashboard(paths, config, { port });
+  const scope = rest.includes('--project') ? 'project' : 'all';
+  const server = await startDashboard(paths, config, { port, scope });
   out(`Plumbline dashboard: ${server.url}`);
+  out(
+    scope === 'project'
+      ? `Scoped to ${config.projectName} only.`
+      : 'Showing every registered project. Use --project for this one alone.',
+  );
   out('Read-only. Configuration stays yours, on disk. Ctrl+C to stop.');
   await new Promise((resolve) => {
     process.on('SIGINT', () => {

@@ -15,7 +15,7 @@ import { ruleSurface } from './rules.mjs';
  * on disk. A dashboard that could flip the mode switch would defeat the point
  * of having an owner-controlled switch.
  */
-export function startDashboard(paths, config, { port = config.dashboard.port, host = '127.0.0.1' } = {}) {
+export function startDashboard(paths, config, { port = config.dashboard.port, host = '127.0.0.1', scope = 'all' } = {}) {
   const html = readFileSync(templatePaths.dash, 'utf8');
   const clients = new Set();
 
@@ -34,8 +34,9 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
       });
       return res.end(html);
     }
-    if (url.pathname === '/api/state') return send(res, 200, buildState(paths, config));
-    if (url.pathname === '/api/doc') return sendDoc(res, paths, url.searchParams.get('path'));
+    if (url.pathname === '/api/state') return send(res, 200, buildState(paths, config, { scope }));
+    if (url.pathname === '/api/doc')
+      return sendDoc(res, paths, url.searchParams.get('path'), url.searchParams.get('project'), scope);
     if (url.pathname === '/api/stream') return openStream(res, clients);
     return send(res, 404, { error: 'not found' });
   });
@@ -85,7 +86,7 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
   });
 }
 
-export function buildState(paths, config) {
+export function buildState(paths, config, { scope = 'all' } = {}) {
   const runs = listRuns(paths);
   const surface = ruleSurface(paths);
   const installed = readInstalledManifest(paths);
@@ -108,7 +109,8 @@ export function buildState(paths, config) {
     runs: runs.map(({ dir, ...rest }) => rest),
     stats: runStats(runs),
     docs: docIndex(paths),
-    projects: allProjects(paths.root),
+    scope,
+    projects: scope === 'project' ? allProjects(paths.root).filter((p) => p.current) : allProjects(paths.root),
   };
 }
 
@@ -151,6 +153,7 @@ export function allProjects(currentRoot) {
         // as the one the dashboard was started in. Absolute paths are stripped.
         runs: otherRuns.map(({ dir, ...rest }) => rest),
         stats: runStats(otherRuns),
+        docs: docIndex(otherPaths),
       });
     } catch (error) {
       summaries.push({ path: root, name: fallbackName ?? null, current, unreadable: error.message });
@@ -203,15 +206,34 @@ function titleFor(name) {
  * Serve a document only if it resolves inside the governance home. Any path
  * escaping it — absolute, traversal, or symlink-shaped — is refused.
  */
-function sendDoc(res, paths, requested) {
+function sendDoc(res, paths, requested, project, scope = 'all') {
   if (!requested) return send(res, 400, { error: 'path is required' });
-  const target = resolve(paths.root, requested);
-  const inside = relative(paths.home, target);
+
+  // A consolidated dashboard has to read documents from projects it was not
+  // started in, which is exactly where a path guard earns its keep. The project
+  // must be one the registry knows and still has an install, or the project the
+  // dashboard was started in — never an arbitrary directory from a query
+  // string. Only then is the per-project traversal guard applied.
+  let root = paths.root;
+  if (project && resolve(project) !== resolve(paths.root)) {
+    if (scope === 'project') {
+      return send(res, 403, { error: 'this dashboard is scoped to a single project' });
+    }
+    const known = listProjects().projects.find(
+      (entry) => resolve(entry.path) === resolve(project) && !entry.missing && entry.installed,
+    );
+    if (!known) return send(res, 403, { error: 'unknown project' });
+    root = known.path;
+  }
+
+  const home = projectPaths(root).home;
+  const target = resolve(root, requested);
+  const inside = relative(home, target);
   if (inside.startsWith('..') || inside === '' || !target.endsWith('.md')) {
     return send(res, 403, { error: 'only markdown inside the governance directory can be read' });
   }
   if (!existsSync(target)) return send(res, 404, { error: 'no such document' });
-  return send(res, 200, { path: requested, markdown: readFileSync(target, 'utf8') });
+  return send(res, 200, { project: root, path: requested, markdown: readFileSync(target, 'utf8') });
 }
 
 function openStream(res, clients) {

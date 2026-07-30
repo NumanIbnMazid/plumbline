@@ -189,6 +189,29 @@
       .tablewrap { overflow-x: auto; }
       .prose hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
 
+      .switcher { display: flex; flex-direction: column; gap: 3px; }
+      .switcher > span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); padding: 0 10px 3px; }
+      .switcher button {
+        display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+        font: inherit; font-size: 13.5px; cursor: pointer; background: none; border: 0;
+        border-radius: 7px; padding: 6px 10px; color: var(--ink-2);
+      }
+      .switcher button:hover { background: var(--panel-2); color: var(--ink); }
+      .switcher button[aria-current='true'] { background: var(--panel-2); color: var(--ink); font-weight: 500; box-shadow: inset 2px 0 0 var(--accent); }
+      .switcher .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .switcher .bad { font-size: 11px; font-variant-numeric: tabular-nums; }
+
+      abbr[title], .term {
+        text-decoration: none; border-bottom: 1px dotted currentColor;
+        cursor: help; text-underline-offset: 2px;
+      }
+      .ago { font-variant-numeric: tabular-nums; }
+      .live { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-3); }
+      .copy {
+        font: inherit; font-size: 11.5px; cursor: pointer; border: 1px solid var(--line-2);
+        background: var(--panel-2); color: var(--ink-2); border-radius: 5px; padding: 1px 7px; margin-left: 8px;
+      }
+      .copy:hover { color: var(--ink); }
       .empty { color: var(--ink-3); font-size: 14px; }
       .err { border-left: 3px solid var(--stop); }
       .btn {
@@ -222,6 +245,7 @@
             <p>True by construction</p>
           </div>
         </div>
+        <div class="switcher" id="switcher" role="group" aria-label="Project"></div>
         <nav aria-label="Sections">
           <ul>
             <li><a href="#/overview" data-nav="overview">Overview</a></li>
@@ -246,6 +270,7 @@
       (function () {
         'use strict';
         var state = null;
+        var selected = null;   // project path, or null for the all-projects overview
         var docCache = {};
         var currentDoc = null;
         var THEMES = ['system', 'light', 'dark'];
@@ -282,6 +307,58 @@
           return s === 'complete' ? 'c-ok' : s === 'stopped' ? 'c-stop' : s === 'parked' ? 'c-park' : 'c-warn';
         }
         function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+        // The dashboard should teach its own vocabulary rather than assume it.
+        var GLOSSARY = {
+          A0: 'A0 — a note for you. Useful context, no decision needed; the run keeps going.',
+          A1: 'A1 — a decision is needed. One thread is parked; every independent thread keeps moving.',
+          A2: 'A2 — stop. Continuing would be unsafe, so the run checkpointed and halted until you decide.',
+          M0: 'M0 interactive — you are present. The agent asks freely and checkpoints at phase ends.',
+          M1: 'M1 supervised — you are reachable within hours. Checkpoints after each unit; watchdog optional.',
+          M2: 'M2 unattended — you are away. It never waits on a question, checkpoints constantly, and the watchdog is required.',
+          active: 'active — work is in progress and nothing is waiting on you.',
+          parked: 'parked — an A1 is open, so one thread waits while the rest continues.',
+          stopped: 'stopped — an A2 halted the run, or a ceiling was reached. It needs you.',
+          complete: 'complete — the backlog is empty and completion was recorded with gate evidence.',
+          idle: 'idle — governance is installed and no run is currently open.',
+          agentic: 'agentic mode — the workflow governs every session in that project.',
+          regular: 'regular mode — the rules still apply, but the autonomous machinery is opt-in.',
+          gate: 'A gate is a command that proves work is done — tests, typecheck, lint. No gates means "done" cannot be proven mechanically.',
+          winddown: 'Wind-down threshold — past this share of a ceiling the run stops starting new work and finishes or checkpoints what is in flight, so hitting the ceiling costs one unit instead of a night.',
+          watchdog: 'Watchdog — supervises an unattended run from outside, waiting out usage limits and retrying crashes so a cut resumes itself.',
+          resumes: 'Resumes — times the supervisor waited out a usage limit and relaunched from the checkpoint. Normal operation on a long run, not a fault.',
+          spend: 'Recorded spend — summed from the run ledger. "No spend recorded" means nothing wrote it, which is not the same as free.',
+        };
+        function term(key, label) {
+          var t = GLOSSARY[key];
+          if (!t) return esc(label == null ? key : label);
+          return '<abbr class="term" title="' + esc(t) + '">' + esc(label == null ? key : label) + '</abbr>';
+        }
+        function ago(stamp) {
+          if (!stamp) return '';
+          var then = new Date(String(stamp).replace(' ', 'T'));
+          if (isNaN(then.getTime())) return esc(stamp);
+          var secs = Math.max(0, Math.round((Date.now() - then.getTime()) / 1000));
+          if (secs < 60) return secs + 's ago';
+          if (secs < 3600) return Math.round(secs / 60) + 'm ago';
+          if (secs < 86400) return Math.round(secs / 3600) + 'h ago';
+          return Math.round(secs / 86400) + 'd ago';
+        }
+        function copyable(text) {
+          return '<code>' + esc(text) + '</code><button class="copy" type="button" data-copy="' + esc(text) + '">copy</button>';
+        }
+        // Anything waiting on the owner sorts first; then live work, then the rest.
+        function byUrgency(a, b) {
+          var rank = function (r) {
+            if (r.attention.some(function (x) { return x.level === 'A2'; })) return 0;
+            if (r.attention.length) return 1;
+            if (r.state === 'active') return 2;
+            if (r.state === 'stopped') return 3;
+            return 4;
+          };
+          var d = rank(a) - rank(b);
+          return d !== 0 ? d : (a.lastActivity < b.lastActivity ? 1 : -1);
+        }
 
         /* ---------- markdown (escape first, then transform) ---------- */
         function inline(s) {
@@ -354,7 +431,7 @@
             .map(function (a) {
               return (
                 '<div class="att ' + (a.level === 'A2' ? 'a2' : '') + '">' +
-                '<div class="q">[' + esc(a.level) + '] ' + esc(a.question) + '</div><dl>' +
+                '<div class="q">[' + term(a.level) + '] ' + esc(a.question) + '</div><dl>' +
                 (a.why ? '<dt>Why it matters</dt><dd>' + esc(a.why) + '</dd>' : '') +
                 (a.recommendation ? '<dt>Recommendation</dt><dd>' + esc(a.recommendation) + '</dd>' : '') +
                 (a.needed ? '<dt>Needed from you</dt><dd>' + esc(a.needed) + '</dd>' : '') +
@@ -380,24 +457,24 @@
           return (
             '<article class="run">' +
             '<header><h4>' + esc(run.goal || 'Untitled run') + '</h4>' +
-            '<span class="pill ' + stateClass(run.state) + '"><span class="dot"></span><b>' + esc(run.state) + '</b></span></header>' +
+            '<span class="pill ' + stateClass(run.state) + '"><span class="dot"></span><b>' + term(run.state) + '</b></span></header>' +
             '<div class="meta"><span class="id">' + esc(run.runId) + '</span>' +
             (run.ticket ? '<span>' + esc(run.ticket) + '</span>' : '') +
-            '<span>mode ' + esc(run.mode) + '</span>' +
-            (run.resumes ? '<span>' + plural(run.resumes, 'resume', 'resumes') + ' after usage limits</span>' : '') +
+            '<span>mode ' + term(run.mode) + '</span>' +
+            (run.resumes ? '<span>' + term('resumes', plural(run.resumes, 'resume', 'resumes')) + ' after usage limits</span>' : '') +
             (run.attempts ? '<span>' + plural(run.attempts, 'attempt', 'attempts') + '</span>' : '') +
             (run.supervisor
               ? '<span class="' + (run.supervisor.state === 'running' ? 'c-ok' : run.supervisor.state === 'waiting-for-quota' ? 'c-warn' : '') + '"><span class="dot"></span>supervisor ' + esc(run.supervisor.state) +
                 (run.supervisor.resumeAt ? ' until ' + esc(run.supervisor.resumeAt) : '') + '</span>'
               : '') +
-            '<span>last activity ' + esc(run.lastActivity || '—') + '</span></div>' +
+            '<span class="ago" title="' + esc(run.lastActivity || '') + '">last activity ' + esc(ago(run.lastActivity) || '—') + '</span></div>' +
             seg +
             '<div class="meter" role="meter" aria-valuenow="' + run.budget.pct + '" aria-valuemin="0" aria-valuemax="100" ' +
             'aria-label="Budget used: ' + run.budget.pct + ' percent of ceiling">' +
             '<i class="' + (hot ? 'hot' : '') + '" style="width:' + pct(run.budget.pct) + '%"></i>' +
             '<span class="mark" style="left:' + pct(wind) + '%"></span></div>' +
             '<div class="legend"><span>' + (run.budget.costRecorded ? '$' + run.budget.spentUsd + ' recorded (' + run.budget.pct + '% of ceiling)' : 'no spend recorded yet') + '</span>' +
-            '<span>wind-down at ' + wind + '%</span>' +
+            '<span>' + term('winddown', 'wind-down') + ' at ' + wind + '%</span>' +
             (hot ? '<span class="c-warn"><span class="dot"></span> past wind-down — no new work should start</span>' : '') +
             '</div>' +
             (run.gates.length
@@ -416,8 +493,8 @@
           var worst = waiting.some(function (r) { return r.attention.some(function (a) { return a.level === 'A2'; }); });
           var html = '<div class="head"><h2>' + esc(c.projectName) + '</h2>' +
             '<p>Governance status for this project.</p><div class="pills">' +
-            '<span class="pill ' + (c.mode === 'agentic' ? 'c-ok' : 'c-warn') + '"><span class="dot"></span>mode <b>' + esc(c.mode) + '</b></span>' +
-            '<span class="pill ' + (c.watchdog === 'on' ? 'c-ok' : 'c-warn') + '"><span class="dot"></span>watchdog <b>' + esc(c.watchdog) + '</b></span>' +
+            '<span class="pill ' + (c.mode === 'agentic' ? 'c-ok' : 'c-warn') + '"><span class="dot"></span>mode <b>' + term(c.mode) + '</b></span>' +
+            '<span class="pill ' + (c.watchdog === 'on' ? 'c-ok' : 'c-warn') + '"><span class="dot"></span>' + term('watchdog', 'watchdog') + ' <b>' + esc(c.watchdog) + '</b></span>' +
             '<span class="pill">rules <b>' + c.rules.core + ' managed / ' + c.rules.project + ' project</b></span>' +
             '<span class="pill">gates <b>' + c.gates.length + '</b></span></div></div>';
 
@@ -464,8 +541,8 @@
 
           html += '<section><h3 class="sec">Last 7 days — all ' + readable.length + ' project(s)</h3><div class="grid">' +
             tile('Runs started', totals.runs) +
-            tile('Resumes after limits', totals.resumes) +
-            tile('Recorded spend', '$' + Number(totals.spend.toFixed(2))) +
+            tile('Resumes after limits', totals.resumes, 'usage limits waited out') +
+            tile('Recorded spend', '$' + Number(totals.spend.toFixed(2)), 'summed from run ledgers') +
             tile('Gate pass rate', totals.gates === 0 ? '—' : Math.round((totals.passed / totals.gates) * 100) + '%', totals.gates === 0 ? 'no gates run yet' : '') +
             tile('Awaiting you', totals.attention) +
             '</div></section>';
@@ -485,21 +562,37 @@
             (s ? '<div class="s">' + esc(s) + '</div>' : '') + '</div>';
         }
 
+        function scopedRuns() {
+          var p = activeProject();
+          var list = (p ? p.runs : state.runs).slice().sort(byUrgency);
+          return list;
+        }
+        function scopedConfig() {
+          var p = activeProject();
+          return p && p.config ? Object.assign({ projectName: p.name }, p.config, { tools: state.config.tools }) : state.config;
+        }
+        function scopedDocs() {
+          var p = activeProject();
+          return (p && p.docs) || state.docs || [];
+        }
         function runList() {
-          if (!state.runs.length) {
+          if (!scopedRuns().length) {
             return '<div class="card"><p class="empty">No runs yet. Start one so the work is resumable:</p>' +
-              '<pre><code>plumb run new my-slug --goal "What finished work looks like"</code></pre></div>';
+              '<pre>' + copyable('plumb run new my-slug --goal "What finished work looks like"') + '</pre></div>';
           }
-          return state.runs.map(function (r) { return runCard(r, state.config.budgets); }).join('');
+          var cfg = scopedConfig();
+          return scopedRuns().map(function (r) { return runCard(r, cfg.budgets); }).join('');
         }
 
         function viewRuns() {
-          return '<div class="head"><h2>Runs</h2><p>Every run directory under <code>.plumbline/runs/</code>. ' +
-            'The checkpoint is the resume file — a new session should be able to continue from it alone.</p></div>' + runList();
+          var p = activeProject();
+          return '<div class="head"><h2>Runs</h2><p>' + (p ? esc(p.name || p.path) + ' — ' : '') +
+            'every run under <code>.plumbline/runs/</code>, most urgent first. The checkpoint is the resume ' +
+            'file: a new session should continue from it alone.</p></div>' + runList();
         }
 
         function viewConfig() {
-          var c = state.config, b = c.budgets;
+          var c = scopedConfig(), b = c.budgets;
           var tools = Object.keys(c.tools).map(function (t) {
             return '<span class="pill ' + (c.tools[t] ? 'c-ok' : '') + '"><span class="dot"></span>' + esc(t) + ' <b>' + (c.tools[t] ? 'wired' : 'off') + '</b></span>';
           }).join('');
@@ -528,7 +621,7 @@
         }
 
         function viewDocs() {
-          var list = state.docs.map(function (d) {
+          var list = scopedDocs().map(function (d) {
             return '<li><button type="button" data-doc="' + esc(d.path) + '" aria-pressed="' + (currentDoc === d.path) + '">' + esc(d.title) + '</button></li>';
           }).join('');
           var body = currentDoc
@@ -602,6 +695,52 @@
 
         var VIEWS = { overview: viewOverview, runs: viewRuns, config: viewConfig, docs: viewDocs, projects: viewProjects, updates: viewUpdates };
 
+        function projects() { return (state && state.projects) || []; }
+        function readable() { return projects().filter(function (p) { return !p.unreadable; }); }
+        function activeProject() {
+          var list = readable();
+          if (!list.length) return null;
+          if (selected) {
+            var hit = list.filter(function (p) { return p.path === selected; })[0];
+            if (hit) return hit;
+          }
+          return list.filter(function (p) { return p.current; })[0] || list[0];
+        }
+        function needs(p) {
+          return p.unreadable ? 0 : p.runs.reduce(function (n, r) { return n + r.attention.length; }, 0);
+        }
+
+        function renderSwitcher() {
+          var host = document.getElementById('switcher');
+          var list = projects();
+          if (!state || list.length <= 1) { host.innerHTML = ''; return; }
+          var single = state.scope === 'project';
+          var html = '<span>' + (single ? 'Project (scoped)' : 'Project') + '</span>';
+          if (!single) {
+            html += '<button type="button" data-pick="" aria-current="' + (selected === null) + '">' +
+              '<span class="nm">All projects</span></button>';
+          }
+          html += list.map(function (p) {
+            var n = needs(p);
+            var worst = !p.unreadable && p.runs.some(function (r) {
+              return r.attention.some(function (a) { return a.level === 'A2'; });
+            });
+            return '<button type="button" data-pick="' + esc(p.path) + '" aria-current="' + (selected === p.path) + '">' +
+              '<span class="dot ' + (p.unreadable ? 'c-warn' : worst ? 'c-stop' : n ? 'c-park' : 'c-ok') + '"></span>' +
+              '<span class="nm">' + esc(p.name || p.path) + '</span>' +
+              (n ? '<span class="bad ' + (worst ? 'c-stop' : 'c-park') + '">' + n + '</span>' : '') +
+              '</button>';
+          }).join('');
+          host.innerHTML = html;
+          host.querySelectorAll('[data-pick]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              selected = b.dataset.pick || null;
+              currentDoc = null;
+              render();
+            });
+          });
+        }
+
         function route() { return (location.hash.replace('#/', '') || 'overview'); }
 
         function render() {
@@ -613,6 +752,7 @@
           });
           var host = document.getElementById('view');
           if (!state) { host.innerHTML = '<p class="empty">Loading…</p>'; return; }
+          renderSwitcher();
           host.innerHTML = '';
           host.appendChild(el(VIEWS[name]()));
           document.querySelector('[data-count="runs"]').textContent = state.runs.length || '';
@@ -624,15 +764,25 @@
           host.querySelectorAll('[data-doc]').forEach(function (b) {
             b.addEventListener('click', function () { openDoc(b.dataset.doc); });
           });
+          host.querySelectorAll('[data-copy]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              navigator.clipboard.writeText(b.dataset.copy).then(function () {
+                var was = b.textContent; b.textContent = 'copied';
+                setTimeout(function () { b.textContent = was; }, 1200);
+              }, function () { b.textContent = 'copy failed'; });
+            });
+          });
         }
 
         function openDoc(path) {
           currentDoc = path;
           render();
-          if (docCache[path]) return;
-          fetch('/api/doc?path=' + encodeURIComponent(path))
+          var p = activeProject();
+          var key = (p ? p.path : '') + '::' + path;
+          if (docCache[key]) { docCache[path] = docCache[key]; render(); return; }
+          fetch('/api/doc?path=' + encodeURIComponent(path) + (p ? '&project=' + encodeURIComponent(p.path) : ''))
             .then(function (r) { if (!r.ok) throw new Error('could not load'); return r.json(); })
-            .then(function (d) { docCache[path] = d.markdown; if (currentDoc === path) render(); })
+            .then(function (d) { docCache[key] = d.markdown; docCache[path] = d.markdown; if (currentDoc === path) render(); })
             .catch(function () { docCache[path] = '_Could not load this document._'; render(); });
         }
 

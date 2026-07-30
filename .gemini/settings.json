@@ -11,7 +11,7 @@
           {
             "name": "plumbline-governance",
             "type": "command",
-            "command": "node /Users/numanibnmazid/Workspace/Personal/Projects/plumbline/bin/plumb.mjs context 2>/dev/null || plumb context",
+            "command": "node /Users/numanibnmazid/src/plumbline/bin/plumb.mjs context 2>/dev/null || plumb context",
             "timeout": 10000
           }
         ]
