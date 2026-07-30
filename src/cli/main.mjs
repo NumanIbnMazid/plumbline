@@ -18,11 +18,13 @@ import {
   listRuns,
   liveAgents,
   runStats,
+  writeAttention,
   writeFinding,
 } from '../lib/runs.mjs';
 import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
 import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
 import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } from '../lib/claims.mjs';
+import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
 import {
   addUnit,
   planCheck,
@@ -64,6 +66,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb plan [check|sync]    who owns which files, and what may run at once
   plumb claim <unit> [--files "a,b"] [--agent ID] | release <unit> | list
                              refuse two agents editing the same file
+  plumb resume check [--run ID]
+                             whose uncommitted changes are these, before you write
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -119,6 +123,8 @@ export async function main(argv) {
       return cmdPlan(paths, config, rest);
     case 'claim':
       return cmdClaim(paths, rest);
+    case 'resume':
+      return cmdResume(paths, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -544,6 +550,47 @@ function cmdClaim(paths, rest) {
     }
     throw error;
   }
+}
+
+/**
+ * Whose changes are in this tree?
+ *
+ * Answered before a resuming agent writes anything, because the alternative is
+ * an agent working it out unaided at 3am and occasionally getting it wrong in
+ * the one direction that cannot be undone.
+ */
+function cmdResume(paths, rest) {
+  const [sub] = rest;
+  const run = resolveRun(paths, flag(rest, '--run'));
+
+  if (sub === 'record') {
+    const record = recordTree(paths.root, run.dir);
+    out(record ? `Recorded HEAD ${record.head.slice(0, 8)} and ${Object.keys(record.dirty).length} dirty path(s)` : 'Not a git repository; nothing recorded.');
+    return 0;
+  }
+
+  const verdict = classifyTree(paths.root, run.dir);
+  out(`${run.runId}: ${verdict.state} — ${verdict.reason}`);
+  out('');
+  out(resumeAdvice(verdict));
+  if (verdict.state !== 'foreign') return 0;
+
+  // An A1 rather than a refusal: independent threads keep moving, and the owner
+  // gets a question with the paths already named.
+  writeAttention(run.dir, {
+    level: 'A1',
+    question: `${run.runId} resumed onto changes it cannot account for — are these yours?`,
+    why: 'Resetting or stashing them could destroy uncommitted work that is not the run\'s. The run will not touch them.',
+    recommendation: 'Review the paths below. Commit or move what is yours, then tell the run to continue.',
+    alternatives: 'If they are the run\'s own leftovers from an unrecorded exit, say so and they can be folded into the current unit.',
+    needed: 'A decision on these paths.',
+    parked: 'Any thread that touches them.',
+    continuing: 'Every thread that does not.',
+  });
+  appendEvent(run.dir, { verb: 'attention', object: 'foreign tree', detail: `${verdict.paths.length} path(s)` });
+  out('');
+  out('Recorded an A1. Nothing was reset, stashed, or checked out.');
+  return 2;
 }
 
 function cmdEvent(paths, rest) {

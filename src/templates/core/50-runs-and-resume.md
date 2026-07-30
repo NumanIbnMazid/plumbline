@@ -164,6 +164,14 @@ does this.
 checkpoint, reconcile carefully or escalate. Never bulldoze a tree that someone —
 possibly the owner — touched while the run was down.
 
+You are not asked to work this out unaided. Each attempt records what it left
+behind, and `plumb resume check` classifies the tree against that record as
+`clean`, `run-leftovers` (yours, unchanged since you recorded them), or
+`foreign` (anything else). The supervisor runs it before relaunching and hands
+you the verdict. It is conservative on purpose — a wrong `foreign` costs the
+owner a glance, a wrong `run-leftovers` costs them their work — and `foreign`
+raises an A1 naming the paths rather than touching them.
+
 **Prevention beats recovery.** Check the quota window before starting a long
 run; starting a six-hour run twenty minutes before a reset boundary is
 self-sabotage. Prefer more, smaller units: they shrink the blast radius of a cut.

@@ -38,6 +38,7 @@ import { agentCatalog, commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
 import { checkpointStaleness, fanOutCeiling, modePolicy, supervisionGap } from '../src/lib/modes.mjs';
 import { listClaims, reapClaims, releaseClaim, takeClaim } from '../src/lib/claims.mjs';
+import { classifyTree, gitReadOnly, readTree, recordTree, resumeAdvice } from '../src/lib/reconcile.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -1949,5 +1950,92 @@ describe('claims', () => {
     assert.equal(listClaims(dir).length, 0);
     const verbs = readEvents(dir).map((e) => e.verb);
     assert.ok(verbs.includes('claim'), 'taking a claim is visible in the observatory');
+  });
+});
+
+describe('resume reconciliation', () => {
+  const repo = () => {
+    const root = scratch();
+    install(root);
+    const run = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    run(['init', '-q']);
+    run(['config', 'user.email', 'test@example.com']);
+    run(['config', 'user.name', 'Test']);
+    writeFileSync(join(root, 'tracked.txt'), 'original\n');
+    run(['add', '-A']);
+    run(['commit', '-qm', 'first']);
+    const { dir } = createRun(projectPaths(root), { slug: 'r', goal: 'g' });
+    return { root, dir, git: run };
+  };
+
+  it('calls a clean tree clean', () => {
+    const { root, dir } = repo();
+    assert.equal(classifyTree(root, dir).state, 'clean');
+  });
+
+  it('treats an unrecorded dirty tree as foreign, never as its own', () => {
+    const { root, dir } = repo();
+    writeFileSync(join(root, 'tracked.txt'), 'someone edited this\n');
+    const verdict = classifyTree(root, dir);
+    assert.equal(verdict.state, 'foreign', 'no record means nothing can be attributed to the run');
+    assert.match(verdict.reason, /never recorded/);
+  });
+
+  it('parses the porcelain status column without eating the first path', () => {
+    const { root, dir } = repo();
+    // An unstaged change begins with a space, so the first line is " M path".
+    // Trimming both ends shifted it by a character and made every tree foreign.
+    writeFileSync(join(root, 'tracked.txt'), 'changed\n');
+    recordTree(root, dir);
+    assert.deepEqual(Object.keys(readTree(dir).dirty), ['tracked.txt']);
+  });
+
+  it('recognises its own leftovers, and only while they are unchanged', () => {
+    const { root, dir } = repo();
+    writeFileSync(join(root, 'tracked.txt'), 'the run wrote this\n');
+    recordTree(root, dir);
+
+    const mine = classifyTree(root, dir);
+    assert.equal(mine.state, 'run-leftovers');
+    assert.deepEqual(mine.paths, ['tracked.txt']);
+
+    // Changed again after the run recorded it: someone else was here.
+    writeFileSync(join(root, 'tracked.txt'), 'and then someone else did\n');
+    const after = classifyTree(root, dir);
+    assert.equal(after.state, 'foreign');
+    assert.match(after.paths[0].why, /changed again/);
+  });
+
+  it('calls an unknown path foreign even beside its own leftovers', () => {
+    const { root, dir } = repo();
+    writeFileSync(join(root, 'tracked.txt'), 'the run wrote this\n');
+    recordTree(root, dir);
+    writeFileSync(join(root, 'owner-notes.md'), 'do not delete\n');
+
+    const verdict = classifyTree(root, dir);
+    assert.equal(verdict.state, 'foreign', 'one unaccounted file makes the whole tree foreign');
+    assert.deepEqual(verdict.paths.map((p) => p.path), ['owner-notes.md']);
+    assert.deepEqual(verdict.leftovers, ['tracked.txt'], 'its own are still identified');
+    assert.match(resumeAdvice(verdict), /Do not reset, stash, or check out/);
+  });
+
+  it('notices a commit landing under a clean tree', () => {
+    const { root, dir, git } = repo();
+    recordTree(root, dir);
+    writeFileSync(join(root, 'tracked.txt'), 'committed by the run\n');
+    git(['add', '-A']);
+    git(['commit', '-qm', 'the run committed']);
+    const verdict = classifyTree(root, dir);
+    assert.equal(verdict.state, 'run-leftovers');
+    assert.match(verdict.reason, /HEAD moved/);
+  });
+
+  it('refuses to run any git command that could change the tree', () => {
+    // The promise is "nothing here is destructive", and a reviewer should not
+    // have to read every call site to believe it.
+    for (const forbidden of ['reset', 'checkout', 'stash', 'clean', 'restore']) {
+      assert.throws(() => gitReadOnly(process.cwd(), [forbidden]), /only run read-only git/);
+    }
+    assert.doesNotThrow(() => gitReadOnly(process.cwd(), ['rev-parse', 'HEAD']));
   });
 });
