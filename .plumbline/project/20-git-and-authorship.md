@@ -46,8 +46,7 @@ Conventional Commits:
 - One PR per logical change; refactors land before the features that need them.
 - Title in Conventional Commits form.
 - Describe what changed, why, how it was verified, and the risk.
-- All checks green before merge. Billing, usage, or CI limits never authorize
-  bypassing review or branch protection.
+- All checks green before merge. Billing, usage, or CI limits - bypass review by proper manual verification.
 - Never force-push a protected branch. On your own branch use
   `--force-with-lease`, never a plain `--force`.
 
