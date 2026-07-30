@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { readConfig } from '../lib/config.mjs';
 import { checkInstall, runGates } from '../lib/check.mjs';
@@ -7,7 +7,19 @@ import { startDashboard } from '../lib/dash.mjs';
 import { install, planInstall, readInstalledManifest, upgrade } from '../lib/install.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { agentNames, commandNames } from '../lib/rules.mjs';
-import { appendLesson, appendVerification, createRun, findRun, listRuns, runStats } from '../lib/runs.mjs';
+import {
+  appendDecision,
+  appendEvent,
+  appendLesson,
+  appendVerification,
+  createRun,
+  findRun,
+  listRuns,
+  liveAgents,
+  runStats,
+  writeFinding,
+} from '../lib/runs.mjs';
+import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
 import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
@@ -27,6 +39,14 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb run show <runId>
   plumb run lesson <runId> --note "..." [--why "..."]
                              record something this project should remember
+  plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID]
+                             record what an agent is doing, so the status line
+                             and the dashboard can show it
+  plumb finding --role R --unit U [--file F]
+                             write down what a worker found, before it returns
+  plumb decide --question Q --choice C --reason R --evidence E
+                             record a decision taken instead of escalated
+  plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> -- <agent command...>
                              keep working while scope remains: waits out usage
                              limits, retries crashes, and stops when the work is
@@ -77,6 +97,14 @@ export async function main(argv) {
       return cmdStatus(paths, config);
     case 'run':
       return cmdRun(paths, config, rest);
+    case 'event':
+      return cmdEvent(paths, rest);
+    case 'finding':
+      return cmdFinding(paths, rest);
+    case 'decide':
+      return cmdDecide(paths, rest);
+    case 'hud':
+      return cmdHud(paths, config, rest);
     case 'watch':
       return cmdWatch(paths, config, rest);
     case 'service':
@@ -272,6 +300,13 @@ function cmdRun(paths, config, rest) {
     return runGates(paths, config).then((results) => {
       for (const result of results) {
         appendVerification(run.dir, { gate: result.gate, command: result.command, ok: result.ok });
+        appendEvent(run.dir, {
+          verb: 'gate',
+          actor: 'verifier',
+          object: result.gate,
+          detail: result.ok ? 'pass' : 'FAIL',
+          ms: result.ms,
+        });
         out(`  ${result.ok ? 'pass' : 'FAIL'}  ${result.gate}`);
       }
       return results.some((r) => !r.ok) ? 1 : 0;
@@ -287,6 +322,161 @@ function cmdRun(paths, config, rest) {
     return 0;
   }
   throw new Error('usage: plumb run new|show|gate|lesson ...');
+}
+
+/**
+ * Which run does this command act on?
+ *
+ * An agent should not have to look up a run id to record what it is doing —
+ * every step of friction is a step that gets skipped, and a skipped event is
+ * exactly the invisibility these commands exist to remove. So an explicit
+ * `--run` wins, a single live run is assumed, and genuine ambiguity is an error
+ * that lists the candidates rather than a guess.
+ */
+function resolveRun(paths, requested) {
+  if (requested) return findRun(paths, requested);
+  const live = listRuns(paths).filter((run) => run.state === 'active' || run.state === 'parked');
+  if (live.length === 1) return live[0];
+  if (live.length === 0) {
+    throw new Error('no unfinished run here — create one with "plumb run new <slug> --goal ..."');
+  }
+  throw new Error(
+    `more than one run is open; name it with --run <runId>: ${live.map((run) => run.runId).join(', ')}`,
+  );
+}
+
+function cmdEvent(paths, rest) {
+  const verb = rest.find((arg) => !arg.startsWith('--'));
+  if (!verb) throw new Error(`usage: plumb event <verb>   (verbs: ${VERBS.join(' ')})`);
+  const run = resolveRun(paths, flag(rest, '--run'));
+  const line = appendEvent(run.dir, {
+    verb,
+    actor: flag(rest, '--actor'),
+    agentId: flag(rest, '--agent'),
+    object: flag(rest, '--object'),
+    detail: flag(rest, '--detail'),
+    tokens: flag(rest, '--tokens'),
+    costUsd: flag(rest, '--cost'),
+    ms: flag(rest, '--ms'),
+    tool: flag(rest, '--tool'),
+    model: flag(rest, '--model'),
+    skill: flag(rest, '--skill'),
+  });
+  out(`${run.runId}  ${line.verb}  ${line.actor}${line.object ? `  ${line.object}` : ''}`);
+  return 0;
+}
+
+function cmdFinding(paths, rest) {
+  const run = resolveRun(paths, flag(rest, '--run'));
+  const role = flag(rest, '--role');
+  const unit = flag(rest, '--unit');
+  if (!role || !unit) throw new Error('usage: plumb finding --role <role> --unit <unit> [--file <path>]');
+  const file = flag(rest, '--file');
+  const body = file ? readFileSync(file, 'utf8') : readStdin();
+  if (!body.trim()) {
+    throw new Error('nothing to record — pass --file, or pipe the finding in on stdin');
+  }
+  const written = writeFinding(run.dir, { role, unit, body });
+  out(`Recorded ${relative(paths.root, written.file)}`);
+  out('It is on disk now, so returning it is insurance rather than the only copy.');
+  return 0;
+}
+
+function cmdDecide(paths, rest) {
+  const run = resolveRun(paths, flag(rest, '--run'));
+  const decision = appendDecision(run.dir, {
+    question: flag(rest, '--question'),
+    choice: flag(rest, '--choice'),
+    reason: flag(rest, '--reason'),
+    evidence: flag(rest, '--evidence'),
+    options: flag(rest, '--options'),
+    capability: flag(rest, '--capability'),
+    confidence: flag(rest, '--confidence'),
+    reversibility: flag(rest, '--reversibility'),
+    actor: flag(rest, '--actor'),
+    costUsd: flag(rest, '--cost'),
+    tokens: flag(rest, '--tokens'),
+  });
+  out(`Recorded in ${run.runId}: ${decision.choice}`);
+  if (decision.confidence === 'low' && ['expensive', 'irreversible'].includes(decision.reversibility)) {
+    out('');
+    out('Low confidence on something expensive to undo. That pairing is an owner');
+    out('decision, not yours — raise an A1 as well, and say what you already did.');
+  }
+  return 0;
+}
+
+/**
+ * The observatory, in the terminal.
+ *
+ * Rendered from the event log rather than from anything live, so it costs a
+ * file read, works after the agents are gone, and cannot disagree with the
+ * dashboard — both fold the same events through the same function.
+ */
+function cmdHud(paths, config, rest) {
+  const runs = listRuns(paths).filter((run) => run.state === 'active' || run.state === 'parked');
+  const oneLine = rest.includes('--line');
+  if (runs.length === 0) {
+    out(oneLine ? `⚖ ${config.projectName} · no run open` : `⚖ ${config.projectName} — no unfinished run.`);
+    return 0;
+  }
+  const rows = runs.flatMap((run) => liveAgents(run.dir).map((agent) => ({ run, agent })));
+  const working = rows.filter(({ agent }) => !agent.finished);
+  const attention = runs.flatMap((run) => run.attention.filter((entry) => entry.level !== 'A0'));
+
+  if (oneLine) {
+    const worst = working.some(({ agent }) => agent.health === 'critical')
+      ? HEALTH_ICON.critical
+      : working.some(({ agent }) => agent.health === 'warning')
+        ? HEALTH_ICON.warning
+        : HEALTH_ICON.healthy;
+    const parts = [`⚖ ${config.projectName}`, runs[0].runId, `${worst} ${working.length} active`];
+    const p = runs[0].progress;
+    parts.push(`${p.done}/${p.done + p.inflight + p.notStarted} done`);
+    if (attention.length > 0) parts.push(`⚠ ${attention.length} needs you`);
+    out(parts.join(' · '));
+    return 0;
+  }
+
+  for (const run of runs) {
+    const p = run.progress;
+    const agents = liveAgents(run.dir);
+    const live = agents.filter((agent) => !agent.finished);
+    out(`⚖ ${run.runId} — ${live.length} active, ${p.done}/${p.done + p.inflight + p.notStarted} done`);
+    out(`   ${run.goal}`);
+    if (agents.length === 0) {
+      out('   no agent activity recorded yet (agents emit it with "plumb event")');
+    }
+    for (const agent of agents) {
+      const cost = agent.costRecorded ? `$${agent.costUsd.toFixed(2)}` : 'cost n/r';
+      out(
+        `   ${HEALTH_ICON[agent.health]} [${agent.agentId}] ${agent.actor.padEnd(18)}` +
+          ` ${String(Math.round(agent.elapsedMs / 1000)).padStart(4)}s` +
+          ` events:${String(agent.events).padStart(3)}` +
+          ` tokens:${agent.tokens ? `${Math.round(agent.tokens / 1000)}k` : '  -'}` +
+          ` ${cost}` +
+          `  ${agent.verb}${agent.object ? ` ${agent.object}` : ''}`,
+      );
+      if (agent.bottleneck) {
+        out(`      └─ bottleneck: ${agent.bottleneck.tool} (${agent.bottleneck.avgMs}ms avg)`);
+      }
+      if (agent.health === 'critical') {
+        out(`      └─ silent for ${Math.round(agent.sinceMs / 60000)}m — nothing will announce this`);
+      }
+    }
+    for (const entry of run.attention.filter((item) => item.level !== 'A0')) {
+      out(`   ⚠ [${entry.level}] ${entry.question}`);
+    }
+  }
+  return 0;
+}
+
+function readStdin() {
+  try {
+    return readFileSync(0, 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 async function cmdWatch(paths, config, rest) {

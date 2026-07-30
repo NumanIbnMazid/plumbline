@@ -1,0 +1,245 @@
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseStamp, stamp } from './time.mjs';
+
+/**
+ * What a run's agents actually did, moment by moment.
+ *
+ * Everything else a run records is written *after* something finished: the
+ * checkpoint, the ledger, the gate log. Nothing knew that a worker had started,
+ * that a skill had loaded, that a role had rotated, or — most useful of all —
+ * that an agent had gone quiet twenty minutes ago.
+ *
+ * That single absence blocked five separate things at once: the status line,
+ * the dashboard observatory, per-agent health, the full ledger, and useful
+ * notifications. All five want the same data. So there is one writer and many
+ * readers, rather than five implementations that drift apart.
+ */
+
+/**
+ * The vocabulary, fixed on purpose.
+ *
+ * A free-text event log becomes unreadable within a week, and an unreadable log
+ * is indistinguishable from no log. An unknown verb is refused with the list
+ * rather than accepted and quietly ignored by every reader.
+ */
+export const VERBS = [
+  'spawn', // a worker started
+  'claim', // a unit took ownership of files
+  'finding', // a worker recorded what it found
+  'handoff', // work passed between agents, tools, or sessions
+  'rotate', // role, skill, or model tier changed
+  'skill', // a skill was loaded into a context
+  'gate', // a verification gate executed
+  'spend', // cost or tokens were recorded
+  'decide', // a decision was taken without the owner
+  'attention', // an escalation was raised
+  'winddown', // a budget threshold was reached
+  'idle', // a worker finished its turn and is waiting
+  'done', // a worker finished for good
+];
+
+/** Verbs after which an agent is no longer doing anything. */
+const FINISHED = new Set(['idle', 'done']);
+
+/**
+ * Health, and the thresholds behind it.
+ *
+ * `critical` is about silence rather than failure: an agent that has not
+ * emitted anything for five minutes is the one an owner most wants flagged,
+ * because it is the state no error message will ever announce. The cost and
+ * duration thresholds are per *worker*, not per run — a single worker past
+ * either is worth a glance even when the run as a whole is fine.
+ */
+export const HEALTH_DEFAULTS = {
+  staleMs: 5 * 60 * 1000,
+  warnCostUsd: 0.4,
+  warnMs: 90 * 1000,
+};
+
+export const HEALTH_ICON = { healthy: '🟢', warning: '🟡', critical: '🔴', finished: '⚪' };
+
+export const VERB_ICON = {
+  spawn: '🧭',
+  claim: '🔒',
+  finding: '🤝',
+  handoff: '🤝',
+  rotate: '🔁',
+  skill: '🎓',
+  gate: '⚖',
+  spend: '💰',
+  decide: '🧠',
+  attention: '⚠',
+  idle: '💤',
+  done: '✅',
+};
+
+export function eventsFile(dir) {
+  return join(dir, 'events.jsonl');
+}
+
+/**
+ * Append one event.
+ *
+ * Numeric fields are normalised rather than trusted: a reader that has to guard
+ * against `"12"` and `NaN` at every use site will eventually forget one, and a
+ * cost that silently reads as `NaN` poisons a total without failing anything.
+ */
+export function appendEvent(dir, entry = {}) {
+  const verb = String(entry.verb ?? '').trim();
+  if (!VERBS.includes(verb)) {
+    throw new Error(`unknown event verb ${JSON.stringify(verb)}; use one of: ${VERBS.join(' ')}`);
+  }
+  const line = {
+    ts: entry.ts ?? stamp(),
+    verb,
+    actor: text(entry.actor) || 'orchestrator',
+    agentId: text(entry.agentId) || 'main',
+    object: text(entry.object),
+    detail: text(entry.detail),
+  };
+  for (const key of ['tokens', 'costUsd', 'ms']) {
+    const value = number(entry[key]);
+    if (value !== null) line[key] = value;
+  }
+  for (const key of ['tool', 'model', 'skill']) {
+    const value = text(entry[key]);
+    if (value) line[key] = value;
+  }
+  appendFileSync(eventsFile(dir), `${JSON.stringify(line)}\n`);
+  return line;
+}
+
+/**
+ * Read the log, tolerating damage.
+ *
+ * A run can be killed mid-write, which leaves a torn final line. Losing one
+ * event is acceptable; refusing to render the observatory because of it is not
+ * — the moment a log matters most is the moment the run died badly.
+ */
+export function readEvents(dir) {
+  const file = eventsFile(dir);
+  if (!existsSync(file)) return [];
+  const events = [];
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (VERBS.includes(parsed?.verb)) events.push(parsed);
+    } catch {
+      // torn or hand-edited line; skip it
+    }
+  }
+  return events;
+}
+
+/**
+ * Fold the log into one row per agent — the observatory.
+ *
+ * Health is derived here rather than at each surface, so the status line and
+ * the dashboard cannot disagree about whether an agent is in trouble. They
+ * disagreeing would be worse than neither showing it.
+ */
+export function liveAgents(dir, options = {}) {
+  const { now = Date.now(), ...thresholds } = options;
+  const limits = { ...HEALTH_DEFAULTS, ...thresholds };
+  const byAgent = new Map();
+
+  for (const event of readEvents(dir)) {
+    const at = parseStamp(event.ts);
+    const agent =
+      byAgent.get(event.agentId) ??
+      {
+        agentId: event.agentId,
+        actor: event.actor,
+        events: 0,
+        tokens: 0,
+        costUsd: 0,
+        toolMs: new Map(),
+        firstAt: at,
+        lastAt: at,
+        last: null,
+        finished: false,
+      };
+    agent.actor = event.actor || agent.actor;
+    agent.events += 1;
+    agent.tokens += event.tokens ?? 0;
+    agent.costUsd += event.costUsd ?? 0;
+    if (at !== null) {
+      if (agent.firstAt === null || at < agent.firstAt) agent.firstAt = at;
+      if (agent.lastAt === null || at > agent.lastAt) agent.lastAt = at;
+    }
+    if (event.tool && event.ms) {
+      const seen = agent.toolMs.get(event.tool) ?? { calls: 0, ms: 0 };
+      agent.toolMs.set(event.tool, { calls: seen.calls + 1, ms: seen.ms + event.ms });
+    }
+    agent.last = event;
+    // A worker that reports idle and is then given more work is working again,
+    // so this tracks the latest verb rather than latching on the first one.
+    agent.finished = FINISHED.has(event.verb);
+    byAgent.set(event.agentId, agent);
+  }
+
+  return [...byAgent.values()].map((agent) => {
+    const elapsedMs = agent.firstAt === null ? 0 : Math.max(0, (agent.lastAt ?? agent.firstAt) - agent.firstAt);
+    const sinceMs = agent.lastAt === null ? 0 : Math.max(0, now - agent.lastAt);
+    const health = agent.finished
+      ? 'finished'
+      : sinceMs >= limits.staleMs
+        ? 'critical'
+        : agent.costUsd >= limits.warnCostUsd || elapsedMs >= limits.warnMs
+          ? 'warning'
+          : 'healthy';
+    return {
+      agentId: agent.agentId,
+      actor: agent.actor,
+      events: agent.events,
+      tokens: agent.tokens,
+      costUsd: Number(agent.costUsd.toFixed(4)),
+      // Distinguish "spent nothing" from "nobody recorded it", the same way the
+      // budget ledger does. A `$0.00` on an unmetered run is a lie.
+      costRecorded: agent.costUsd > 0,
+      elapsedMs,
+      sinceMs,
+      health,
+      finished: agent.finished,
+      verb: agent.last?.verb ?? null,
+      object: agent.last?.object ?? '',
+      lastAt: agent.last?.ts ?? '',
+      bottleneck: slowestTool(agent.toolMs),
+    };
+  });
+}
+
+/** The tool costing this agent the most time per call, when the log says. */
+function slowestTool(toolMs) {
+  let worst = null;
+  for (const [tool, { calls, ms }] of toolMs) {
+    const avgMs = ms / calls;
+    if (!worst || avgMs > worst.avgMs) worst = { tool, calls, avgMs: Math.round(avgMs) };
+  }
+  return worst;
+}
+
+/** One-line summary of a run's activity, for the status line and notifications. */
+export function activitySummary(agents) {
+  const working = agents.filter((agent) => !agent.finished);
+  return {
+    active: working.length,
+    critical: working.filter((agent) => agent.health === 'critical').length,
+    warning: working.filter((agent) => agent.health === 'warning').length,
+    costUsd: Number(agents.reduce((sum, agent) => sum + agent.costUsd, 0).toFixed(4)),
+    costRecorded: agents.some((agent) => agent.costRecorded),
+    tokens: agents.reduce((sum, agent) => sum + agent.tokens, 0),
+  };
+}
+
+function text(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function number(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
