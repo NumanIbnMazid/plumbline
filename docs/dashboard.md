@@ -207,6 +207,12 @@ unchanged. This is the owner editing their own switches.
 
 ## Glossary
 
-Terms carry their definition on hover: `A0`/`A1`/`A2`, `M0`/`M1`/`M2`, the run
-states (`active`, `parked`, `stopped`, `complete`, `idle`), `agentic` and
-`regular` mode, watchdog, wind-down, resumes, gates, and recorded spend.
+Terms carry their definition on hover **and on keyboard focus**: `A0`/`A1`/`A2`,
+`M0`/`M1`/`M2`, the run states (`active`, `parked`, `stopped`, `complete`,
+`idle`), `agentic` and `regular` mode, watchdog, wind-down, resumes, gates, and
+recorded spend.
+
+They are real tooltips rather than the browser's native `title`, which waits
+about a second, cannot be styled, and never appears for someone navigating by
+keyboard. Marked terms carry a dashed underline, are focusable, and dismiss on
+`Escape`.

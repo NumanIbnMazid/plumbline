@@ -59,6 +59,7 @@
       }
 
       * { box-sizing: border-box; }
+      html, body { max-width: 100%; overflow-x: hidden; }
       body {
         margin: 0; background: var(--bg); color: var(--ink);
         font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
@@ -95,7 +96,7 @@
       .themebtn:hover { color: var(--ink); }
       .side .ver { font-size: 11.5px; color: var(--ink-3); }
 
-      main { padding: 30px 34px 60px; min-width: 0; }
+      main { padding: 28px 32px 64px; min-width: 0; max-width: 1080px; }
       .head { margin-bottom: 24px; }
       .head h2 { margin: 0 0 4px; font-size: 23px; letter-spacing: -0.02em; }
       .head p { margin: 0; color: var(--ink-3); font-size: 14px; }
@@ -111,16 +112,16 @@
       .c-ok { color: var(--ok); } .c-warn { color: var(--warn); }
       .c-stop { color: var(--stop); } .c-park { color: var(--park); }
 
-      .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); }
+      .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); }
       .card {
         background: var(--panel); border: 1px solid var(--line);
         border-radius: var(--radius); padding: 16px 18px;
       }
       .tile .k { font-size: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; }
-      .tile .v { font-size: 26px; font-variant-numeric: tabular-nums; margin-top: 5px; letter-spacing: -0.02em; }
+      .tile .v { font-size: 24px; font-variant-numeric: tabular-nums; margin-top: 5px; letter-spacing: -0.02em; }
       .tile .s { font-size: 12.5px; color: var(--ink-3); }
 
-      section + section { margin-top: 30px; }
+      section + section { margin-top: 26px; }
       h3.sec { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); margin: 0 0 12px; }
 
       .banner {
@@ -130,20 +131,20 @@
       .banner.stop { border-left-color: var(--stop); }
       .banner h4 { margin: 0 0 6px; font-size: 14.5px; }
       .banner ul { margin: 8px 0 0; padding-left: 18px; }
-      .banner li { margin-bottom: 4px; }
+      .banner li { margin-bottom: 4px; overflow-wrap: anywhere; }
 
-      .run { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 17px 19px; }
+      .run { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 15px 18px; }
       .run + .run { margin-top: 12px; }
       .run header { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
       .run h4 { margin: 0; font-size: 15.5px; }
-      .run .id { font-family: var(--mono); font-size: 12px; color: var(--ink-3); }
-      .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-3); margin-top: 6px; }
+      .run .id { font-family: var(--mono); font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; }
+      .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ink-3); margin-top: 5px; }
 
       .seg { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--panel-2); margin: 13px 0 6px; }
       .seg i { display: block; }
       .seg .d { background: var(--ok); }
       .seg .f { background: var(--accent); }
-      .legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink-3); flex-wrap: wrap; }
+      .legend { display: flex; gap: 12px; font-size: 11.5px; color: var(--ink-3); flex-wrap: wrap; }
 
       .meter { position: relative; height: 7px; border-radius: 999px; background: var(--panel-2); margin: 13px 0 6px; }
       .meter i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--accent); }
@@ -201,10 +202,17 @@
       .switcher .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .switcher .bad { font-size: 11px; font-variant-numeric: tabular-nums; }
 
-      abbr[title], .term {
-        text-decoration: none; border-bottom: 1px dotted currentColor;
-        cursor: help; text-underline-offset: 2px;
+      .term {
+        border-bottom: 1px dashed var(--line-2); cursor: help;
       }
+      .term:hover, .term:focus-visible { border-bottom-color: var(--accent); }
+      #tip {
+        position: fixed; z-index: 60; max-width: 320px; pointer-events: none;
+        background: var(--ink); color: var(--bg); font-size: 12.5px; line-height: 1.5;
+        padding: 8px 11px; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,0.28);
+        opacity: 0; transform: translateY(3px); transition: opacity .1s, transform .1s;
+      }
+      #tip[data-show='1'] { opacity: 1; transform: translateY(0); }
       .ago { font-variant-numeric: tabular-nums; }
       .live { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-3); }
       .copy {
@@ -216,6 +224,21 @@
         font: inherit; font-size: 13.5px; padding: 5px 8px; border-radius: 6px;
         border: 1px solid var(--line-2); background: var(--panel-2); color: var(--ink); min-width: 130px;
       }
+      .prow {
+        display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; text-align: left;
+        font: inherit; font-size: 13.5px; cursor: pointer; background: none; border: 0;
+        border-radius: 8px; padding: 9px 11px; color: var(--ink-2);
+      }
+      .prow + .prow { border-top: 1px solid var(--line); border-radius: 0; }
+      .prow:hover { background: var(--panel-2); color: var(--ink); }
+      .prow .pname {
+        font-weight: 500; color: var(--ink);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto;
+      }
+      .prow .pmeta { color: var(--ink-3); font-size: 12.5px; white-space: nowrap; }
+      .prow .pbadge { margin-left: auto; font-size: 12px; }
+      .prow .pgo { margin-left: auto; color: var(--ink-3); font-size: 12px; }
+      .prow .pbadge + .pgo { margin-left: 10px; }
       .empty { color: var(--ink-3); font-size: 14px; }
       .err { border-left: 3px solid var(--stop); }
       .btn {
@@ -292,8 +315,70 @@
           theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
           localStorage.setItem('plumbline-theme', theme);
           applyTheme();
+
+        var tip = document.createElement('div');
+        tip.id = 'tip';
+        tip.setAttribute('role', 'tooltip');
+        document.body.appendChild(tip);
+        function showTip(el) {
+          tip.textContent = el.dataset.tip;
+          tip.dataset.show = '1';
+          var r = el.getBoundingClientRect();
+          var w = Math.min(320, tip.offsetWidth || 320);
+          var left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left));
+          var top = r.top - tip.offsetHeight - 8;
+          if (top < 8) top = r.bottom + 8;
+          tip.style.left = left + 'px';
+          tip.style.top = top + 'px';
+        }
+        function hideTip() { tip.dataset.show = '0'; }
+        document.addEventListener('mouseover', function (e) {
+          var el = e.target.closest && e.target.closest('.term');
+          if (el) showTip(el);
+        });
+        document.addEventListener('mouseout', function (e) {
+          if (e.target.closest && e.target.closest('.term')) hideTip();
+        });
+        document.addEventListener('focusin', function (e) {
+          var el = e.target.closest && e.target.closest('.term');
+          if (el) showTip(el);
+        });
+        document.addEventListener('focusout', hideTip);
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hideTip(); });
+        window.addEventListener('scroll', hideTip, { passive: true });
         });
         applyTheme();
+
+        var tip = document.createElement('div');
+        tip.id = 'tip';
+        tip.setAttribute('role', 'tooltip');
+        document.body.appendChild(tip);
+        function showTip(el) {
+          tip.textContent = el.dataset.tip;
+          tip.dataset.show = '1';
+          var r = el.getBoundingClientRect();
+          var w = Math.min(320, tip.offsetWidth || 320);
+          var left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left));
+          var top = r.top - tip.offsetHeight - 8;
+          if (top < 8) top = r.bottom + 8;
+          tip.style.left = left + 'px';
+          tip.style.top = top + 'px';
+        }
+        function hideTip() { tip.dataset.show = '0'; }
+        document.addEventListener('mouseover', function (e) {
+          var el = e.target.closest && e.target.closest('.term');
+          if (el) showTip(el);
+        });
+        document.addEventListener('mouseout', function (e) {
+          if (e.target.closest && e.target.closest('.term')) hideTip();
+        });
+        document.addEventListener('focusin', function (e) {
+          var el = e.target.closest && e.target.closest('.term');
+          if (el) showTip(el);
+        });
+        document.addEventListener('focusout', hideTip);
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hideTip(); });
+        window.addEventListener('scroll', hideTip, { passive: true });
 
         /* ---------- helpers ---------- */
         function esc(s) {
@@ -336,7 +421,10 @@
         function term(key, label) {
           var t = GLOSSARY[key];
           if (!t) return esc(label == null ? key : label);
-          return '<abbr class="term" title="' + esc(t) + '">' + esc(label == null ? key : label) + '</abbr>';
+          // A real tooltip, not the native `title`: that one waits about a
+          // second, cannot be styled, and never appears on a keyboard focus.
+          return '<span class="term" tabindex="0" role="note" data-tip="' + esc(t) + '">' +
+            esc(label == null ? key : label) + '</span>';
         }
         function ago(stamp) {
           if (!stamp) return '';
@@ -553,10 +641,21 @@
 
           html += '<section><h3 class="sec">This project — ' + esc(c.projectName) + '</h3>' + runList() + '</section>';
 
-          var others = readable.filter(function (p) { return !p.current && p.runs.length; });
+          var others = readable.filter(function (p) { return !p.current; });
           if (others.length) {
-            html += '<section><h3 class="sec">Other projects</h3>' +
-              others.map(function (p) { return projectSection(p, true); }).join('') + '</section>';
+            html += '<section><h3 class="sec">Other projects</h3><div class="card" style="padding:6px">' +
+              others.map(function (p) {
+                var n = needs(p);
+                var worst = p.runs.some(function (r) { return r.attention.some(function (a) { return a.level === 'A2'; }); });
+                var live = p.runs.filter(function (r) { return r.state === 'active'; }).length;
+                return '<button class="prow" type="button" data-pick="' + esc(p.path) + '">' +
+                  '<span class="dot ' + (worst ? 'c-stop' : n ? 'c-park' : live ? 'c-warn' : 'c-ok') + '"></span>' +
+                  '<span class="pname">' + esc(p.name || p.path) + '</span>' +
+                  '<span class="pmeta">' + (p.runs.length ? p.runs.length + ' run' + (p.runs.length === 1 ? '' : 's') : 'no runs') +
+                  (live ? ' · ' + live + ' active' : '') + '</span>' +
+                  (n ? '<span class="pbadge ' + (worst ? 'c-stop' : 'c-park') + '">' + n + ' awaiting you</span>' : '') +
+                  '<span class="pgo">view →</span></button>';
+              }).join('') + '</div></section>';
           }
           return html;
         }
@@ -772,6 +871,14 @@
           }).length;
           document.querySelector('[data-count="projects"]').textContent = needy || '';
           document.getElementById('ver').textContent = 'v' + state.version.current + (state.version.upgradeAvailable ? ' · update available' : '');
+          host.querySelectorAll('[data-pick]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              selected = b.dataset.pick || null;
+              currentDoc = null;
+              location.hash = '#/runs';
+              render();
+            });
+          });
           host.querySelectorAll('[data-doc]').forEach(function (b) {
             b.addEventListener('click', function () { openDoc(b.dataset.doc); });
           });
