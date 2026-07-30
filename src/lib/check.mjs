@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { BEGIN, HOOK_MARKER } from './bridges.mjs';
 import { coreDrift, ruleSurface } from './rules.mjs';
+import { listRuns } from './runs.mjs';
+import { supervisionGap } from './modes.mjs';
 import { HOME_DIR } from './paths.mjs';
 
 const run = promisify(execFile);
@@ -99,6 +101,22 @@ export function checkInstall(paths, config) {
         fix: 'run "plumb init"',
       });
     }
+  }
+
+  // A mode is only worth recording if something judges the run by it. These two
+  // rows of the mode table can be checked from files alone; the rest are
+  // obligations on the agent rather than on the harness.
+  for (const run of listRuns(paths)) {
+    if (run.state === 'complete' || run.state === 'stopped') continue;
+    if (run.checkpoint?.stale) {
+      findings.push({
+        level: 'warn',
+        what: `${run.runId} (${run.mode}) has a checkpoint ${run.checkpoint.ageMinutes}m old; its mode allows ${run.checkpoint.limitMinutes}m`,
+        fix: 'update checkpoint.md — an interruption right now loses everything since it was written',
+      });
+    }
+    const gap = supervisionGap(run, config);
+    if (gap) findings.push({ level: 'warn', what: gap.what, fix: gap.fix });
   }
 
   if (config.gates.length === 0) {

@@ -20,6 +20,14 @@ M2 exists because the failure profile changes when nobody is watching:
 questions become deadlocks, small errors compound for hours, and usage limits
 arrive mid-flight.
 
+Two of those rows are checked mechanically rather than trusted. An M2 run whose
+checkpoint is older than thirty minutes is reported by `plumb check`, `plumb
+status`, and `plumb doctor`, and so is an M2 run with no supervisor recorded —
+the two states that look identical from outside and mean opposite things. The
+rest are obligations on you: no tool can tell whether you waited for an answer
+you should have assumed. `plumb run mode <runId> <M0|M1|M2>` prints what the
+mode currently enforces, and changes it when the owner goes to bed.
+
 ## Who starts a run
 
 **The agent does, from an ordinary prompt.** The owner should never have to

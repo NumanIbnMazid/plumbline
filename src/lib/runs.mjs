@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { dayStamp, stamp } from './time.mjs';
 import { appendEvent, liveAgents, readEvents } from './events.mjs';
+import { checkpointStaleness, modePolicy } from './modes.mjs';
 
 // Re-exported so every existing caller keeps one import for run state, and so
 // the timestamp format cannot fork between the modules that write run files.
@@ -353,6 +354,11 @@ export function readRun(dir) {
     return null;
   }
   const checkpointFile = join(dir, 'checkpoint.md');
+  // Kept apart from `lastActivity`, which any run file can bump. A run whose
+  // journal moved but whose checkpoint did not is exactly the run that will
+  // lose work to the next interruption, so the cadence check needs this file's
+  // own timestamp and no other.
+  const checkpointUpdatedMs = existsSync(checkpointFile) ? statSync(checkpointFile).mtimeMs : null;
   const progress = existsSync(checkpointFile)
     ? parseCheckpoint(readFileSync(checkpointFile, 'utf8'))
     : { done: 0, inflight: 0, notStarted: 0 };
@@ -444,6 +450,9 @@ export function readRun(dir) {
     attempts,
     supervisor,
     lastActivity,
+    checkpointUpdatedMs,
+    checkpoint: checkpointStaleness(manifest.mode, checkpointUpdatedMs),
+    policy: modePolicy(manifest.mode),
     dir,
   };
 }

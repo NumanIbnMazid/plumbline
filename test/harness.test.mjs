@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -36,6 +36,7 @@ import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs'
 import { HOOK_MARKER, cliCommand, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
 import { agentCatalog, commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
+import { checkpointStaleness, fanOutCeiling, modePolicy, supervisionGap } from '../src/lib/modes.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
@@ -1646,5 +1647,108 @@ describe('decisions taken instead of escalated', () => {
     assert.equal(risky.shouldHaveEscalated, true, 'low confidence plus irreversible is the owner\'s call');
     assert.equal(runStats(listRuns(paths)).decisionsToReview, 1);
     assert.ok(readEvents(dir).some((event) => event.verb === 'decide'));
+  });
+});
+
+describe('operating modes', () => {
+  it('states the documented policy for each mode', () => {
+    assert.equal(modePolicy('M0').watchdog, 'no');
+    assert.equal(modePolicy('M1').watchdog, 'optional');
+    assert.equal(modePolicy('M2').watchdog, 'required');
+    assert.equal(modePolicy('M0').windDown, 'advisory');
+    assert.equal(modePolicy('M2').windDown, 'mandatory');
+    assert.deepEqual(modePolicy('M2').escalation, ['attention', 'tracker', 'notification']);
+    // An unreadable mode fails stricter, not looser: over-governing an
+    // interactive run costs noise, under-governing an unattended one costs a night.
+    assert.equal(modePolicy(undefined).mode, 'M2');
+    assert.equal(modePolicy('nonsense').mode, 'M2');
+  });
+
+  it('caps fan-out by mode, and at zero once winding down', () => {
+    assert.equal(fanOutCeiling('M0'), null, 'M0 is "as needed", not a number');
+    assert.equal(fanOutCeiling('M1'), 6);
+    assert.equal(fanOutCeiling('M2'), 10);
+    // Wind-down floors every mode, including M0: "stop spawning new workers" is
+    // the first line of the rule, not an unattended-only courtesy.
+    for (const mode of ['M0', 'M1', 'M2']) {
+      assert.equal(fanOutCeiling(mode, { windingDown: true }), 0, `${mode} winds down to zero`);
+    }
+  });
+
+  it('reports checkpoint staleness only where the mode states a duration', () => {
+    const now = new Date(2026, 0, 1, 12, 0, 0).getTime();
+    const fortyMinutesAgo = now - 40 * 60 * 1000;
+    assert.equal(checkpointStaleness('M0', fortyMinutesAgo, { now }), null, 'no clock, no verdict');
+    assert.equal(checkpointStaleness('M1', fortyMinutesAgo, { now }), null);
+    const m2 = checkpointStaleness('M2', fortyMinutesAgo, { now });
+    assert.equal(m2.stale, true);
+    assert.equal(m2.ageMinutes, 40);
+    assert.equal(m2.limitMinutes, 30);
+    assert.equal(checkpointStaleness('M2', now - 60_000, { now }).stale, false);
+  });
+
+  it('reports an unattended run with no supervisor, and only then', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const config = readConfig(paths.config);
+    createRun(paths, { slug: 'unattended', goal: 'g', mode: 'M2' });
+    const [run] = listRuns(paths);
+
+    assert.ok(supervisionGap(run, config), 'M2 with no heartbeat is a gap');
+    assert.match(supervisionGap(run, config).fix, /plumb watch/, 'it says what to type');
+    assert.equal(supervisionGap({ ...run, mode: 'M1' }, config), null, 'M1 may be unsupervised');
+    // The switch is the owner's: a project that turned the watchdog off has
+    // already said what it wants.
+    assert.equal(supervisionGap(run, { ...config, watchdog: 'off' }), null);
+    assert.equal(supervisionGap({ ...run, state: 'complete' }, config), null);
+    assert.equal(
+      supervisionGap({ ...run, supervisor: { state: 'running' } }, config),
+      null,
+      'a live heartbeat is supervision',
+    );
+  });
+
+  it('changes mode in place, and the change reaches every reader', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'shifting', goal: 'g', mode: 'M0' });
+    assert.equal(listRuns(paths)[0].policy.fanOut, null);
+
+    const manifestFile = join(dir, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, mode: 'M2' }, null, 2));
+
+    const [after] = listRuns(paths);
+    assert.equal(after.mode, 'M2');
+    assert.equal(after.policy.fanOut, 10, 'the policy on the run follows the manifest');
+    assert.equal(after.policy.windDown, 'mandatory');
+  });
+
+  it('surfaces a stale unattended checkpoint through plumb check', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'stale', goal: 'g', mode: 'M2' });
+    // Backdate the checkpoint past M2's thirty-minute cadence.
+    const old = new Date(Date.now() - 90 * 60 * 1000);
+    utimesSync(join(dir, 'checkpoint.md'), old, old);
+
+    const { findings } = checkInstall(paths, readConfig(paths.config));
+    const stale = findings.find((f) => /checkpoint \d+m old/.test(f.what));
+    assert.ok(stale, 'an M2 run past its cadence is reported');
+    assert.equal(stale.level, 'warn');
+
+    // The same tree under M0 is not stale, because M0 states no duration.
+    const manifestFile = join(dir, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, mode: 'M0' }, null, 2));
+    const relaxed = checkInstall(paths, readConfig(paths.config));
+    assert.equal(
+      relaxed.findings.some((f) => /checkpoint \d+m old/.test(f.what)),
+      false,
+      'the mode is the only variable',
+    );
   });
 });
