@@ -82,20 +82,33 @@ export function bridgeBlock({ home, tool }) {
 export const HOOK_MARKER = 'plumb.mjs context';
 const CONTEXT_COMMAND = `node node_modules/@numanibnmazid/plumbline/bin/${HOOK_MARKER} 2>/dev/null || plumb context`;
 
+/**
+ * Recognise a hook this tool wrote in any released form, so an upgrade replaces
+ * its own stale entry instead of stacking a second one beside it. Matching on
+ * "plumbline" plus "context" catches the older `npx plumbline context` shape
+ * without touching hooks the owner wrote.
+ */
+function isOurHook(entry) {
+  const text = JSON.stringify(entry ?? '');
+  return text.includes('context') && (text.includes('plumbline') || text.includes('plumb context'));
+}
+
 export function wireClaude(root) {
   const file = join(root, '.claude', 'settings.json');
   const settings = readJson(file) ?? {};
   settings.hooks ??= {};
-  const sessionStart = Array.isArray(settings.hooks.SessionStart)
-    ? settings.hooks.SessionStart
-    : [];
-  const already = JSON.stringify(sessionStart).includes(HOOK_MARKER);
-  if (!already) {
-    sessionStart.push({ hooks: [{ type: 'command', command: CONTEXT_COMMAND }] });
-  }
-  settings.hooks.SessionStart = sessionStart;
+  const existing = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
+  const foreign = existing.filter((entry) => !isOurHook(entry));
+  const current = existing.filter(isOurHook);
+  const alreadyCurrent =
+    current.length === 1 && JSON.stringify(current[0]).includes(CONTEXT_COMMAND);
+
+  settings.hooks.SessionStart = [
+    ...foreign,
+    { hooks: [{ type: 'command', command: CONTEXT_COMMAND }] },
+  ];
   writeJson(file, settings);
-  return already ? 'unchanged' : 'wired';
+  return alreadyCurrent ? 'unchanged' : current.length > 0 ? 'updated' : 'wired';
 }
 
 export function wireGemini(root) {
@@ -106,15 +119,15 @@ export function wireGemini(root) {
   names.add('AGENTS.md');
   settings.context = { ...context, fileName: [...names] };
   settings.hooks ??= {};
-  const sessionStart = Array.isArray(settings.hooks.SessionStart)
-    ? settings.hooks.SessionStart
-    : [];
-  if (!JSON.stringify(sessionStart).includes(HOOK_MARKER)) {
-    sessionStart.push({
-      hooks: [{ name: 'plumbline-governance', type: 'command', command: CONTEXT_COMMAND, timeout: 10000 }],
-    });
-  }
-  settings.hooks.SessionStart = sessionStart;
+  const existing = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
+  settings.hooks.SessionStart = [
+    ...existing.filter((entry) => !isOurHook(entry)),
+    {
+      hooks: [
+        { name: 'plumbline-governance', type: 'command', command: CONTEXT_COMMAND, timeout: 10000 },
+      ],
+    },
+  ];
   writeJson(file, settings);
   return 'wired';
 }

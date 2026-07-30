@@ -105,6 +105,28 @@ describe('install', () => {
     assert.ok(JSON.stringify(settings.hooks.SessionStart).includes(HOOK_MARKER));
   });
 
+  it('replaces a hook written by an older release instead of stacking one', () => {
+    const root = scratch();
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(
+      join(root, '.claude', 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          SessionStart: [
+            { hooks: [{ type: 'command', command: 'npx plumbline context' }] },
+            { hooks: [{ type: 'command', command: 'echo owner-hook' }] },
+          ],
+        },
+      }),
+    );
+    install(root);
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
+    const text = JSON.stringify(settings.hooks.SessionStart);
+    assert.doesNotMatch(text, /npx plumbline context/, 'stale hook removed');
+    assert.match(text, /echo owner-hook/, "owner's own hook preserved");
+    assert.equal(text.split(HOOK_MARKER).length - 1, 1, 'exactly one governance hook');
+  });
+
   it('does not duplicate its hook when init runs twice', () => {
     const root = scratch();
     install(root);
