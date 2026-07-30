@@ -34,7 +34,7 @@ npx @numanibnmazid/plumbline dash      # open the dashboard
 ```
 plumbline.config.json      the switches — yours alone
 .plumbline/
-  core/                    10 managed rules: universal agent governance
+  core/                    11 managed rules: universal agent governance
   project/                 your rules: stack, domain, conventions
   WORKFLOW.md              how autonomous work is governed here
   runs/                    one directory per run: checkpoint, journal, ledger

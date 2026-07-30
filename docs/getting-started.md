@@ -9,7 +9,7 @@ Node.js 20.11 or newer. No runtime dependencies, no daemon, no account.
 ## Install
 
 ```bash
-npx plumbline init
+npx @numanibnmazid/plumbline init
 ```
 
 `plumb init` finds the project root by walking up from the current directory: the nearest ancestor holding `plumbline.config.json` if this is already a Plumbline project, otherwise the nearest `.git` directory, otherwise the directory you ran it from. Run it from anywhere inside a repository — including a subpackage of a monorepo — and it installs once, at the repository root, not wherever your shell happened to be.
@@ -37,14 +37,14 @@ Re-running `plumb init` on an already-installed project is a repair operation: `
 ```
 plumbline.config.json        the switches — yours, never edited by Plumbline itself
 .plumbline/
-  core/                      10 managed rule files — replaced on upgrade
+  core/                      11 managed rule files — replaced on upgrade
   project/                   starter rule files — created once, yours forever
   WORKFLOW.md                the workflow manual, managed like core/
   runs/                      one directory per run (created empty)
   installed.json             manifest: version, rule lists, tool config at last install/upgrade
 AGENTS.md                    bridge block for any tool that reads AGENTS.md
 CLAUDE.md                    bridge block for Claude Code (if tools.claude)
-.claude/settings.json        SessionStart hook running "npx plumbline context" (if tools.claude)
+.claude/settings.json        SessionStart hook that runs the installed CLI (if tools.claude)
 .cursor/rules/plumbline.mdc  alwaysApply rule bridge for Cursor (if tools.cursor)
 .gemini/settings.json        AGENTS.md pointer + SessionStart hook (if tools.gemini)
 ```
@@ -58,7 +58,7 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 1. **Install.**
 
    ```bash
-   npx plumbline init
+   npx @numanibnmazid/plumbline init
    ```
 
 2. **Fill in your project's own rules.** Everything in `.plumbline/project/` is yours from the moment it's created — `plumb upgrade` will never touch it again. Open `.plumbline/project/10-stack-and-commands.md` and `.plumbline/project/20-git-and-authorship.md` and replace the placeholders with what's actually true here: the commands that build, test, and lint this project, the directories that need care, and your commit/branch/authorship policy. Delete anything that doesn't apply — an inherited rule nobody follows teaches agents that rules are optional. Full guidance in [rules](rules.md).
@@ -76,10 +76,10 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 4. **Run the check.**
 
    ```bash
-   npx plumbline check --gates
+   npx @numanibnmazid/plumbline check --gates
    ```
 
-   With no findings, this prints `OK — governance is in force (10 managed rules, 3 project rules).` and then runs your gates. Any problem it reports — a missing bridge file, an unwired hook, a hand-edited managed rule — comes with the exact fix to run.
+   With no findings, this prints `OK — governance is in force (11 managed rules, 3 project rules).` and then runs your gates. Any problem it reports — a missing bridge file, an unwired hook, a hand-edited managed rule — comes with the exact fix to run.
 
 5. **Start a run.**
 
@@ -105,10 +105,10 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 
 ## Verifying the hook fired
 
-The mechanism, not the bridge file, is what matters. `plumb context` prints a session digest, and for Claude Code and Gemini CLI, `plumb init` wires a `SessionStart` hook that runs `npx plumbline context` automatically at session start, on resume, and after compaction. To confirm it's actually wired rather than just present in a file somewhere:
+The mechanism, not the bridge file, is what matters. `plumb context` prints a session digest, and for Claude Code and Gemini CLI, `plumb init` wires a `SessionStart` hook that runs the installed CLI automatically at session start, on resume, and after compaction. To confirm it's actually wired rather than just present in a file somewhere:
 
 ```bash
-npx plumbline context
+npx @numanibnmazid/plumbline context
 ```
 
 This prints exactly what the hook injects — a `PLUMBLINE GOVERNANCE` banner naming the project, mode, and watchdog state, the list of core and project rule files, and any unfinished runs. Run it on its own to see the digest without starting a tool session.
@@ -116,7 +116,7 @@ This prints exactly what the hook injects — a `PLUMBLINE GOVERNANCE` banner na
 To check the hook wiring itself rather than its output:
 
 ```bash
-npx plumbline doctor
+npx @numanibnmazid/plumbline doctor
 ```
 
 Under "Tool wiring" this reports, per tool, whether the bridge file is present and whether the `SessionStart` hook is wired — for Claude Code specifically it distinguishes `CLAUDE.md bridged` from `SessionStart hook wired`, so a bridge file with no working hook behind it is visible rather than silently assumed. `plumb check` also flags a missing Claude Code hook as a warning (`Claude Code SessionStart hook is not wired, so the digest is not injected automatically`), with `plumb init` as the fix.

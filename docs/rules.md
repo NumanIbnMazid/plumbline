@@ -35,6 +35,7 @@ Core is what Plumbline installs and later replaces. Ten files ship today:
 | `60-attention.md` | The A0/A1/A2 severity levels and the entry format for escalating a decision to the owner. |
 | `70-verification.md` | Evidence over assertion, order of operations for running checks, the de-sloppify pass, and review independence. |
 | `80-security.md` | Secrets, private data, dependencies, fail-closed behavior, and untrusted content. |
+| `75-blocked-verification.md` | What to do when hosted CI cannot run at all — billing, quota, or outage. The provider is not the gate; the evidence is. |
 | `90-failure-playbook.md` | One row per failure an unattended run actually hits, with the response. |
 
 If a rule would be true for *any* project — "verify before claiming," "escalate owner-gated decisions" — it belongs here, not in your project layer. Wanting to change one is a signal to open an issue against Plumbline, not to hand-edit the file: see [drift](#how-plumb-check-reports-drift) below.

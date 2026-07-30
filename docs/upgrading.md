@@ -5,7 +5,7 @@ This page covers how `plumb upgrade` works, the guarantee it makes about your pr
 ## Running it
 
 ```bash
-npx plumbline upgrade
+npx @numanibnmazid/plumbline upgrade
 ```
 
 This refuses to run if `plumbline.config.json` doesn't exist yet (`nothing to upgrade here — run "plumb init" first`) — upgrade repairs an existing install, it doesn't create one.
@@ -20,7 +20,7 @@ This refuses to run if `plumbline.config.json` doesn't exist yet (`nothing to up
 6. Writes a fresh `.plumbline/installed.json` recording the new version, timestamp, current rule lists, and tool config.
 
 ```
-$ npx plumbline upgrade
+$ npx @numanibnmazid/plumbline upgrade
 Plumbline 0.1.0 -> 0.2.0
 
   updated              .plumbline/core/40-budget.md
@@ -75,10 +75,10 @@ Under "Installation," this compares the version recorded in `.plumbline/installe
 The managed rule set and the CLI's own behavior are both pre-1.0 and can change release to release — a `plumb upgrade` can rewrite the wording of a core rule you were relying on. If the exact text matters to your workflow (a rule your own tooling parses, a review checklist tied to specific wording), pin an exact version rather than always running the latest:
 
 ```bash
-npx plumbline@0.1.0 init
+npx @numanibnmazid/plumbline@0.1.0 init
 ```
 
-or add `plumbline` as a pinned `devDependency` in `package.json` instead of always invoking through a bare `npx plumbline`, which resolves to whatever is currently published. `.plumbline/installed.json` and the `plumbline` field in `plumbline.config.json` both record which version last wrote the surface, so a later drift between "what's installed" and "what the CLI would install now" stays visible instead of silent.
+or add `plumbline` as a pinned `devDependency` in `package.json` instead of always invoking through a bare `npx @numanibnmazid/plumbline`, which resolves to whatever is currently published. `.plumbline/installed.json` and the `plumbline` field in `plumbline.config.json` both record which version last wrote the surface, so a later drift between "what's installed" and "what the CLI would install now" stays visible instead of silent.
 
 ## Requirements
 
