@@ -170,6 +170,45 @@ export function writeAttention(dir, entry) {
   appendFileSync(join(dir, 'ATTENTION.md'), `\n${body}`);
 }
 
+/**
+ * Lessons a run learned, and whether the owner has promoted them.
+ *
+ * Knowledge used to die with the run: the next one rediscovered that these
+ * tests need a running database, that a directory is generated, that an
+ * approach was already tried and abandoned. The run records candidates; only
+ * the owner moves one into the rule surface.
+ *
+ * The two-step is the whole design. An agent that edits its own rules is how
+ * governance erodes — noise accumulates, and one wrong lesson becomes permanent
+ * policy that every future session obeys. So a run proposes and a human
+ * promotes, and `.plumbline/project/` keeps meaning "what the owner decided".
+ */
+export function appendLesson(dir, { text, why = '' }) {
+  appendFileSync(join(dir, 'lessons.jsonl'), `${JSON.stringify({ ts: stamp(), text, why, promoted: false })}\n`);
+}
+
+export function readLessons(dir) {
+  return readJsonl(join(dir, 'lessons.jsonl')).map((line, index) => ({
+    index,
+    ts: line.ts ?? '',
+    text: typeof line.text === 'string' ? line.text : '',
+    why: typeof line.why === 'string' ? line.why : '',
+    promoted: line.promoted === true,
+  }));
+}
+
+/** Rewrite the ledger with one entry marked promoted. */
+export function markLessonPromoted(dir, index) {
+  const lessons = readLessons(dir);
+  if (!lessons[index]) return false;
+  lessons[index].promoted = true;
+  writeFileSync(
+    join(dir, 'lessons.jsonl'),
+    `${lessons.map(({ index: _drop, ...entry }) => JSON.stringify(entry)).join('\n')}\n`,
+  );
+  return true;
+}
+
 export function readRun(dir) {
   const manifestFile = join(dir, 'manifest.json');
   if (!existsSync(manifestFile)) return null;
@@ -223,6 +262,7 @@ export function readRun(dir) {
   const attempts = budgetLines.filter((line) => typeof line.unit === 'string' && line.unit.startsWith('attempt ')).length;
   const costRecorded = budgetLines.some((line) => line.costRecorded === true || Number(line.costUsd) > 0);
 
+  const lessons = readLessons(dir);
   const complete = existsSync(join(dir, 'completion.json'));
   const state = complete
     ? 'complete'
@@ -257,6 +297,7 @@ export function readRun(dir) {
       costRecorded,
     },
     attention,
+    lessons,
     gates,
     resumes,
     attempts,

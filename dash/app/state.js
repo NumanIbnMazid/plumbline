@@ -34,6 +34,12 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  promoteLesson: (payload) =>
+    request('/api/lesson', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   saveConfig: (payload) =>
     request('/api/config', {
       method: 'POST',

@@ -69,6 +69,27 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
   project; an Agents tab lists the installed roles and what each may touch; and
   the view lives in the URL fragment, so a reload lands where you were and a
   link to one rule file can be shared.
+- **Lessons that outlive the run.** `plumb run lesson <runId> --note "..."`
+  records something a future session would want to know — an environment fact, a
+  constraint, an approach that failed. It is a candidate, not a rule: the
+  dashboard's run detail offers one action, **promote**, which appends it to
+  `.plumbline/project/50-lessons.md` — a file Plumbline never edits. The two
+  steps are the design. An agent that appends to its own rules accumulates
+  noise, and one wrong lesson becomes permanent policy every future session
+  obeys, so a run proposes and a human decides.
+- **Delegates route by tier.** Roles declare `cheap`, `standard`, or `strong`;
+  `models` in `plumbline.config.json` maps tiers to identifiers this owner
+  actually has. Roles never name a model — identifiers churn, and a stale one
+  stops the agent from starting rather than degrading. An unmapped tier emits no
+  model field at all, which every tool reads as "inherit".
+- **Orchestration shapes** in `30-orchestration.md`: sequential, parallel,
+  hierarchical, router, event-driven, and the critique loop — each with how it
+  fails. Naming them exposed that Plumbline is already event-driven in three
+  places and never said so. Plus the worktree hazards parallel units actually
+  hit, and a note on emergent behaviour.
+- **CONCEPTS.md** — the theory behind the design, and an honest accounting of
+  what each of seven sources contributed, including the ones that only confirmed
+  existing decisions.
 - **The orchestrator ships as a role.** `30-orchestration.md` described a small
   company — CEO, engineering lead, researchers, staff engineers, review board,
   QA — but only the workers had files. `orchestrator.md` is now the engineering

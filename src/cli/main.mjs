@@ -7,7 +7,7 @@ import { startDashboard } from '../lib/dash.mjs';
 import { install, planInstall, readInstalledManifest, upgrade } from '../lib/install.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { agentNames, commandNames } from '../lib/rules.mjs';
-import { appendVerification, createRun, findRun, listRuns, runStats } from '../lib/runs.mjs';
+import { appendLesson, appendVerification, createRun, findRun, listRuns, runStats } from '../lib/runs.mjs';
 import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
@@ -23,6 +23,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb status               show runs, budgets, and anything awaiting the owner
   plumb run new <slug> --goal "..." [--ticket ID] [--mode M0|M1|M2]
   plumb run show <runId>
+  plumb run lesson <runId> --note "..." [--why "..."]
+                             record something this project should remember
   plumb watch <runId> -- <agent command...>
                              keep working while scope remains: waits out usage
                              limits, retries crashes, and stops when the work is
@@ -249,7 +251,16 @@ function cmdRun(paths, config, rest) {
       return results.some((r) => !r.ok) ? 1 : 0;
     });
   }
-  throw new Error('usage: plumb run new|show|gate ...');
+  if (sub === 'lesson') {
+    const run = findRun(paths, args[0] ?? '');
+    const text = flag(args, '--note');
+    if (!text) throw new Error('usage: plumb run lesson <runId> --note "what to remember"');
+    appendLesson(run.dir, { text, why: flag(args, '--why') ?? '' });
+    out('Recorded. It is a candidate, not a rule:');
+    out(`  promote it from the dashboard to put it in ${HOME_DIR}/project/, or leave it here.`);
+    return 0;
+  }
+  throw new Error('usage: plumb run new|show|gate|lesson ...');
 }
 
 async function cmdWatch(paths, config, rest) {

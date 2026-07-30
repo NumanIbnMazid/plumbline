@@ -145,3 +145,29 @@ possibly the owner — touched while the run was down.
 **Prevention beats recovery.** Check the quota window before starting a long
 run; starting a six-hour run twenty minutes before a reset boundary is
 self-sabotage. Prefer more, smaller units: they shrink the blast radius of a cut.
+
+## Lessons — leave the project better than the run found it
+
+Some of what a run discovers is not about the change at all: these tests need a
+running database, this directory is generated, that approach was tried and
+abandoned for a reason. Today it dies with the run, and the next one pays to
+learn it again.
+
+When you learn something a future session would want, record it:
+
+```bash
+plumb run lesson <runId> --note "what to remember" --why "what it cost to learn"
+```
+
+Record it when you hit it, not at the end — by then you have forgotten the ones
+that cost you the least and mattered the most.
+
+What belongs here: environment facts, non-obvious constraints, approaches that
+failed and why, and anything you had to discover by reading rather than being
+told. What does not: a summary of the change (the journal has it), anything the
+code already states plainly, or advice you have not actually tested.
+
+A lesson is a **candidate, not a rule.** It sits in the run until the owner
+promotes it into `.plumbline/project/` from the dashboard. Never write to the
+project rule layer yourself — an agent that edits its own rules accumulates
+noise, and one wrong lesson becomes permanent policy every future session obeys.

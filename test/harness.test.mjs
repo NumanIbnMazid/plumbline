@@ -13,10 +13,12 @@ import { assetIndex, buildState, startDashboard } from '../src/lib/dash.mjs';
 import { install, planInstall, upgrade } from '../src/lib/install.mjs';
 import { projectPaths } from '../src/lib/paths.mjs';
 import {
+  appendLesson,
   createRun,
   listRuns,
   parseAttention,
   parseCheckpoint,
+  readLessons,
   runStats,
   writeAttention,
 } from '../src/lib/runs.mjs';
@@ -1154,6 +1156,62 @@ describe('built-in agents', () => {
     const bridge = readFileSync(join(root, 'AGENTS.md'), 'utf8');
     assert.match(bridge, /\.plumbline\/agents\//);
     assert.match(bridge, /orchestrator/, 'the session is told which role it holds');
+  });
+});
+
+describe('lessons that outlive the run', () => {
+  const promote = async (server, body, headers = {}) => {
+    const res = await fetch(`${server.url}/api/lesson`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  it('a run proposes and only the owner promotes', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'learn', goal: 'g' });
+    appendLesson(run.dir, { text: 'these tests need a live database', why: 'lost an hour' });
+
+    const port = 7415;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    const origin = { Origin: `http://127.0.0.1:${port}` };
+    try {
+      // Nothing an agent records reaches the rule surface by itself.
+      const target = join(root, '.plumbline', 'project', '50-lessons.md');
+      assert.equal(existsSync(target), false, 'recording alone changes no rule');
+
+      assert.equal((await promote(server, { runId: run.runId, index: 0 }, { Origin: 'http://evil.test' })).status, 403);
+      assert.equal((await promote(server, { runId: run.runId, index: 0 })).status, 403, 'no origin is refused');
+      // A run id indexes a directory, so it is validated rather than trusted.
+      assert.equal((await promote(server, { runId: '../../etc', index: 0 }, origin)).status, 400);
+      assert.equal((await promote(server, { runId: run.runId, index: 9 }, origin)).status, 404);
+
+      const ok = await promote(server, { runId: run.runId, index: 0 }, origin);
+      assert.equal(ok.status, 200);
+      const written = readFileSync(target, 'utf8');
+      assert.match(written, /these tests need a live database/);
+      assert.match(written, /\*\*Why:\*\* lost an hour/);
+      assert.equal(readLessons(run.dir)[0].promoted, true);
+
+      // Promoting twice would duplicate the entry.
+      assert.equal((await promote(server, { runId: run.runId, index: 0 }, origin)).status, 409);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('leaves the promoted file entirely to the owner', () => {
+    // It lives in the project layer, so upgrade must never touch it.
+    const root = scratch();
+    install(root);
+    const file = join(root, '.plumbline', 'project', '50-lessons.md');
+    writeFileSync(file, '# mine\n\nhand-edited\n');
+    upgrade(root);
+    assert.equal(readFileSync(file, 'utf8'), '# mine\n\nhand-edited\n');
   });
 });
 

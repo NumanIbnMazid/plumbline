@@ -1,5 +1,6 @@
 import { Bar, Card, Copy, Empty, Pill, StatePill, Term, ago, byUrgency, html, plural } from '../ui.js';
 import { useState } from '../../vendor/preact.js';
+import { api } from '../state.js';
 
 const COLUMNS = [
   { key: 'needs-you', label: 'Needs you', match: (run) => run.attention.length > 0 },
@@ -89,6 +90,53 @@ export function RunTable({ runs, onOpen, showProject = false }) {
   </div>`;
 }
 
+/**
+ * Lessons a run recorded, and the one action that matters: promote.
+ *
+ * A run proposes, the owner promotes. Nothing an agent writes here reaches the
+ * rule surface on its own — that two-step is what keeps `.plumbline/project/`
+ * meaning "what the owner decided" rather than an accumulating pile of
+ * plausible-sounding notes.
+ */
+function Lessons({ run }) {
+  const [state, setState] = useState({});
+  if (!run.lessons || run.lessons.length === 0) return null;
+
+  const promote = async (lesson) => {
+    setState({ ...state, [lesson.index]: 'working' });
+    try {
+      const result = await api.promoteLesson({ project: run.project, runId: run.runId, index: lesson.index });
+      setState({ ...state, [lesson.index]: `promoted to ${result.path}` });
+    } catch (error) {
+      setState({ ...state, [lesson.index]: error.message });
+    }
+  };
+
+  return html`<${Card} title="What this run learned" flush=${true}>
+    ${run.lessons.map(
+      (lesson) => html`<div class="attn A0" key=${lesson.index}>
+        <div class="q">${lesson.text}</div>
+        ${lesson.why ? html`<p class="small" style="margin:5px 0 0">${lesson.why}</p>` : null}
+        <div class="row" style="margin-top:8px">
+          <span class="where" style="margin:0">${lesson.ts}</span>
+          <div style="margin-left:auto">
+            ${lesson.promoted
+              ? html`<${Pill} tone="ok">in your project rules<//>`
+              : state[lesson.index]
+                ? html`<span class="tiny muted">${state[lesson.index]}</span>`
+                : html`<button type="button" class="btn sm" onClick=${() => promote(lesson)}>
+                    Promote to project rules
+                  </button>`}
+          </div>
+        </div>
+      </div>`,
+    )}
+    <p class="small muted" style="margin:0;padding:10px 14px 14px">
+      Promoting appends to <code>.plumbline/project/50-lessons.md</code>, which is yours — upgrades never touch it.
+    </p>
+  <//>`;
+}
+
 export function RunDetail({ run, onBack }) {
   const { total, pct } = backlog(run);
   const passed = run.gates.filter((gate) => gate.ok).length;
@@ -139,6 +187,8 @@ export function RunDetail({ run, onBack }) {
           )}
         <//>`
       : null}
+
+    <${Lessons} run=${run} />
 
     ${run.gates.length > 0
       ? html`<${Card} title="Verification log" flush=${true}>

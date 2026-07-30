@@ -1,11 +1,11 @@
 import { createServer } from 'node:http';
-import { existsSync, readdirSync, readFileSync, watch as fsWatch, writeFileSync as fsWriteFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, watch as fsWatch, writeFileSync as fsWriteFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join, relative, resolve } from 'node:path';
 import { HOME_DIR, PACKAGE_ROOT, packageVersion, projectPaths, templatePaths } from './paths.mjs';
 import { listProjects } from './registry.mjs';
 import { normalizeConfig, readConfig, writeConfig } from './config.mjs';
-import { listRuns, runStats } from './runs.mjs';
+import { listRuns, markLessonPromoted, readLessons, runStats } from './runs.mjs';
 import { readInstalledManifest } from './install.mjs';
 import { agentCatalog, ruleSurface } from './rules.mjs';
 
@@ -58,6 +58,9 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
     }
     if (req.method === 'POST' && url.pathname === '/api/doc') {
       return saveDoc(req, res, paths, scope);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/lesson') {
+      return promoteLesson(req, res, paths, scope);
     }
     if (req.method !== 'GET') return send(res, 405, { error: 'not supported' });
 
@@ -498,6 +501,60 @@ function saveDoc(req, res, paths, scope) {
       hash: docHash(payload.markdown),
       managed,
     });
+  });
+}
+
+/** The file a promoted lesson lands in. Owned by the project, never by upgrade. */
+const LESSONS_FILE = '50-lessons.md';
+
+/**
+ * Move one recorded lesson into the project's own rule layer.
+ *
+ * A run proposes; the owner promotes. That two-step is deliberate: an agent
+ * that appends to its own rules accumulates noise, and one wrong lesson becomes
+ * permanent policy every future session obeys. Nothing here can be triggered by
+ * an agent — it is a same-origin POST from a page the owner is looking at.
+ */
+function promoteLesson(req, res, paths, scope) {
+  const port = Number(req.headers.host?.split(':').pop());
+  if (!sameOrigin(req, port)) return send(res, 403, { error: 'cross-origin writes are refused' });
+
+  return readBody(req, res, (payload) => {
+    const root = resolveProject(payload.project, paths, scope);
+    if (!root) return send(res, 403, { error: 'unknown project' });
+    const runId = String(payload.runId ?? '');
+    // The run id indexes a directory, so it is checked rather than trusted.
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(runId)) return send(res, 400, { error: 'bad run id' });
+    const index = Number(payload.index);
+    if (!Number.isInteger(index) || index < 0) return send(res, 400, { error: 'bad lesson index' });
+
+    const target = projectPaths(root);
+    const dir = join(target.runs, runId);
+    if (!existsSync(dir)) return send(res, 404, { error: 'no such run' });
+
+    const lesson = readLessons(dir)[index];
+    if (!lesson) return send(res, 404, { error: 'no such lesson' });
+    if (lesson.promoted) return send(res, 409, { error: 'already promoted' });
+
+    const file = join(target.project, LESSONS_FILE);
+    if (!existsSync(file)) {
+      fsWriteFileSync(
+        file,
+        [
+          '# Lessons this project has learned',
+          '',
+          'Yours. Plumbline never edits this file — runs propose lessons and you',
+          'promote them here from the dashboard. Edit or delete anything freely.',
+          '',
+        ].join('\n'),
+      );
+    }
+    const entry = ['', `## ${lesson.text}`, ''];
+    if (lesson.why) entry.push(`**Why:** ${lesson.why}`, '');
+    entry.push(`*Learned in ${runId}, ${lesson.ts}.*`, '');
+    appendFileSync(file, entry.join('\n'));
+    markLessonPromoted(dir, index);
+    return send(res, 200, { promoted: true, path: `${HOME_DIR}/project/${LESSONS_FILE}` });
   });
 }
 
