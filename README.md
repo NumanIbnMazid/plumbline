@@ -147,12 +147,24 @@ onto the owner.
 plumb dash
 ```
 
-Local, loopback-only, and **read-only** — configuration stays yours, on disk. A
-dashboard that could flip the mode switch would defeat the point of an
-owner-controlled switch. It shows live run progress, budget meters against the
-wind-down threshold, anything awaiting you, the configuration in force, your
-rule documents, statistics, and whether an upgrade is available. Light, dark,
-and system themes.
+One console for **every** project. A sidebar switcher picks one and the Runs,
+Configuration, and Rules & docs tabs all follow it; "All projects" keeps an
+aggregate overview that surfaces escalations from anywhere. `plumb dash
+--project` limits it to the project you are standing in.
+
+It shows live run progress, budget meters against the wind-down threshold,
+anything awaiting you, rule documents, statistics, and whether an upgrade is
+available. Runs sort with whatever needs you first, timestamps read as "2m
+ago", and hovering a term — `A2`, `M2`, wind-down, a run state — explains it,
+so the dashboard never assumes its own jargon. Light, dark, and system themes.
+
+Loopback-only, and **you** can edit the switches from it: mode, watchdog, and
+budget ceilings save straight to `plumbline.config.json`. Three limits make that
+safe. Writes are refused cross-origin, so another page in your browser cannot
+post to it. Values are validated and rejected rather than normalised silently
+onto disk. And **gates are never editable over HTTP** — a gate command gets
+executed, so defining one stays a file-only act. Agents still only ever read
+the config.
 
 ## You never have to type CLI commands
 

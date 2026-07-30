@@ -3,7 +3,7 @@ import { existsSync, readFileSync, watch as fsWatch } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { HOME_DIR, packageVersion, projectPaths, templatePaths } from './paths.mjs';
 import { listProjects } from './registry.mjs';
-import { readConfig } from './config.mjs';
+import { normalizeConfig, readConfig, writeConfig } from './config.mjs';
 import { listRuns, runStats } from './runs.mjs';
 import { readInstalledManifest } from './install.mjs';
 import { ruleSurface } from './rules.mjs';
@@ -21,7 +21,10 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
 
   const server = createServer((req, res) => {
     const url = new URL(req.url, `http://${host}:${port}`);
-    if (req.method !== 'GET') return send(res, 405, { error: 'read-only dashboard' });
+    if (req.method === 'POST' && url.pathname === '/api/config') {
+      return saveConfig(req, res, paths, scope);
+    }
+    if (req.method !== 'GET') return send(res, 405, { error: 'not supported' });
 
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, {
@@ -234,6 +237,91 @@ function sendDoc(res, paths, requested, project, scope = 'all') {
   }
   if (!existsSync(target)) return send(res, 404, { error: 'no such document' });
   return send(res, 200, { project: root, path: requested, markdown: readFileSync(target, 'utf8') });
+}
+
+/**
+ * Fields the owner may change from the dashboard.
+ *
+ * `gates` is deliberately absent. Gate commands are *executed* by
+ * `plumb check --gates`, so a browser-reachable way to define one is a
+ * code-execution path — it stays file-only. Everything here is inert data.
+ */
+const EDITABLE = ['mode', 'watchdog', 'budgets', 'tracker', 'dashboard'];
+
+function sameOrigin(req, port) {
+  // A page on any other origin in the same browser can reach loopback, so the
+  // write path checks who is asking. Absent headers are refused rather than
+  // assumed friendly.
+  const origin = req.headers.origin ?? (req.headers.referer ? new URL(req.headers.referer).origin : null);
+  if (!origin) return false;
+  return [`http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`].includes(origin);
+}
+
+function saveConfig(req, res, paths, scope) {
+  const port = Number(req.headers.host?.split(':').pop());
+  if (!sameOrigin(req, port)) {
+    return send(res, 403, { error: 'cross-origin writes are refused' });
+  }
+
+  let body = '';
+  let tooBig = false;
+  req.on('data', (chunk) => {
+    body += chunk;
+    if (body.length > 64 * 1024) {
+      tooBig = true;
+      req.destroy();
+    }
+  });
+  req.on('end', () => {
+    if (tooBig) return send(res, 413, { error: 'payload too large' });
+    let payload;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return send(res, 400, { error: 'body must be JSON' });
+    }
+
+    let root = paths.root;
+    if (payload.project && resolve(payload.project) !== resolve(paths.root)) {
+      if (scope === 'project') return send(res, 403, { error: 'this dashboard is scoped to a single project' });
+      const known = listProjects().projects.find(
+        (entry) => resolve(entry.path) === resolve(payload.project) && !entry.missing && entry.installed,
+      );
+      if (!known) return send(res, 403, { error: 'unknown project' });
+      root = known.path;
+    }
+
+    const patch = payload.config ?? {};
+    const rejected = Object.keys(patch).filter((key) => !EDITABLE.includes(key));
+    if (rejected.length > 0) {
+      return send(res, 403, {
+        error: `these fields are file-only: ${rejected.join(', ')}`,
+        hint: 'gate commands are executed, so they are never editable over HTTP',
+      });
+    }
+
+    const target = projectPaths(root);
+    let onDisk;
+    try {
+      onDisk = JSON.parse(readFileSync(target.config, 'utf8'));
+    } catch (error) {
+      return send(res, 409, { error: `could not read that project's config: ${error.message}` });
+    }
+
+    const merged = { ...onDisk, ...patch };
+    if (patch.budgets) merged.budgets = { ...onDisk.budgets, ...patch.budgets };
+    if (patch.dashboard) merged.dashboard = { ...onDisk.dashboard, ...patch.dashboard };
+
+    const normalized = normalizeConfig(merged);
+    if (normalized.problems.length > 0) {
+      return send(res, 400, { error: 'rejected', problems: normalized.problems });
+    }
+
+    // Persist the merged document, not the normalised one, so fields Plumbline
+    // does not manage survive untouched.
+    writeConfig(target.config, { ...merged, gates: onDisk.gates ?? [] });
+    return send(res, 200, { saved: true, project: root, config: readConfig(target.config) });
+  });
 }
 
 function openStream(res, clients) {

@@ -212,6 +212,10 @@
         background: var(--panel-2); color: var(--ink-2); border-radius: 5px; padding: 1px 7px; margin-left: 8px;
       }
       .copy:hover { color: var(--ink); }
+      select, input[type='number'] {
+        font: inherit; font-size: 13.5px; padding: 5px 8px; border-radius: 6px;
+        border: 1px solid var(--line-2); background: var(--panel-2); color: var(--ink); min-width: 130px;
+      }
       .empty { color: var(--ink-3); font-size: 14px; }
       .err { border-left: 3px solid var(--stop); }
       .btn {
@@ -596,23 +600,30 @@
           var tools = Object.keys(c.tools).map(function (t) {
             return '<span class="pill ' + (c.tools[t] ? 'c-ok' : '') + '"><span class="dot"></span>' + esc(t) + ' <b>' + (c.tools[t] ? 'wired' : 'off') + '</b></span>';
           }).join('');
-          return '<div class="head"><h2>Configuration</h2><p>Read from <code>plumbline.config.json</code>. ' +
-            'This dashboard never writes it — the switches stay yours, on disk.</p></div>' +
-            '<section><div class="card"><dl class="kv">' +
-            '<dt>Project</dt><dd>' + esc(c.projectName) + '</dd>' +
-            '<dt>Mode</dt><dd><b>' + esc(c.mode) + '</b> — ' + (c.mode === 'agentic' ? 'the workflow governs every session' : 'autonomous machinery is opt-in; the rules still apply') + '</dd>' +
-            '<dt>Watchdog</dt><dd><b>' + esc(c.watchdog) + '</b> — ' + (c.watchdog === 'on' ? 'unattended runs resume themselves after a usage limit' : 'a usage limit stops a run until you restart it') + '</dd>' +
-            '<dt>Cost ceiling</dt><dd>$' + b.maxCostUsd + '</dd>' +
-            '<dt>Time ceiling</dt><dd>' + b.maxHours + ' hours</dd>' +
-            '<dt>Unit ceiling</dt><dd>' + b.maxIterations + '</dd>' +
-            '<dt>Wind-down</dt><dd>' + b.windDownPct + '% of any ceiling — stop spawning, finish or checkpoint what is in flight</dd>' +
+          var proj = activeProject();
+          return '<div class="head"><h2>Configuration</h2><p>' + (proj ? esc(proj.name || proj.path) + ' — ' : '') +
+            'these switches are yours. Saving writes <code>plumbline.config.json</code> on disk; agents read it and never edit it.</p></div>' +
+            '<section><div class="card"><form id="cfgform" data-project="' + esc(proj ? proj.path : '') + '"><dl class="kv">' +
+            '<dt><label for="f-mode">' + term(c.mode, 'Mode') + '</label></dt><dd>' +
+            '<select id="f-mode" name="mode"><option value="agentic"' + (c.mode === 'agentic' ? ' selected' : '') + '>agentic — governs every session</option>' +
+            '<option value="regular"' + (c.mode === 'regular' ? ' selected' : '') + '>regular — machinery is opt-in</option></select></dd>' +
+            '<dt><label for="f-watchdog">' + term('watchdog', 'Watchdog') + '</label></dt><dd>' +
+            '<select id="f-watchdog" name="watchdog"><option value="on"' + (c.watchdog === 'on' ? ' selected' : '') + '>on — a usage limit resumes itself</option>' +
+            '<option value="off"' + (c.watchdog === 'off' ? ' selected' : '') + '>off — a limit stops the run</option></select></dd>' +
+            '<dt><label for="f-cost">Cost ceiling ($)</label></dt><dd><input id="f-cost" name="maxCostUsd" type="number" min="0" step="1" value="' + b.maxCostUsd + '"></dd>' +
+            '<dt><label for="f-hours">Time ceiling (hours)</label></dt><dd><input id="f-hours" name="maxHours" type="number" min="0" step="1" value="' + b.maxHours + '"></dd>' +
+            '<dt><label for="f-iter">Unit ceiling</label></dt><dd><input id="f-iter" name="maxIterations" type="number" min="0" step="1" value="' + b.maxIterations + '"></dd>' +
+            '<dt><label for="f-wind">' + term('winddown', 'Wind-down') + ' (%)</label></dt><dd><input id="f-wind" name="windDownPct" type="number" min="0" max="100" step="1" value="' + b.windDownPct + '"></dd>' +
             '<dt>Rules</dt><dd>' + c.rules.core + ' managed in <code>.plumbline/core/</code>, ' + c.rules.project + ' yours in <code>.plumbline/project/</code></dd>' +
-            '</dl></div></section>' +
+            '</dl><div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+            '<button class="btn" type="submit">Save to disk</button>' +
+            '<span class="muted" id="cfgmsg" aria-live="polite"></span></div></form></div></section>' +
             '<section><h3 class="sec">Verification gates</h3><div class="card">' +
             (c.gates.length
               ? '<dl class="kv">' + c.gates.map(function (g) {
                   return '<dt>' + esc(g.name) + '</dt><dd><span class="chip">' + esc(g.command.join(' ')) + '</span></dd>';
-                }).join('') + '</dl><p class="muted" style="margin-bottom:0">Commands run as argument arrays, never through a shell.</p>'
+                }).join('') + '</dl><p class="muted" style="margin-bottom:0">Commands run as argument arrays, never through a shell. ' +
+                'They are edited in the file, not here: a gate command gets executed, so the dashboard never defines one.</p>'
               : '<p class="empty">No gates configured, so &ldquo;done&rdquo; cannot be proven mechanically. Add one:</p>' +
                 '<pre><code>"gates": [{ "name": "tests", "command": ["npm", "test"] }]</code></pre>') +
             '</div></section>' +
@@ -764,6 +775,43 @@
           host.querySelectorAll('[data-doc]').forEach(function (b) {
             b.addEventListener('click', function () { openDoc(b.dataset.doc); });
           });
+          var form = host.querySelector('#cfgform');
+          if (form) {
+            form.addEventListener('submit', function (event) {
+              event.preventDefault();
+              var msg = host.querySelector('#cfgmsg');
+              var data = new FormData(form);
+              msg.textContent = 'saving…';
+              fetch('/api/config', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  project: form.dataset.project,
+                  config: {
+                    mode: data.get('mode'),
+                    watchdog: data.get('watchdog'),
+                    budgets: {
+                      maxCostUsd: Number(data.get('maxCostUsd')),
+                      maxHours: Number(data.get('maxHours')),
+                      maxIterations: Number(data.get('maxIterations')),
+                      windDownPct: Number(data.get('windDownPct')),
+                    },
+                  },
+                }),
+              })
+                .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+                .then(function (out) {
+                  if (!out.ok) {
+                    msg.textContent = (out.j.error || 'rejected') + (out.j.problems ? ': ' + out.j.problems.join('; ') : '');
+                    return;
+                  }
+                  msg.textContent = 'saved to disk';
+                  lastPayload = null;
+                  load();
+                })
+                .catch(function (e) { msg.textContent = 'could not save: ' + e.message; });
+            });
+          }
           host.querySelectorAll('[data-copy]').forEach(function (b) {
             b.addEventListener('click', function () {
               navigator.clipboard.writeText(b.dataset.copy).then(function () {

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
 import { sessionDigest } from '../src/lib/context.mjs';
-import { buildState } from '../src/lib/dash.mjs';
+import { buildState, startDashboard } from '../src/lib/dash.mjs';
 import { install, planInstall, upgrade } from '../src/lib/install.mjs';
 import { projectPaths } from '../src/lib/paths.mjs';
 import {
@@ -760,6 +760,108 @@ describe('dashboard across projects', () => {
     const entry = state.projects.find((p) => p.path === gone);
     assert.ok(entry, 'a deleted project still appears');
     assert.match(entry.unreadable, /gone|installed/);
+  });
+});
+
+describe('dashboard settings writes', () => {
+  const post = async (server, body, headers = {}) => {
+    const res = await fetch(`${server.url}/api/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  it('accepts an owner edit, refuses everything it should, and never touches gates', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    writeFileSync(
+      paths.config,
+      JSON.stringify({ projectName: 'edit-me', gates: [{ name: 'tests', command: ['npm', 'test'] }] }, null, 2),
+    );
+    const config = readConfig(paths.config);
+    const port = 7411;
+    const server = await startDashboard(paths, config, { port });
+    const origin = { Origin: `http://127.0.0.1:${port}` };
+    try {
+      // A page on another origin can reach loopback, so the write path checks.
+      assert.equal((await post(server, { config: { mode: 'regular' } }, { Origin: 'http://evil.test' })).status, 403);
+      assert.equal((await post(server, { config: { mode: 'regular' } })).status, 403, 'no origin is refused');
+
+      // Gate commands are executed by the gate runner, so HTTP must never define one.
+      const gates = await post(server, { config: { gates: [{ name: 'x', command: ['echo', 'hi'] }] } }, origin);
+      assert.equal(gates.status, 403);
+      assert.match(gates.body.error, /file-only/);
+
+      // Invalid values are rejected rather than silently normalised onto disk.
+      const bad = await post(server, { config: { mode: 'wide-open' } }, origin);
+      assert.equal(bad.status, 400);
+      assert.ok(bad.body.problems.length > 0);
+
+      assert.equal((await post(server, { project: '/etc', config: { mode: 'regular' } }, origin)).status, 403);
+
+      const ok = await post(server, { config: { mode: 'regular', budgets: { maxHours: 9 } } }, origin);
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body.saved, true);
+
+      const onDisk = JSON.parse(readFileSync(paths.config, 'utf8'));
+      assert.equal(onDisk.mode, 'regular', 'the edit reached disk');
+      assert.equal(onDisk.budgets.maxHours, 9);
+      assert.deepEqual(onDisk.gates, [{ name: 'tests', command: ['npm', 'test'] }], 'gates survived untouched');
+      assert.equal(onDisk.projectName, 'edit-me', 'unmanaged fields survived');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('serves another project\'s docs only when the registry knows it', async () => {
+    const here = scratch();
+    const there = scratch();
+    install(here);
+    install(there);
+    const paths = projectPaths(here);
+    const port = 7412;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    try {
+      const good = await fetch(
+        `${server.url}/api/doc?project=${encodeURIComponent(there)}&path=.plumbline/core/60-attention.md`,
+      );
+      assert.equal(good.status, 200);
+      assert.match((await good.json()).markdown, /Owner attention/);
+
+      const unknown = await fetch(`${server.url}/api/doc?project=/etc&path=.plumbline/core/x.md`);
+      assert.equal(unknown.status, 403, 'an unregistered project is refused');
+
+      const traversal = await fetch(
+        `${server.url}/api/doc?project=${encodeURIComponent(there)}&path=../../../etc/passwd`,
+      );
+      assert.equal(traversal.status, 403, 'traversal out of the governance directory is refused');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('a project-scoped dashboard refuses to reach other projects', async () => {
+    const here = scratch();
+    const there = scratch();
+    install(here);
+    install(there);
+    const paths = projectPaths(here);
+    const port = 7413;
+    const server = await startDashboard(paths, readConfig(paths.config), { port, scope: 'project' });
+    try {
+      const state = await (await fetch(`${server.url}/api/state`)).json();
+      assert.equal(state.scope, 'project');
+      assert.equal(state.projects.length, 1, 'only this project is reported');
+      assert.equal(state.projects[0].current, true);
+
+      const other = await fetch(`${server.url}/api/doc?project=${encodeURIComponent(there)}&path=.plumbline/core/60-attention.md`);
+      assert.equal(other.status, 403);
+    } finally {
+      server.close();
+    }
   });
 });
 

@@ -151,3 +151,51 @@ For an `M2` run started with `plumb watch`: `state` starts `active` with an empt
 ## Security posture
 
 The HTML response carries a restrictive Content-Security-Policy plus `nosniff`, `no-referrer`, and `no-store` headers; every JSON response is also `no-store` and `nosniff`. Full detail, including the exact policy string, is in [security](security.md).
+
+## Every project in one console
+
+By default the dashboard covers **every registered project**, read from
+`~/.plumbline/projects.json`. A sidebar switcher lists them with a status dot
+and a badge counting anything awaiting you; picking one scopes the **Runs**,
+**Configuration**, and **Rules & docs** tabs to that project. "All projects"
+returns to the aggregate overview, which sums the 7-day figures and surfaces
+escalations from any project in its attention banner.
+
+```bash
+plumb dash              # every registered project (default)
+plumb dash --project    # only the project you are standing in
+```
+
+`--project` is a real boundary, not a filter: the server reports a single
+project in `/api/state` and refuses document or config requests naming any
+other.
+
+### Reading another project's documents
+
+`/api/doc` takes an optional `project`. A request is served only when that path
+is in the registry **and** still has an install, and then the usual traversal
+guard is applied relative to *that* project's `.plumbline/`. An unregistered
+path and a `../` escape both return `403`.
+
+## Editing settings
+
+The Configuration tab is a form. Mode, watchdog, and the cost, time, unit, and
+wind-down ceilings save directly to that project's `plumbline.config.json`.
+
+Three deliberate limits:
+
+| Limit | Why |
+|---|---|
+| Cross-origin writes refused | Any page open in your browser can reach loopback. The write path checks `Origin`/`Referer` and refuses when it is absent or foreign. |
+| Values validated, not coerced | A bad value returns `400` with the problem listed, rather than being normalised onto disk where you would not see it. |
+| `gates` never editable over HTTP | Gate commands are **executed** by `plumb check --gates`. A browser-reachable way to define an executed command is a code-execution path, so gates stay file-only. |
+
+Fields Plumbline does not manage are preserved on save, and agents still only
+ever read this file — the rule that agents never edit configuration is
+unchanged. This is the owner editing their own switches.
+
+## Glossary
+
+Terms carry their definition on hover: `A0`/`A1`/`A2`, `M0`/`M1`/`M2`, the run
+states (`active`, `parked`, `stopped`, `complete`, `idle`), `agentic` and
+`regular` mode, watchdog, wind-down, resumes, gates, and recorded spend.
