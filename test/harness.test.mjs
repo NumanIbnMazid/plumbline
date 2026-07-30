@@ -37,6 +37,15 @@ import { HOOK_MARKER, cliCommand, contextCommand, upsertBlock } from '../src/lib
 import { agentCatalog, commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
 import { checkpointStaleness, fanOutCeiling, modePolicy, supervisionGap } from '../src/lib/modes.mjs';
+import {
+  READABLE_CONCURRENCY,
+  addUnit,
+  patternsOverlap,
+  planCheck,
+  recommendedConcurrency,
+  syncCheckpoint,
+  waves,
+} from '../src/lib/plan.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
@@ -1750,5 +1759,128 @@ describe('operating modes', () => {
       false,
       'the mode is the only variable',
     );
+  });
+});
+
+describe('the staffing plan', () => {
+  const unit = (slug, files, extra = {}) => ({ slug, files, ...extra });
+
+  it('treats a directory, a prefix, and a wildcard as overlapping', () => {
+    assert.ok(patternsOverlap('src/', 'src/a.js'), 'a directory owns what is under it');
+    assert.ok(patternsOverlap('src/a.js', 'src/'), 'and the relation is symmetric');
+    assert.ok(patternsOverlap('src/**', 'src/lib/deep.js'), '** crosses directories');
+    assert.ok(patternsOverlap('src/*.js', 'src/a.js'), '* matches within one segment');
+    assert.ok(patternsOverlap('src/a.js', 'src/a.js'));
+    assert.equal(patternsOverlap('src/a.js', 'src/b.js'), false);
+    assert.equal(patternsOverlap('src/*.js', 'test/a.js'), false);
+    // `*` must not cross a separator, or every unit would collide with every other.
+    assert.equal(patternsOverlap('src/*.js', 'src/lib/a.js'), false);
+  });
+
+  it('refuses a unit that owns nothing, a bad slug, and a dangling need', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'p', goal: 'g' });
+    assert.throws(() => addUnit(dir, { slug: 'a', files: [] }), /owns nothing|declares no files/);
+    assert.throws(() => addUnit(dir, { slug: 'Bad Slug', files: ['a'] }), /kebab-case/);
+    assert.throws(() => addUnit(dir, { slug: 'a', files: ['a'], needs: ['ghost'] }), /not in the plan/);
+    assert.throws(() => addUnit(dir, { slug: 'a', files: ['a'], workClass: 'vibes' }), /unknown work class/);
+    addUnit(dir, { slug: 'a', files: ['a'] });
+    assert.throws(() => addUnit(dir, { slug: 'a', files: ['b'] }), /already in the plan/);
+  });
+
+  it('maps a work class to a tier, and deterministic work to no model at all', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'p', goal: 'g' });
+    assert.equal(addUnit(dir, { slug: 'a', files: ['a'], workClass: 'design' }).tier, 'strong');
+    assert.equal(addUnit(dir, { slug: 'b', files: ['b'], workClass: 'mechanical' }).tier, 'cheap');
+    assert.equal(
+      addUnit(dir, { slug: 'c', files: ['c'], workClass: 'deterministic' }).tier,
+      null,
+      'a codemod needs no model, and the plan should say so',
+    );
+  });
+
+  it('never puts two overlapping units in the same wave', () => {
+    const schedule = waves([
+      unit('a', ['src/a.js']),
+      unit('b', ['src/b.js']),
+      unit('wide', ['src/']),
+    ]);
+    const waveOf = (slug) => schedule.findIndex((w) => w.units.some((u) => u.slug === slug));
+    assert.equal(waveOf('a'), waveOf('b'), 'disjoint units run together');
+    assert.notEqual(waveOf('wide'), waveOf('a'), 'the directory owner waits');
+    assert.notEqual(waveOf('wide'), waveOf('b'));
+  });
+
+  it('orders by dependency and reports a cycle instead of looping', () => {
+    const ordered = waves([unit('second', ['b'], { needs: ['first'] }), unit('first', ['a'])]);
+    assert.equal(ordered[0].units[0].slug, 'first');
+    assert.equal(ordered[1].units[0].slug, 'second');
+
+    const cyclic = waves([unit('x', ['x'], { needs: ['y'] }), unit('y', ['y'], { needs: ['x'] })]);
+    assert.equal(cyclic.at(-1).blocked, true, 'an unschedulable plan is information, not a hang');
+  });
+
+  it('takes the lowest of mode, independence, and what a parent can read', () => {
+    const wide = { units: Array.from({ length: 9 }, (_, i) => unit(`u${i}`, [`f${i}`])) };
+    assert.deepEqual(recommendedConcurrency('M2', wide), {
+      count: READABLE_CONCURRENCY,
+      limitedBy: 'what one parent can read',
+    });
+    const narrow = { units: [unit('a', ['a']), unit('b', ['b'])] };
+    assert.equal(recommendedConcurrency('M2', narrow).count, 2, 'independence can be the binding limit');
+    // M1 allows six, so a nine-unit wave is still capped by readability, not the mode.
+    assert.equal(recommendedConcurrency('M1', wide).count, READABLE_CONCURRENCY);
+    assert.deepEqual(recommendedConcurrency('M2', wide, { windingDown: true }), {
+      count: 0,
+      limitedBy: 'wind-down',
+    });
+  });
+
+  it('reconciles the plan against what actually started', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'p', goal: 'g' });
+    addUnit(dir, { slug: 'planned-and-run', files: ['a'] });
+    addUnit(dir, { slug: 'planned-only', files: ['b'] });
+    appendEvent(dir, { verb: 'spawn', object: 'planned-and-run' });
+    appendEvent(dir, { verb: 'spawn', object: 'surprise' });
+
+    const { findings } = planCheck(dir, 'M1');
+    const kinds = Object.fromEntries(findings.map((f) => [f.what.split(' ')[0], f.kind]));
+    assert.equal(kinds.surprise, 'unplanned', 'a unit nobody declared owns no files');
+    assert.equal(kinds['planned-only'], 'not-started');
+    assert.equal(kinds['planned-and-run'], undefined, 'a unit that did what it said is not a finding');
+  });
+
+  it('generates the checkpoint backlog without eating hand-written lines', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'p', goal: 'g' });
+    const checkpoint = join(dir, 'checkpoint.md');
+    writeFileSync(
+      checkpoint,
+      readFileSync(checkpoint, 'utf8').replace(
+        '## Not started\n- (fill in during planning)',
+        '## Not started\n- ask the owner about the export format',
+      ),
+    );
+    addUnit(dir, { slug: 'first-unit', files: ['src/a.js'], role: 'implementer' });
+
+    const result = syncCheckpoint(dir);
+    assert.equal(result.generated, 1);
+    assert.equal(result.preserved, 1);
+    const body = readFileSync(checkpoint, 'utf8');
+    assert.match(body, /- \[first-unit\] implementer — src\/a\.js/);
+    assert.match(body, /- ask the owner about the export format/, 'hand-written backlog survives');
+
+    // A started unit leaves the backlog; the hand-written line still does not.
+    appendEvent(dir, { verb: 'spawn', object: 'first-unit' });
+    syncCheckpoint(dir);
+    const after = readFileSync(checkpoint, 'utf8');
+    assert.doesNotMatch(after, /- \[first-unit\]/);
+    assert.match(after, /- ask the owner about the export format/);
   });
 });

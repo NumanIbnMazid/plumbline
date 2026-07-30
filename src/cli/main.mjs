@@ -22,6 +22,15 @@ import {
 } from '../lib/runs.mjs';
 import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
 import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
+import {
+  addUnit,
+  planCheck,
+  readPlan,
+  recommendedConcurrency,
+  syncCheckpoint,
+  unitsOverlap,
+  waves,
+} from '../lib/plan.mjs';
 import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
@@ -50,6 +59,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              write down what a worker found, before it returns
   plumb decide --question Q --choice C --reason R --evidence E
                              record a decision taken instead of escalated
+  plumb plan [add <unit> --files "a,b" [--role R] [--needs U] [--class C]]
+  plumb plan [check|sync]    who owns which files, and what may run at once
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -101,6 +112,8 @@ export async function main(argv) {
       return cmdStatus(paths, config);
     case 'run':
       return cmdRun(paths, config, rest);
+    case 'plan':
+      return cmdPlan(paths, config, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -384,6 +397,91 @@ function resolveRun(paths, requested) {
   throw new Error(
     `more than one run is open; name it with --run <runId>: ${live.map((run) => run.runId).join(', ')}`,
   );
+}
+
+/**
+ * The staffing plan: who owns which files, and what may therefore run at once.
+ *
+ * Written incrementally on purpose. Requiring a complete plan before anything
+ * starts would mean guessing the shape of work nobody has looked at yet, which
+ * is how plans become fiction that everyone quietly ignores.
+ */
+function cmdPlan(paths, config, rest) {
+  const [sub, ...args] = rest;
+  const run = resolveRun(paths, flag(rest, '--run'));
+
+  if (sub === 'add') {
+    const slug = args.find((arg) => !arg.startsWith('--'));
+    const files = (flag(args, '--files') ?? '').split(',').map((f) => f.trim()).filter(Boolean);
+    const unit = addUnit(run.dir, {
+      slug,
+      role: flag(args, '--role'),
+      files,
+      needs: (flag(args, '--needs') ?? '').split(',').map((n) => n.trim()).filter(Boolean),
+      workClass: flag(args, '--class'),
+      gate: flag(args, '--gate'),
+    });
+    syncCheckpoint(run.dir);
+    out(`Added ${unit.slug} (${unit.role}, ${unit.workClass}${unit.tier ? ` → ${unit.tier}` : ', no model'})`);
+    out(`  owns: ${unit.files.join(' ')}`);
+    // Naming the collision at plan time is the entire point: it is free here and
+    // expensive once two workers are editing.
+    const plan = readPlan(run.dir);
+    const clashes = plan.units.filter((other) => other.slug !== unit.slug && unitsOverlap(other, unit));
+    if (clashes.length > 0) {
+      out('');
+      out(`  Overlaps ${clashes.map((c) => c.slug).join(', ')} — these land sequentially, never in parallel.`);
+    }
+    return 0;
+  }
+
+  if (sub === 'check') {
+    const { findings, schedule, concurrency } = planCheck(run.dir, run.mode);
+    out(`${run.runId} — ${schedule.length} wave(s), run at most ${concurrency.count} at once (${concurrency.limitedBy})`);
+    if (findings.length === 0) {
+      out('Plan and event log agree.');
+      return 0;
+    }
+    out('');
+    for (const finding of findings) {
+      out(`  ${finding.kind.padEnd(14)} ${finding.what}`);
+      out(`  ${' '.repeat(14)} ${finding.why}`);
+    }
+    return findings.some((f) => f.kind === 'unschedulable' || f.kind === 'unplanned') ? 1 : 0;
+  }
+
+  if (sub === 'sync') {
+    const result = syncCheckpoint(run.dir);
+    out(
+      result.written
+        ? `Checkpoint backlog: ${result.generated} from the plan, ${result.preserved} hand-written line(s) kept.`
+        : `Nothing to sync: ${result.reason}.`,
+    );
+    return 0;
+  }
+
+  const { units } = readPlan(run.dir);
+  if (units.length === 0) {
+    out(`${run.runId} has no plan yet.`);
+    out('  plumb plan add <unit> --role implementer --files "src/a.js,test/a.test.js"');
+    return 0;
+  }
+  const schedule = waves(units);
+  out(`${run.runId} — ${units.length} unit(s), ${schedule.length} wave(s), mode ${run.mode}`);
+  const windingDown = run.budget.pct >= (config.budgets?.windDownPct ?? 80);
+  schedule.forEach((wave, index) => {
+    const limit = recommendedConcurrency(run.mode, wave, { windingDown });
+    out('');
+    out(
+      wave.blocked
+        ? `  wave ${index + 1}: UNSCHEDULABLE — dependency cycle or a missing need`
+        : `  wave ${index + 1}: up to ${limit.count} at once (${limit.limitedBy})`,
+    );
+    for (const unit of wave.units) {
+      out(`    ${unit.slug.padEnd(24)} ${unit.role.padEnd(18)} ${unit.workClass.padEnd(14)} ${unit.files.join(' ')}`);
+    }
+  });
+  return 0;
 }
 
 function cmdEvent(paths, rest) {
