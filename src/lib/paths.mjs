@@ -55,6 +55,7 @@ export const templatePaths = {
   project: join(PACKAGE_ROOT, 'src', 'templates', 'project'),
   workflow: join(PACKAGE_ROOT, 'src', 'templates', 'WORKFLOW.md'),
   commands: join(PACKAGE_ROOT, 'src', 'templates', 'commands'),
+  agents: join(PACKAGE_ROOT, 'src', 'templates', 'agents'),
   dash: join(PACKAGE_ROOT, 'dash', 'index.html'),
   docs: join(PACKAGE_ROOT, 'docs'),
 };

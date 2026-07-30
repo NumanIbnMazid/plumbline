@@ -187,3 +187,78 @@ export function installCommands(root, config) {
 export function commandNames() {
   return listMarkdown(templatePaths.commands).map((name) => `/${name.replace(/\.md$/, '')}`);
 }
+
+/**
+ * Built-in subagents, written where each tool actually looks.
+ *
+ * Every shipped role is a check or a piece of research — reviewer, security
+ * reviewer, verifier, explorer, planner, debugger — and none of them is an
+ * author. That is what makes them safe to enable by default: the one property
+ * justifying an independent reviewer is that it did not write the code, so
+ * handing it write tools would erase the reason it exists.
+ *
+ * Only project-level directories are written. A tool's user-level agents belong
+ * to the owner and an upgrade must never reach them.
+ */
+export function installAgents(root, config) {
+  const shipped = new Map();
+  for (const name of listMarkdown(templatePaths.agents)) {
+    shipped.set(name, readTemplate(join(templatePaths.agents, name)));
+  }
+  if (shipped.size === 0) return [];
+
+  const actions = [];
+  const writeSet = (dir, transform, label) => {
+    mkdirSync(dir, { recursive: true });
+    let written = 0;
+    for (const [name, body] of shipped) {
+      const { filename, content } = transform(name, body);
+      const file = join(dir, filename);
+      const current = existsSync(file) ? readTemplate(file) : null;
+      if (current !== content) {
+        writeFileSync(file, content);
+        written += 1;
+      }
+    }
+    actions.push({ item: `${label} (${shipped.size} agents)`, action: written === 0 ? 'unchanged' : 'wired' });
+  };
+
+  const asIs = (name, body) => ({ filename: name, content: body });
+
+  // Tool-neutral copy, named in AGENTS.md, so a tool with no subagent concept
+  // (Kimi today) can still be told to read the file and adopt the role inline.
+  writeSet(join(root, '.plumbline', 'agents'), asIs, '.plumbline/agents/');
+
+  // Claude, Cursor, and Gemini all read markdown with YAML frontmatter, so the
+  // canonical file is written verbatim. Fields beyond name/description/tools are
+  // deliberately omitted: they are not interchangeable between these tools.
+  if (config.tools.claude) writeSet(join(root, '.claude', 'agents'), asIs, '.claude/agents/');
+  if (config.tools.cursor) writeSet(join(root, '.cursor', 'agents'), asIs, '.cursor/agents/');
+  if (config.tools.gemini) writeSet(join(root, '.gemini', 'agents'), asIs, '.gemini/agents/');
+
+  // Codex uses TOML with the prompt in developer_instructions rather than a
+  // markdown body, so this one is transformed.
+  if (config.tools.codex) {
+    writeSet(
+      join(root, '.codex', 'agents'),
+      (name, body) => {
+        const slug = name.replace(/\.md$/, '');
+        const description = (/^description:\s*(.*)$/m.exec(body)?.[1] ?? `Plumbline ${slug}`).trim();
+        const instructions = body.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+        return {
+          filename: `${slug}.toml`,
+          content:
+            `name = ${JSON.stringify(slug)}\n` +
+            `description = ${JSON.stringify(description)}\n` +
+            `developer_instructions = """\n${instructions}\n"""\n`,
+        };
+      },
+      '.codex/agents/',
+    );
+  }
+  return actions;
+}
+
+export function agentNames() {
+  return listMarkdown(templatePaths.agents).map((name) => name.replace(/\.md$/, ''));
+}

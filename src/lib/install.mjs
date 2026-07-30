@@ -4,7 +4,7 @@ import { BEGIN, bridgeBlock, contextCommand, upsertBlock, wireClaude, wireCursor
 import { defaultConfig, readConfig, writeConfig } from './config.mjs';
 import { HOME_DIR, packageVersion, projectPaths } from './paths.mjs';
 import { recordProject } from './registry.mjs';
-import { commandNames, coreDrift, installCommands, installCore, installProject, listMarkdown, readTemplate, readTemplateSet, ruleSurface } from './rules.mjs';
+import { agentNames, commandNames, coreDrift, installAgents, installCommands, installCore, installProject, listMarkdown, readTemplate, readTemplateSet, ruleSurface } from './rules.mjs';
 
 /**
  * Report what `install` would do, touching nothing.
@@ -126,6 +126,7 @@ export function wireTools(root, config) {
     actions.push({ item: '.gemini/settings.json', action: wireGemini(root) });
   }
   actions.push(...installCommands(root, config));
+  actions.push(...installAgents(root, config));
   // Codex CLI and Kimi read AGENTS.md natively, so they need no extra file.
   return actions;
 }

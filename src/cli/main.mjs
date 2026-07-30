@@ -6,7 +6,7 @@ import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
 import { install, planInstall, readInstalledManifest, upgrade } from '../lib/install.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
-import { commandNames } from '../lib/rules.mjs';
+import { agentNames, commandNames } from '../lib/rules.mjs';
 import { appendVerification, createRun, findRun, listRuns, runStats } from '../lib/runs.mjs';
 import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
@@ -120,6 +120,10 @@ function cmdInit(root, rest) {
   if (commands.length > 0) {
     out('');
     out(`In your agent tool, the workflow is now one keystroke away: ${commands.join(' ')}`);
+  }
+  const agents = agentNames();
+  if (agents.length > 0) {
+    out(`Built-in agents installed: ${agents.join(', ')} — all reviewers and researchers, never authors.`);
   }
   return 0;
 }

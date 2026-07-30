@@ -22,6 +22,11 @@ and follow it. `plumb-run` starts governed work, `plumb-resume` continues an
 unfinished run, `plumb-check` verifies, `plumb-attention` escalates,
 `plumb-done` closes a run out, `plumb-status` reports.
 
+Specialised agents live in `.plumbline/agents/` — reviewer, security-reviewer,
+verifier, explorer, planner, debugger. If this tool supports subagents they
+are already installed for it; if not, read the role file and adopt it. The
+reviewer must never review its own work.
+
 Non-negotiable regardless of task: no unauthorized bypassing of hooks,
 branch protection, or permission checks; no secrets or private data in
 git; report a check as passing only when its command ran here and

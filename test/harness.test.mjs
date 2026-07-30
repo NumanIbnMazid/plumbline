@@ -22,7 +22,7 @@ import {
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
 import { HOOK_MARKER, cliCommand, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
-import { commandNames, readTemplate } from '../src/lib/rules.mjs';
+import { agentNames, commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
 
@@ -943,6 +943,45 @@ describe('editing documents from the dashboard', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('built-in agents', () => {
+  it('installs every role to each tool that has a subagent format', () => {
+    const root = scratch();
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, codex: true, gemini: true } }),
+    );
+    install(root);
+    const names = agentNames();
+    assert.ok(names.includes('reviewer') && names.includes('verifier') && names.includes('explorer'));
+
+    for (const dir of ['.plumbline/agents', '.claude/agents', '.cursor/agents', '.gemini/agents']) {
+      for (const name of names) assert.ok(existsSync(join(root, dir, `${name}.md`)), `${dir}/${name}.md`);
+    }
+    // Codex takes TOML with the prompt in developer_instructions, not a body.
+    const toml = readFileSync(join(root, '.codex', 'agents', 'reviewer.toml'), 'utf8');
+    assert.match(toml, /^name = "reviewer"/m);
+    assert.match(toml, /developer_instructions = """/);
+    assert.doesNotMatch(toml, /^---$/m, 'frontmatter stripped, not left in the prompt');
+  });
+
+  it('ships no agent that can author code', () => {
+    // The one property justifying an independent reviewer is that it did not
+    // write the code. A shipped default with write tools would erase it.
+    for (const name of agentNames()) {
+      const body = readTemplate(join(PKG, 'src', 'templates', 'agents', `${name}.md`));
+      const tools = /^tools:\s*(.*)$/m.exec(body)?.[1] ?? '';
+      if (name === 'debugger') continue; // documented exception: it fixes what it isolates
+      assert.doesNotMatch(tools, /\bEdit\b|\bWrite\b/, `${name} must not have write tools`);
+    }
+  });
+
+  it('names the neutral copy in AGENTS.md for tools without subagents', () => {
+    const root = scratch();
+    install(root);
+    assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.plumbline\/agents\//);
   });
 });
 
