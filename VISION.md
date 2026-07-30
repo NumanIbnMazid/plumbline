@@ -466,7 +466,7 @@ nobody is going to build.
 
 | # | Owner's point | Decision | Layer | Status | Tickets |
 |---|---|---|---|---|---|
-| V1 | agents share context and findings | D1 | L1+L2+L3 | partial — `findings/` and `events.jsonl` landed (#42); no dashboard surface yet | #8, #7 |
+| V1 | agents share context and findings | D1 | L1+L2+L3 | partial — `findings/` and `events.jsonl` landed (#42); dashboard surface pending | #8, #7, #15 |
 | V2 | intelligent fan-out, parallelism, rotation | D2, D3 | L1+L2 | partial — rules written; no plan artifact, no rotation record | #30, #31 |
 | V3 | chain every instruction without loss, no reminders | D4 | L1+L2 | partial — digest ships; nothing re-injects after compaction | #39, #22 |
 | V4 | concise activity indication, icons, observatory | D5 | L2+L3 | partial — event log landed (#42); no status line wiring, no observatory, no in-reply indicator | #7, #14, #15, #60 |
