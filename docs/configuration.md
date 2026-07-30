@@ -177,3 +177,14 @@ Any non-positive or non-numeric value is rejected with a warning and the default
 A free-form string naming where this project's work is tracked — `"github"` (default), `"jira"`, `"linear"`, `"none"`, or anything else. It is recorded for humans and shown by `plumb doctor`; it changes no tool behavior.
 
 The behavior lives in `.plumbline/project/30-tracker.md`, which is yours to rewrite. See [rules](rules.md).
+
+## `PLUMBLINE_HOME`
+
+An environment variable, not a config field. It redirects the install registry
+(`projects.json`) away from `~/.plumbline/`.
+
+Set it when you want a throwaway or per-workspace registry — the test suite
+sets it so that installing into scratch projects does not accumulate entries in
+your real one. Unset, the registry lives in your home directory as normal.
+
+It affects only the registry. Project state stays in the project.

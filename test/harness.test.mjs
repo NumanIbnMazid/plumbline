@@ -29,6 +29,13 @@ import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.m
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const temps = [];
 
+// Point the install registry at a throwaway directory: the suite installs into
+// dozens of scratch projects, and every one of them would otherwise be recorded
+// in the developer's real ~/.plumbline/projects.json.
+const registryHome = mkdtempSync(join(tmpdir(), 'plumbline-registry-'));
+process.env.PLUMBLINE_HOME = registryHome;
+temps.push(registryHome);
+
 function scratch() {
   const dir = mkdtempSync(join(tmpdir(), 'plumbline-test-'));
   temps.push(dir);

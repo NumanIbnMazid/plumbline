@@ -12,7 +12,11 @@ import { join, resolve } from 'node:path';
  * goes hunting through someone's disk has overstepped.
  */
 export function registryPath() {
-  return join(homedir(), '.plumbline', 'projects.json');
+  // PLUMBLINE_HOME redirects the registry, which keeps tests and any
+  // programmatic use from writing into the real home directory. Library code
+  // that scribbles on someone's home because it was imported is a bug.
+  const base = process.env.PLUMBLINE_HOME?.trim();
+  return base ? join(base, 'projects.json') : join(homedir(), '.plumbline', 'projects.json');
 }
 
 export function readRegistry() {
