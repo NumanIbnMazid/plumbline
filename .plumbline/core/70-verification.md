@@ -60,3 +60,20 @@ finding costs more than a hedged right one.
 
 State what ran, what passed, what failed, and what you did not run. A summary
 that omits the skipped gate is a false summary.
+
+## The completion guard
+
+`guard` in `plumbline.config.json` is **off by default**. Switched on, Plumbline
+installs a `Stop` hook that refuses to let a turn end while a run records
+completion and its verification log holds no passing gate.
+
+It reads files and never runs your gates — a full suite on every turn end would
+cost minutes and fire on ordinary conversation. It blocks on one thing only: a
+contradiction the run itself recorded. There are two honest ways out, and no
+third:
+
+1. Run the gates and record the result — `plumb run gate <runId>`.
+2. Remove the completion record, because the run is not finished.
+
+Editing a gate, a threshold, or a test to make the check pass is not one of
+them. If the gate is wrong, say so and escalate.

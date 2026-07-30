@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
+import { stopGuard } from '../src/lib/guard.mjs';
 import { sessionDigest } from '../src/lib/context.mjs';
 import { assetIndex, buildState, startDashboard } from '../src/lib/dash.mjs';
 import { install, planInstall, upgrade } from '../src/lib/install.mjs';
 import { projectPaths } from '../src/lib/paths.mjs';
 import {
   appendLesson,
+  appendVerification,
   createRun,
   listRuns,
   parseAttention,
@@ -1258,6 +1260,83 @@ describe('what a run changed', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('the stop guard', () => {
+  const finished = (dir, evidence) =>
+    writeFileSync(join(dir, 'completion.json'), JSON.stringify(evidence ? { evidence } : { evidence: 'gates' }));
+
+  it('blocks only on completion claimed without gate evidence', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const config = { ...readConfig(paths.config), gates: [{ name: 'tests', command: ['npm', 'test'] }] };
+    const run = createRun(paths, { slug: 'guarded', goal: 'g' });
+
+    // Off by default: it can refuse to end a turn, which is not something to
+    // switch on in someone's project uninvited.
+    assert.equal(readConfig(paths.config).guard, 'off');
+    finished(run.dir);
+    assert.equal(stopGuard(paths, { ...config, guard: 'off' }).block, false, 'off means off');
+
+    const on = { ...config, guard: 'on' };
+    const blocked = stopGuard(paths, on);
+    assert.equal(blocked.block, true);
+    assert.match(blocked.message, /no passing gate/);
+    assert.match(blocked.message, /plumb run gate/, 'it says what to type');
+
+    // Recording a passing gate is one of the two honest ways out.
+    appendVerification(run.dir, { gate: 'tests', ok: true });
+    assert.equal(stopGuard(paths, on).block, false);
+  });
+
+  it('does not block a failing gate, an open run, or an inferred completion', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const on = { ...readConfig(paths.config), guard: 'on', gates: [{ name: 'tests', command: ['npm', 'test'] }] };
+
+    // An open run claims nothing, so there is nothing to contradict.
+    const open = createRun(paths, { slug: 'open', goal: 'g' });
+    appendVerification(open.dir, { gate: 'tests', ok: false });
+    assert.equal(stopGuard(paths, on).block, false, 'a red gate is a work problem, not a lie');
+
+    // The supervisor inferring completion is not a claim about gates.
+    const inferred = createRun(paths, { slug: 'inferred', goal: 'g' });
+    finished(inferred.dir, 'inferred');
+    assert.equal(stopGuard(paths, on).block, false);
+  });
+
+  it('installs and removes the Stop hook with the switch', () => {
+    const root = scratch();
+    install(root);
+    const settingsFile = join(root, '.claude', 'settings.json');
+    // Default off: no hook that could refuse to end a turn.
+    assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).hooks.Stop, undefined);
+
+    const config = JSON.parse(readFileSync(join(root, 'plumbline.config.json'), 'utf8'));
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ ...config, guard: 'on' }));
+    upgrade(root);
+    const withGuard = JSON.parse(readFileSync(settingsFile, 'utf8'));
+    assert.ok(JSON.stringify(withGuard.hooks.Stop).includes('guard stop'));
+
+    // Switching it off has to actually remove it, not leave it installed.
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ ...config, guard: 'off' }));
+    upgrade(root);
+    assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).hooks.Stop, undefined);
+  });
+
+  it("leaves an owner's own Stop hook alone", () => {
+    const root = scratch();
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(
+      join(root, '.claude', 'settings.json'),
+      JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }),
+    );
+    install(root);
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
+    assert.ok(JSON.stringify(settings.hooks.Stop).includes('echo mine'));
   });
 });
 

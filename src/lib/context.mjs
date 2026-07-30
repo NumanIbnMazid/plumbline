@@ -20,7 +20,7 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
   const cli = cliCommand(paths.root);
 
   lines.push(
-    `PLUMBLINE GOVERNANCE — project: ${config.projectName} | mode: ${config.mode} | watchdog: ${config.watchdog}`,
+    `PLUMBLINE GOVERNANCE — project: ${config.projectName} | mode: ${config.mode} | watchdog: ${config.watchdog}${config.guard === 'on' ? ' | completion guard: on' : ''}`,
   );
   lines.push('');
 

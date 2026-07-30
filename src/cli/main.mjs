@@ -11,6 +11,7 @@ import { appendLesson, appendVerification, createRun, findRun, listRuns, runStat
 import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
+import { stopGuard } from '../lib/guard.mjs';
 import { selfUpdate, updateStatus } from '../lib/selfupdate.mjs';
 import { forgetProject, listProjects, pruneProjects, registryPath } from '../lib/registry.mjs';
 
@@ -18,6 +19,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
 
   plumb init [--dry-run]     install or repair governance in this project
   plumb context              print the session digest (used by tool hooks)
+  plumb guard stop           refuse to end a turn on unproven completion (hook)
   plumb check [--gates]      verify the governance surface; --gates also runs them
   plumb doctor               diagnose the environment and tool wiring
   plumb status               show runs, budgets, and anything awaiting the owner
@@ -65,6 +67,8 @@ export async function main(argv) {
       return cmdInit(root, rest);
     case 'context':
       return cmdContext(paths, config);
+    case 'guard':
+      return cmdGuard(paths, config, rest);
     case 'check':
       return cmdCheck(paths, config, rest);
     case 'doctor':
@@ -134,6 +138,25 @@ function cmdInit(root, rest) {
 function cmdContext(paths, config) {
   process.stdout.write(sessionDigest(paths, config, { home: HOME_DIR }));
   return 0;
+}
+
+/**
+ * Exit 2 is the contract: Claude Code treats it as "block, and give the agent
+ * this text". Any other outcome — guard off, nothing wrong, an unexpected
+ * error — must exit 0, because a hook that fails closed would make an unrelated
+ * bug look like a governance decision.
+ */
+function cmdGuard(paths, config, rest) {
+  if (rest[0] !== 'stop') throw new Error('usage: plumb guard stop');
+  let verdict;
+  try {
+    verdict = stopGuard(paths, config);
+  } catch {
+    return 0;
+  }
+  if (!verdict.block) return 0;
+  err(verdict.message);
+  return 2;
 }
 
 async function cmdCheck(paths, config, rest) {

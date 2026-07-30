@@ -177,6 +177,7 @@ export function buildState(paths, config, { scope = 'all' } = {}) {
     config: {
       mode: config.mode,
       watchdog: config.watchdog,
+      guard: config.guard,
       projectName: config.projectName,
       budgets: config.budgets,
       gates: config.gates,
@@ -223,6 +224,7 @@ export function allProjects(currentRoot) {
         config: {
           mode: otherConfig.mode,
           watchdog: otherConfig.watchdog,
+          guard: otherConfig.guard,
           budgets: otherConfig.budgets,
           gates: otherConfig.gates,
           rules: { core: surface.coreCount, project: surface.projectCount },
@@ -330,7 +332,7 @@ function sendDoc(res, paths, requested, project, scope = 'all') {
  * `plumb check --gates`, so a browser-reachable way to define one is a
  * code-execution path — it stays file-only. Everything here is inert data.
  */
-const EDITABLE = ['mode', 'watchdog', 'budgets', 'tracker', 'dashboard'];
+const EDITABLE = ['mode', 'watchdog', 'guard', 'budgets', 'tracker', 'dashboard'];
 
 function sameOrigin(req, port) {
   // A page on any other origin in the same browser can reach loopback, so the

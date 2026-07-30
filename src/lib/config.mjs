@@ -20,6 +20,10 @@ export function defaultConfig(projectName) {
     projectName,
     mode: 'agentic',
     watchdog: 'on',
+    // Off by default, and deliberately. It can refuse to let an agent end its
+    // turn, which is a strong thing to switch on in someone's project without
+    // being asked. Turn it on once the gates here are trustworthy.
+    guard: 'off',
     budgets: {
       maxCostUsd: 25,
       maxHours: 8,
@@ -85,6 +89,13 @@ export function normalizeConfig(input) {
   const watchdog = SWITCHES.includes(input?.watchdog) ? input.watchdog : base.watchdog;
   if (input?.watchdog !== undefined && !SWITCHES.includes(input.watchdog)) {
     problems.push(`unknown watchdog ${JSON.stringify(input.watchdog)}; using ${base.watchdog}`);
+  }
+
+  // Unlike mode and watchdog, the safe fallback here is `off`: a malformed
+  // value must not silently start blocking an agent from ending its turn.
+  const guard = SWITCHES.includes(input?.guard) ? input.guard : base.guard;
+  if (input?.guard !== undefined && !SWITCHES.includes(input.guard)) {
+    problems.push(`unknown guard ${JSON.stringify(input.guard)}; using ${base.guard}`);
   }
 
   const budgets = { ...base.budgets };
@@ -172,6 +183,7 @@ export function normalizeConfig(input) {
     projectName: base.projectName,
     mode,
     watchdog,
+    guard,
     budgets,
     gates,
     autonomy,

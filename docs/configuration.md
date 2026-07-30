@@ -188,3 +188,18 @@ sets it so that installing into scratch projects does not accumulate entries in
 your real one. Unset, the registry lives in your home directory as normal.
 
 It affects only the registry. Project state stays in the project.
+
+## `guard`
+
+`"off"` (default) or `"on"`. When on, `plumb init`/`plumb upgrade` install a
+`Stop` hook for Claude Code that runs `plumb guard stop`. That command exits `2`
+— which the tool reads as "block, and tell the agent this" — when any run
+records completion while its verification log holds no passing gate.
+
+It is off by default because it can refuse to let an agent end its turn, which
+is a strong thing to switch on in someone's project uninvited. Turn it on once
+the gates in this project are trustworthy.
+
+A malformed value falls back to `off`, unlike `mode` and `watchdog` where the
+safe fallback is the stricter setting: a typo must not silently start blocking
+turns. Switching it back to `off` removes the hook.

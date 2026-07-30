@@ -27,10 +27,11 @@ export function SettingsView({ project }) {
     setDraft({
       mode: project.config.mode,
       watchdog: project.config.watchdog,
+      guard: project.config.guard ?? 'off',
       budgets: { ...project.config.budgets },
     });
     setStatus(null);
-  }, [project?.path, project?.config?.mode, project?.config?.watchdog]);
+  }, [project?.path, project?.config?.mode, project?.config?.watchdog, project?.config?.guard]);
 
   if (!project) return html`<${Card}><${Empty}>No project selected.<//><//>`;
   if (project.unreadable) return html`<${Card}><${Empty}>${project.unreadable}<//><//>`;
@@ -40,6 +41,7 @@ export function SettingsView({ project }) {
   const dirty =
     draft.mode !== config.mode ||
     draft.watchdog !== config.watchdog ||
+    draft.guard !== (config.guard ?? 'off') ||
     Object.keys(draft.budgets).some((key) => Number(draft.budgets[key]) !== Number(config.budgets[key]));
 
   const save = async () => {
@@ -101,6 +103,19 @@ export function SettingsView({ project }) {
           options=${[
             { value: 'on', label: 'On' },
             { value: 'off', label: 'Off' },
+          ]}
+        />
+      <//>
+      <${Field}
+        label="Completion guard"
+        hint="Refuses to end a turn when a run records completion with no passing gate behind it. Reads files only — it never runs your gates."
+      >
+        <${Segmented}
+          value=${draft.guard}
+          onChange=${(guard) => setDraft({ ...draft, guard })}
+          options=${[
+            { value: 'off', label: 'Off' },
+            { value: 'on', label: 'On' },
           ]}
         />
       <//>

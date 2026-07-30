@@ -69,6 +69,13 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
   project; an Agents tab lists the installed roles and what each may touch; and
   the view lives in the URL fragment, so a reload lands where you were and a
   link to one rule file can be shared.
+- **A completion guard**, off by default. With `guard: "on"`, a `Stop` hook
+  refuses to end a turn while a run records completion and its verification log
+  holds no passing gate — the enforcement half of "a check passes only if its
+  command ran here and succeeded", which until now nothing could enforce. It
+  reads files and never runs gates, so it is fast enough to run constantly and
+  cannot block work for reasons unrelated to the work. Switching it off removes
+  the hook rather than leaving it installed and inert.
 - **A run's diff, in the dashboard.** The run detail now shows what actually
   changed — a file list first, each patch fetched only when opened, capped in
   size. Runs record the commit HEAD pointed at when they opened, so the question

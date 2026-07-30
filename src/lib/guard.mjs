@@ -1,0 +1,65 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { listRuns } from './runs.mjs';
+
+/**
+ * The enforcement half of the tool's central promise.
+ *
+ * "A check passes only if its command ran here and succeeded" has always been a
+ * rule that nothing could enforce — the session hook injects it and then hopes.
+ * A `Stop` hook is the other half: it can refuse to let a turn end and hand the
+ * agent a reason.
+ *
+ * Two decisions keep this from being worse than the problem.
+ *
+ * It never runs gates. A full suite on every turn end would cost minutes in a
+ * real repository and would fire on ordinary conversation. Everything here is
+ * reading small files, so it is fast enough to run constantly and cannot fail
+ * in a way that blocks work for reasons unrelated to the work.
+ *
+ * It only blocks on a contradiction the run itself recorded — completion
+ * claimed with no passing gate evidence behind it. That is not a matter of
+ * taste, it is the one failure this whole system exists to prevent, and the
+ * agent can clear it two honest ways: run the gates, or stop claiming the run
+ * is finished.
+ */
+export function stopGuard(paths, config) {
+  if (config.guard !== 'on') return { block: false, reason: 'guard is off' };
+
+  for (const run of listRuns(paths)) {
+    const completionFile = join(run.dir, 'completion.json');
+    if (!existsSync(completionFile)) continue;
+
+    let completion;
+    try {
+      completion = JSON.parse(readFileSync(completionFile, 'utf8'));
+    } catch {
+      return {
+        block: true,
+        runId: run.runId,
+        message:
+          `${run.runId} has an unreadable completion.json. A completion record that cannot be parsed ` +
+          'is not evidence of anything. Fix or remove it before finishing.',
+      };
+    }
+
+    // A run the supervisor merely inferred was done is not making a claim about
+    // gates, so it is not a contradiction.
+    if (completion.evidence === 'inferred') continue;
+
+    const passed = run.gates.filter((gate) => gate.ok);
+    if (passed.length === 0 && config.gates.length > 0) {
+      return {
+        block: true,
+        runId: run.runId,
+        message:
+          `${run.runId} records completion, but its verification log holds no passing gate. ` +
+          `A check passes only if its command ran here and succeeded.\n` +
+          `Either run the gates and record the result:\n` +
+          `  plumb run gate ${run.runId}\n` +
+          'or remove the completion record, because the run is not finished.',
+      };
+    }
+  }
+  return { block: false, reason: 'nothing claims completion without evidence' };
+}

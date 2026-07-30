@@ -94,6 +94,7 @@ export function bridgeBlock({ home, tool }) {
  * to whatever `plumb` is on PATH for global installs.
  */
 export const HOOK_MARKER = 'plumb.mjs context';
+export const GUARD_MARKER = 'plumb.mjs guard stop';
 
 /**
  * Build a session-hook command that will actually run in *this* project.
@@ -160,10 +161,31 @@ function isOurHook(entry) {
   return text.includes('context') && (text.includes('plumbline') || text.includes('plumb context'));
 }
 
-export function wireClaude(root) {
+/** The Stop-hook command, resolved the same way the session hook is. */
+export function guardCommand(root) {
+  return contextCommand(root).split(' context')[0].concat(' guard stop');
+}
+
+function isOurGuard(entry) {
+  return JSON.stringify(entry ?? '').includes('guard stop');
+}
+
+export function wireClaude(root, { guard = false } = {}) {
   const file = join(root, '.claude', 'settings.json');
   const settings = readJson(file) ?? {};
   settings.hooks ??= {};
+
+  // The guard can refuse to end a turn, so switching it off must actually
+  // remove the hook rather than leave it installed and inert.
+  const stops = Array.isArray(settings.hooks.Stop) ? settings.hooks.Stop : [];
+  const foreignStops = stops.filter((entry) => !isOurGuard(entry));
+  if (guard) {
+    settings.hooks.Stop = [...foreignStops, { hooks: [{ type: 'command', command: guardCommand(root) }] }];
+  } else if (foreignStops.length > 0) {
+    settings.hooks.Stop = foreignStops;
+  } else {
+    delete settings.hooks.Stop;
+  }
   const existing = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
   const foreign = existing.filter((entry) => !isOurHook(entry));
   const current = existing.filter(isOurHook);

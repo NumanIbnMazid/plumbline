@@ -117,7 +117,7 @@ export function wireTools(root, config) {
       item: 'CLAUDE.md',
       action: upsertBlock(join(root, 'CLAUDE.md'), bridgeBlock({ home: HOME_DIR, tool: 'claude' })),
     });
-    actions.push({ item: '.claude/settings.json', action: wireClaude(root) });
+    actions.push({ item: '.claude/settings.json', action: wireClaude(root, { guard: config.guard === 'on' }) });
   }
   if (config.tools.cursor) {
     actions.push({ item: '.cursor/rules/plumbline.mdc', action: wireCursor(root, HOME_DIR) });
