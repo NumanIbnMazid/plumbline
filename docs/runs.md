@@ -99,6 +99,13 @@ Chosen with `--mode` at `plumb run new` time; it sets the defaults for everythin
 
 Each line is timestamped automatically the moment it's appended.
 
+**Who writes it.** Two sources, and the second is what makes the ceilings trustworthy:
+
+- **The agent**, after each completed unit of work — the accurate source, because only the agent knows what a unit cost.
+- **The supervisor**, automatically, after every attempt. It records the outcome (`clean`, `usage-limit`, `failed`) and elapsed milliseconds, and opportunistically parses token and cost figures out of the agent's own output when the tool prints them. When it finds none, `costUsd` is `null` and `costRecorded` is `false`.
+
+That distinction is deliberate. A run with no recorded spend reports **"no spend recorded yet"** rather than `$0` — reporting an unrecorded ledger as zero would quietly imply the run was free. It also means the cost ceiling is the *least* reliable of the three, which is why time and iteration ceilings exist and are always enforced.
+
 ## The wind-down rule
 
 At a run's configured wind-down threshold (`windDownAtPct` in the manifest, taken from `budgets.windDownPct`, default 80%):
@@ -143,9 +150,9 @@ plumb watch 20260730-export-fix -- codex exec
 1. **Validation, once, before anything launches.** The command after `--` is checked: it must be a real program and arguments, not a shell wrapper (`sh`, `bash`, `zsh`, `fish`, `env`, `eval`, `nohup`, `xargs` are all refused), and no argument may contain a permission-bypass flag. See [security](security.md) for the exact list.
 2. **Already finished or already stopped?** If the run has a `completion.json`, `plumb watch` logs that and exits immediately — nothing to do. If the run already has an `A2` entry in `ATTENTION.md`, it refuses to launch at all until that's resolved.
 3. **Launch.** The agent command runs with no shell. The resume prompt is written to its **stdin**, not passed as an argument — see [security](security.md) for why. Output is captured to `agent-output.log` and mirrored to the console; watchdog events go to `watchdog.log`.
-4. **Clean exit (code 0):** logged, journaled, done.
-5. **Usage limit detected** (the output matches a pattern like "usage limit," "rate limit," "quota exceeded," "resets at …") **and the watchdog is `on`:** `plumb watch` parses a reset time out of the message if one is present ("resets at 3pm," "resets 15:30," …); a time already past today rolls to tomorrow. It waits until 5 minutes past that reset (or 1 hour, if no reset time was parseable), plus up to 4 minutes of jitter, with a 30-second floor so a misparsed time can't turn into a hot retry loop. Then it relaunches with a fresh cold-start resume prompt. This repeats up to 5 times; exceeding that writes an `A2` ("hit usage limits 5 times — continue?") and stops.
-6. **A non-limit crash, and the watchdog is `on`:** one relaunch, with a fresh resume prompt. A second non-limit failure writes an `A2` ("failed twice with a non-limit error — what should change?") and stops.
+4. **Clean exit (code 0):** *not* the end of the run. An agent that finishes a stretch of work and exits has finished a stretch of work, nothing more, so the supervisor relaunches from the checkpoint. The run ends here only if the agent wrote `completion.json`, or if the checkpoint backlog is empty with nothing in flight — in which case completion is recorded with `"inferred": true`, so the evidence never claims a signal that was never given.
+5. **Usage limit detected** (the output matches a pattern like "usage limit," "rate limit," "quota exceeded," "resets at …") **and the watchdog is `on`:** `plumb watch` parses a reset time out of the message if one is present ("resets at 3pm," "resets 15:30," …); a time already past today rolls to tomorrow. It waits until 5 minutes past that reset (or 1 hour, if no reset time was parseable), plus up to 4 minutes of jitter, with a 30-second floor so a misparsed time can't turn into a hot retry loop. Then it relaunches with a fresh cold-start resume prompt. This repeats for as long as the run has scope: across a multi-day run a usage limit is normal operation, not a fault, so limit waits are **unbounded** and cost only time.
+6. **A non-limit crash, and the watchdog is `on`:** relaunched with a fresh resume prompt after a backoff that doubles from 30 seconds (capped at 30 minutes), so a fast crash loop cannot burn the night. The counter resets on any attempt that does not crash. After `autonomy.maxConsecutiveFailures` in a row (default 5) it writes an `A2` and stops — a fault that survives five attempts needs a person, not a sixth.
 7. **Watchdog is `off`:** none of the above retries happen. Any non-zero exit — limit or crash — goes straight to the `A2` stop. The agent still runs once, under the same safety checks; it just doesn't auto-resume.
 
 The resume prompt itself, piped over stdin at every launch:
@@ -153,6 +160,55 @@ The resume prompt itself, piped over stdin at every launch:
 > Resume run 20260730-export-fix. Read `.plumbline/runs/20260730-export-fix/checkpoint.md`, then re-read the rule surface in `.plumbline/core/` and `.plumbline/project/` from disk — assume nothing from an earlier session. Verify the working tree matches the checkpoint (git status, branches) and reconcile safely before continuing; if anything looks like the owner's own uncommitted work, stop and record an attention entry instead of touching it. Then continue from the "Resume here" section, keeping checkpoint.md, journal.md, and budget.jsonl current as you go.
 
 Every relaunch — scheduled or crash-triggered — re-reads the checkpoint fresh rather than reusing anything from the dead process's memory, because nothing in that process's memory survived.
+
+## When the run stops
+
+The supervisor keeps working while there is scope left and nothing is blocking. Length is an outcome, not a target — a run with two hours of work should take two hours. It stops for exactly these reasons, and says which one:
+
+| Stop condition | Meaning | Exit |
+|---|---|---|
+| `completion.json` written | the agent signalled done, with gate evidence | 0 |
+| Backlog empty, no signal | nothing left, nothing in flight — recorded as `inferred` | 0 |
+| **A2 raised** | continuing would be unsafe; checked from disk after every attempt | 2 |
+| Time ceiling | `budgets.maxHours` of wall clock elapsed | 2 |
+| Iteration ceiling | `budgets.maxIterations` attempts made | 2 |
+| Cost ceiling | `budgets.maxCostUsd` reached in the recorded ledger | 2 |
+| Horizon | `autonomy.maxDays` (default 3) — a backstop against drift | 2 |
+| Repeated failure | `autonomy.maxConsecutiveFailures` crashes in a row | 3 |
+
+Every ceiling stop writes an `A1` naming which ceiling and what it would take to continue. An `A1` never stops the run by itself: it parks one thread while independent work keeps moving.
+
+The time and iteration ceilings are always enforceable because elapsed time and attempt count are always known. The cost ceiling depends on the ledger below, which is why it is never the only thing between a run and a runaway.
+
+## The heartbeat
+
+After every attempt the supervisor rewrites `heartbeat.json`:
+
+```json
+{
+  "state": "waiting-for-quota",
+  "attempt": 7,
+  "resumes": 3,
+  "resumeAt": "2026-07-30 18:05:11",
+  "updated": "2026-07-30 15:02:44"
+}
+```
+
+`state` is `running`, `waiting-for-quota`, `complete`, or `stopped`. The dashboard reads it to distinguish a run working right now from one that stopped hours ago with work outstanding — the distinction an owner cares about most. A heartbeat write that fails is swallowed: telemetry never ends a run.
+
+## Surviving reboots
+
+`plumb watch` survives usage limits and crashes, but it dies with its terminal. For a run measured in days:
+
+```bash
+plumb service install 20260730-export-fix -- codex exec
+plumb service list
+plumb service uninstall 20260730-export-fix
+```
+
+This registers the supervisor with launchd (macOS) or systemd `--user` (Linux) so it starts at login and restarts if it stops unexpectedly. Add `--dry-run` to print the unit file without installing it.
+
+It is an explicit command and never something `init` does, because installing a background service is a persistent change to your machine. On systemd the unit uses `Restart=on-failure`: a clean exit means the run recorded completion or stopped for you, and relaunching then would fight that decision.
 
 ## Other run commands
 

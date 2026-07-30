@@ -1,7 +1,30 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
+import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
+
+/**
+ * Pull usage figures out of an agent's own output when it prints them.
+ *
+ * Agent CLIs report usage in many shapes and some report none at all, so this
+ * is opportunistic: whatever it finds enriches the ledger, and whatever it
+ * misses simply leaves cost unknown. The time and iteration ceilings never
+ * depend on it, which is what keeps them trustworthy.
+ */
+export function parseUsage(text) {
+  const source = String(text ?? '');
+  const tokenMatch =
+    /(?:total\s+)?tokens?[^0-9]{0,20}([\d,]+)/i.exec(source) ??
+    /([\d,]+)\s+total\s+tokens/i.exec(source);
+  const costMatch =
+    /(?:total\s+)?cost[^0-9$]{0,20}\$?\s?([\d.]+)/i.exec(source) ?? /\$\s?([\d.]+)\s*(?:usd)?\b/i.exec(source);
+  const tokens = tokenMatch ? Number(tokenMatch[1].replace(/,/g, '')) : null;
+  const costUsd = costMatch ? Number(costMatch[1]) : null;
+  return {
+    tokens: Number.isFinite(tokens) && tokens > 0 ? tokens : null,
+    costUsd: Number.isFinite(costUsd) && costUsd > 0 ? costUsd : null,
+  };
+}
 
 const LIMIT_PATTERN =
   /(usage limit|rate limit|limit reached|quota exceeded|out of (?:usage|quota|credits)|too many requests|resets? (?:at )?\d)/i;
@@ -163,7 +186,23 @@ export async function watch(
     });
 
     record(`attempt ${attempt}: ${command.join(' ')}`);
+    const attemptStarted = now().getTime();
     const result = await launch(command, resumePrompt(paths, run), run.dir, outFile);
+    const attemptMs = now().getTime() - attemptStarted;
+
+    // Record every attempt, even one that produced no usage figures. The
+    // ledger is what makes the ceilings real: without a line per attempt the
+    // wind-down threshold and the cost ceiling are decoration.
+    const usage = parseUsage(result.tail);
+    appendBudget(run.dir, {
+      unit: `attempt ${attempt}`,
+      outcome: result.code === 0 ? 'clean' : LIMIT_PATTERN.test(result.tail) ? 'usage-limit' : 'failed',
+      ms: attemptMs,
+      tokens: usage.tokens,
+      costUsd: usage.costUsd,
+      costRecorded: usage.costUsd !== null,
+    });
+
     const after = findRun(paths, runId);
 
     // Completion and attention come from disk, not from an exit code: what the
@@ -281,15 +320,32 @@ export async function watch(
       return 2;
     }
 
+    // Ceilings, cheapest signal first. Elapsed time and attempt count are
+    // always known; cost is known only when something recorded it, so it can
+    // never be the only thing standing between a run and a runaway.
+    const elapsedHours = (now().getTime() - startedAt) / (60 * 60 * 1000);
+    const maxHours = config.budgets?.maxHours ?? 0;
+    const maxIterations = config.budgets?.maxIterations ?? 0;
     const spent = after.budget?.spentUsd ?? 0;
-    const ceiling = config.budgets?.maxCostUsd ?? 0;
-    if (ceiling > 0 && spent >= ceiling) {
-      record(`budget ceiling reached ($${spent} of $${ceiling}); stopping`);
+    const maxCost = config.budgets?.maxCostUsd ?? 0;
+
+    const hit =
+      maxHours > 0 && elapsedHours >= maxHours
+        ? { what: `time ceiling (${maxHours}h)`, detail: `${elapsedHours.toFixed(1)}h elapsed` }
+        : maxIterations > 0 && attempt >= maxIterations
+          ? { what: `iteration ceiling (${maxIterations})`, detail: `${attempt} attempts` }
+          : maxCost > 0 && spent >= maxCost
+            ? { what: `cost ceiling ($${maxCost})`, detail: `$${spent} recorded` }
+            : null;
+
+    if (hit) {
+      record(`${hit.what} reached — ${hit.detail}; stopping`);
+      appendJournal(after.dir, `watchdog: ${hit.what} reached (${hit.detail})`);
       writeAttention(after.dir, {
         level: 'A1',
-        question: `Run ${runId} reached its $${ceiling} ceiling — raise it?`,
-        why: 'The recorded ledger says this run has spent its budget.',
-        recommendation: 'Review what it produced, then raise the ceiling or close the run.',
+        question: `Run ${runId} reached its ${hit.what} — raise it or call the run finished?`,
+        why: `The run stopped at a ceiling you set (${hit.detail}), not at a failure.`,
+        recommendation: 'Review the checkpoint, then raise the ceiling in plumbline.config.json or close the run out.',
         needed: 'A new ceiling, or a decision to stop.',
         parked: 'This run.',
         continuing: 'Nothing in this supervisor.',

@@ -436,6 +436,53 @@ describe('watchdog', () => {
     assert.ok(beat.attempt >= 1);
   });
 
+  it('records a ledger line per attempt so the ceilings have something to read', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'ledger', goal: 'Record spend' });
+    const agent = join(root, 'usage-agent.mjs');
+    writeFileSync(
+      agent,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "process.stdout.write('total tokens: 12,500  total cost: $0.42\\n');",
+        `writeFileSync(${JSON.stringify(join(dir, 'completion.json'))}, '{}');`,
+        'process.exit(0);',
+      ].join('\n'),
+    );
+    await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], { minWaitMs: 1, log: () => {} });
+
+    const ledger = readFileSync(join(dir, 'budget.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(ledger.length, 1, 'one line per attempt');
+    assert.equal(ledger[0].tokens, 12500, 'tokens parsed from the agent output');
+    assert.equal(ledger[0].costUsd, 0.42, 'cost parsed from the agent output');
+    const run = listRuns(paths).find((r) => r.runId === runId);
+    assert.equal(run.budget.spentUsd, 0.42);
+    assert.equal(run.budget.costRecorded, true);
+    assert.equal(run.attempts, 1);
+  });
+
+  it('stops at the iteration ceiling even when no cost was ever recorded', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'capped', goal: 'Hit the iteration ceiling' });
+    // Exits cleanly but never finishes the backlog, so without a ceiling this
+    // would relaunch forever — and it never prints usage, so cost stays unknown.
+    const agent = join(root, 'endless-agent.mjs');
+    writeFileSync(agent, 'process.exit(0);\n');
+    const config = { ...readConfig(paths.config) };
+    config.budgets = { ...config.budgets, maxIterations: 3, maxCostUsd: 0 };
+
+    const code = await watch(paths, config, runId, [process.execPath, agent], { minWaitMs: 1, log: () => {} });
+    assert.equal(code, 2, 'stopped at a ceiling rather than looping');
+    const run = listRuns(paths).find((r) => r.runId === runId);
+    assert.equal(run.attempts, 3);
+    assert.equal(run.budget.costRecorded, false, 'honest that cost was never recorded');
+    assert.match(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'), /iteration ceiling/);
+  });
+
   it('stops with an A2 after repeated non-limit failures', async () => {
     const root = scratch();
     install(root);

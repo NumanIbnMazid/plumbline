@@ -384,13 +384,18 @@
             (run.ticket ? '<span>' + esc(run.ticket) + '</span>' : '') +
             '<span>mode ' + esc(run.mode) + '</span>' +
             (run.resumes ? '<span>' + plural(run.resumes, 'resume', 'resumes') + ' after usage limits</span>' : '') +
+            (run.attempts ? '<span>' + plural(run.attempts, 'attempt', 'attempts') + '</span>' : '') +
+            (run.supervisor
+              ? '<span class="' + (run.supervisor.state === 'running' ? 'c-ok' : run.supervisor.state === 'waiting-for-quota' ? 'c-warn' : '') + '"><span class="dot"></span>supervisor ' + esc(run.supervisor.state) +
+                (run.supervisor.resumeAt ? ' until ' + esc(run.supervisor.resumeAt) : '') + '</span>'
+              : '') +
             '<span>last activity ' + esc(run.lastActivity || '—') + '</span></div>' +
             seg +
             '<div class="meter" role="meter" aria-valuenow="' + run.budget.pct + '" aria-valuemin="0" aria-valuemax="100" ' +
             'aria-label="Budget used: ' + run.budget.pct + ' percent of ceiling">' +
             '<i class="' + (hot ? 'hot' : '') + '" style="width:' + pct(run.budget.pct) + '%"></i>' +
             '<span class="mark" style="left:' + pct(wind) + '%"></span></div>' +
-            '<div class="legend"><span>$' + run.budget.spentUsd + ' recorded (' + run.budget.pct + '% of ceiling)</span>' +
+            '<div class="legend"><span>' + (run.budget.costRecorded ? '$' + run.budget.spentUsd + ' recorded (' + run.budget.pct + '% of ceiling)' : 'no spend recorded yet') + '</span>' +
             '<span>wind-down at ' + wind + '%</span>' +
             (hot ? '<span class="c-warn"><span class="dot"></span> past wind-down — no new work should start</span>' : '') +
             '</div>' +

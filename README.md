@@ -89,10 +89,26 @@ plumb watch 20260730-export-fix -- codex exec
 
 `plumb run new` creates a run directory whose `checkpoint.md` a stranger could
 resume from. `plumb watch` supervises the agent from outside: when the tool
-refuses with a usage limit, the watchdog parses the reset time, waits past it
-with jitter, and relaunches with a cold-start prompt that re-reads the rules and
-the checkpoint. Bounded restarts, one crash retry, then it escalates instead of
-looping.
+refuses with a usage limit, it parses the reset time, waits past it with jitter,
+and relaunches with a cold-start prompt that re-reads the rules and the
+checkpoint.
+
+It keeps going while there is scope left. Across a long run a usage limit is
+normal operation, not a fault, so limit waits are unbounded — while genuine
+faults back off, and stop after five in a row. The run ends when the work is
+done, when an **A2** says continuing is unsafe, or when a ceiling is reached:
+time, iterations, cost, or the `maxDays` horizon. Each of those stops says which
+one it was and what it would take to continue.
+
+To survive a terminal close or a reboot, hand it to the platform:
+
+```bash
+plumb service install 20260730-export-fix -- codex exec
+```
+
+That registers the supervisor with launchd or systemd. It is always an explicit
+command — installing a background service changes your machine, so it is your
+call, not `init`'s.
 
 It also **refuses permission-bypass flags and shell wrappers**. An unattended
 run at 3am is precisely when a scoped permission policy matters most.
@@ -132,7 +148,8 @@ and system themes.
 | `plumb doctor` | environment, tool wiring, switches, unfinished runs |
 | `plumb status` | runs, spend, anything awaiting you |
 | `plumb run new\|show\|gate` | manage run directories |
-| `plumb watch <runId> -- <cmd>` | supervise an unattended run |
+| `plumb watch <runId> -- <cmd>` | supervise an unattended run until it is done |
+| `plumb service install\|list\|uninstall` | keep a run supervised across reboots |
 | `plumb dash` | the dashboard |
 | `plumb upgrade` | refresh the managed layer, keep yours |
 

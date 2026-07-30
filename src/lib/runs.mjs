@@ -208,6 +208,21 @@ export function readRun(dir) {
     ? (readFileSync(journalFile, 'utf8').match(/watchdog: usage limit/g) ?? []).length
     : 0;
 
+  // The supervisor's heartbeat is what distinguishes "running right now" from
+  // "stopped hours ago with work outstanding" — a distinction the owner cares
+  // about more than any other on the dashboard.
+  let supervisor = null;
+  const beatFile = join(dir, 'heartbeat.json');
+  if (existsSync(beatFile)) {
+    try {
+      supervisor = JSON.parse(readFileSync(beatFile, 'utf8'));
+    } catch {
+      supervisor = null;
+    }
+  }
+  const attempts = budgetLines.filter((line) => typeof line.unit === 'string' && line.unit.startsWith('attempt ')).length;
+  const costRecorded = budgetLines.some((line) => line.costRecorded === true || Number(line.costUsd) > 0);
+
   const complete = existsSync(join(dir, 'completion.json'));
   const state = complete
     ? 'complete'
@@ -233,10 +248,19 @@ export function readRun(dir) {
     started: manifest.started ?? '',
     state,
     progress,
-    budget: { spentUsd: Number(spentUsd.toFixed(2)), pct: Number(pct.toFixed(1)), tokens },
+    budget: {
+      spentUsd: Number(spentUsd.toFixed(2)),
+      pct: Number(pct.toFixed(1)),
+      tokens,
+      // Distinguish "spent nothing" from "nobody recorded it" — reporting an
+      // unrecorded ledger as $0 would quietly imply a run was free.
+      costRecorded,
+    },
     attention,
     gates,
     resumes,
+    attempts,
+    supervisor,
     lastActivity,
     dir,
   };

@@ -159,3 +159,21 @@ A permissive local-development configuration for a solo project without CI yet:
 ```
 
 `mode: "regular"` here keeps the rule surface mandatory while leaving the autonomous machinery — checkpoints, ceilings — opt-in; an empty `gates` array means `plumb check` will keep warning that "done" can't be proven mechanically until at least one gate is added.
+
+## `autonomy`
+
+Governs how long an unattended run may keep going and how much repeated failure it tolerates before asking for you.
+
+| Field | Type | Default | Effect |
+|---|---|---|---|
+| `maxDays` | number | `3` | Safety horizon. The supervisor stops after this many days with the checkpoint current and raises an `A1` asking whether to extend. A backstop against drift, not a target — a run finishes when its work finishes. |
+| `maxConsecutiveFailures` | number | `5` | Consecutive non-limit crashes before stopping with an `A2`. The counter resets on any attempt that does not crash. Usage limits never count toward it. |
+| `heartbeatSeconds` | number | `60` | Advisory freshness for `heartbeat.json`, which the supervisor rewrites after every attempt. |
+
+Any non-positive or non-numeric value is rejected with a warning and the default stays in force.
+
+## `tracker`
+
+A free-form string naming where this project's work is tracked — `"github"` (default), `"jira"`, `"linear"`, `"none"`, or anything else. It is recorded for humans and shown by `plumb doctor`; it changes no tool behavior.
+
+The behavior lives in `.plumbline/project/30-tracker.md`, which is yours to rewrite. See [rules](rules.md).
