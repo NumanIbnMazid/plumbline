@@ -23,7 +23,9 @@ you are using before you start, because the failure modes differ:
 | **Sequential** | each step consumes the last one's output | one bad early step poisons everything after it — verify between steps, not only at the end |
 | **Parallel** | independent work at the same time, merged by the parent | work that was not actually independent: two workers editing one file, or a shared port, database, or fixture |
 | **Hierarchical** | one accountable parent, workers beneath it | depth creep — a worker that delegates becomes a second parent, and accountability forks |
+| **Router** | classify the request, then hand the whole of it to one specialist | a wrong classification is invisible — the specialist does its job well on the wrong problem |
 | **Event-driven** | something reacts to a state change rather than being called | invisibility: nothing shows what fired, or a trigger loops |
+| **Critique loop** | one produces, another critiques, repeat | agreement without progress — cap the passes and require each one to change something |
 
 Plumbline is already event-driven in three places, and they are worth
 recognising as such: the session hook fires on session start, the watchdog
@@ -32,7 +34,15 @@ Each writes a record — digest, journal line, verification line — because an
 event-driven step that leaves no trace cannot be debugged after the fact.
 
 Most work is sequential inside a hierarchy. Reach for parallel when the units
-genuinely do not touch, and prefer it over sequential only then.
+genuinely do not touch, and prefer it over sequential only then. Router is what
+the hand-off table in `agents/orchestrator.md` describes: classification, not
+decomposition — use it when the work belongs whole to one role.
+
+A note on emergence. Behaviour nobody designed appears when agents interact
+freely and at depth. The defences here are structural rather than clever:
+depth ≤ 2, artifacts instead of conversation, one accountable parent, and a
+journal that records what happened. Systems that talk more than they write are
+the ones that surprise you.
 
 ## Loop safety (T2) — all five, every time
 
