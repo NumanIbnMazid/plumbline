@@ -22,7 +22,6 @@ import {
 } from '../lib/runs.mjs';
 import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
 import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
-import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } from '../lib/claims.mjs';
 import {
   addUnit,
   planCheck,
@@ -62,8 +61,6 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              record a decision taken instead of escalated
   plumb plan [add <unit> --files "a,b" [--role R] [--needs U] [--class C]]
   plumb plan [check|sync]    who owns which files, and what may run at once
-  plumb claim <unit> [--files "a,b"] [--agent ID] | release <unit> | list
-                             refuse two agents editing the same file
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -117,8 +114,6 @@ export async function main(argv) {
       return cmdRun(paths, config, rest);
     case 'plan':
       return cmdPlan(paths, config, rest);
-    case 'claim':
-      return cmdClaim(paths, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -266,12 +261,6 @@ function cmdStatus(paths, config) {
     }.`,
   );
   out('');
-  // Reaping rides on a command someone already runs: claims must expire
-  // regularly and Plumbline installs no daemon to do it.
-  for (const run of runs) {
-    const dropped = reapClaims(run.dir);
-    if (dropped.length > 0) out(`  released ${dropped.length} expired claim(s) on ${run.runId}: ${dropped.join(', ')}`);
-  }
   if (runs.length === 0) {
     out('No runs yet. Create one:');
     out('  plumb run new my-slug --goal "What finished work looks like"');
@@ -493,57 +482,6 @@ function cmdPlan(paths, config, rest) {
     }
   });
   return 0;
-}
-
-/**
- * Claims: the edit-time half of what the plan declares.
- *
- * Refusing an overlap here is cheap; discovering it after two workers have both
- * edited the file is not, because the loser's change is simply gone and the
- * gates stay green.
- */
-function cmdClaim(paths, rest) {
-  const [sub, ...args] = rest;
-  const run = resolveRun(paths, flag(rest, '--run'));
-
-  if (sub === 'release') {
-    const unit = args.find((arg) => !arg.startsWith('--'));
-    if (!unit) throw new Error('usage: plumb claim release <unit>');
-    out(releaseClaim(run.dir, unit) ? `Released ${unit}` : `${unit} held no claim`);
-    return 0;
-  }
-
-  if (sub === 'list' || sub === undefined) {
-    const claims = listClaims(run.dir);
-    if (claims.length === 0) {
-      out(`${run.runId} — nothing claimed.`);
-      return 0;
-    }
-    out(`${run.runId} — ${claims.length} live claim(s):`);
-    for (const claim of claims) {
-      out(`  ${claim.unit.padEnd(24)} ${claim.agent.padEnd(12)} expires in ${claim.expiresIn}m  ${claim.files.join(' ')}`);
-    }
-    return 0;
-  }
-
-  const unit = sub;
-  try {
-    const record = takeClaim(run.dir, {
-      unit,
-      files: (flag(args, '--files') ?? '').split(',').map((f) => f.trim()).filter(Boolean),
-      agent: flag(args, '--agent') ?? 'main',
-      ttlMinutes: Number(flag(args, '--ttl')) || DEFAULT_TTL_MINUTES,
-    });
-    out(`${record.unit} claims ${record.files.join(' ')} for ${record.ttlMinutes}m`);
-    return 0;
-  } catch (error) {
-    // A refusal is the feature, so it reads as a decision rather than a crash.
-    if (error.conflict) {
-      err(error.message);
-      return 1;
-    }
-    throw error;
-  }
 }
 
 function cmdEvent(paths, rest) {
