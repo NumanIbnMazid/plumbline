@@ -59,7 +59,7 @@ export function bridgeBlock({ home, tool }) {
     'Print the current session digest at any time:',
     '',
     '```bash',
-    'npx plumbline context',
+    'plumb context',
     '```',
     '',
     'Non-negotiable regardless of task: no unauthorized bypassing of hooks,',
@@ -69,7 +69,18 @@ export function bridgeBlock({ home, tool }) {
   ].join('\n');
 }
 
-const CLAUDE_HOOK = 'npx plumbline context';
+/**
+ * The hook command, deliberately resolved locally rather than through the
+ * registry.
+ *
+ * A `SessionStart` hook runs constantly, so it must not need the network, and it
+ * must not resolve a bare package name — both `plumbline` and `plumb` are taken
+ * on npm by unrelated projects, and a governance hook that could execute a
+ * stranger's package is worse than no hook. Prefer the installed path, fall back
+ * to whatever `plumb` is on PATH for global installs.
+ */
+export const HOOK_MARKER = 'plumb.mjs context';
+const CONTEXT_COMMAND = `node node_modules/@numanibnmazid/plumbline/bin/${HOOK_MARKER} 2>/dev/null || plumb context`;
 
 export function wireClaude(root) {
   const file = join(root, '.claude', 'settings.json');
@@ -78,9 +89,9 @@ export function wireClaude(root) {
   const sessionStart = Array.isArray(settings.hooks.SessionStart)
     ? settings.hooks.SessionStart
     : [];
-  const already = JSON.stringify(sessionStart).includes('plumbline context');
+  const already = JSON.stringify(sessionStart).includes(HOOK_MARKER);
   if (!already) {
-    sessionStart.push({ hooks: [{ type: 'command', command: CLAUDE_HOOK }] });
+    sessionStart.push({ hooks: [{ type: 'command', command: CONTEXT_COMMAND }] });
   }
   settings.hooks.SessionStart = sessionStart;
   writeJson(file, settings);
@@ -98,9 +109,9 @@ export function wireGemini(root) {
   const sessionStart = Array.isArray(settings.hooks.SessionStart)
     ? settings.hooks.SessionStart
     : [];
-  if (!JSON.stringify(sessionStart).includes('plumbline context')) {
+  if (!JSON.stringify(sessionStart).includes(HOOK_MARKER)) {
     sessionStart.push({
-      hooks: [{ name: 'plumbline-governance', type: 'command', command: CLAUDE_HOOK, timeout: 10000 }],
+      hooks: [{ name: 'plumbline-governance', type: 'command', command: CONTEXT_COMMAND, timeout: 10000 }],
     });
   }
   settings.hooks.SessionStart = sessionStart;

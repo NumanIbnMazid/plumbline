@@ -17,7 +17,7 @@ compaction. Never act on a remembered version of a rule.
 Print the current session digest at any time:
 
 ```bash
-npx plumbline context
+plumb context
 ```
 
 Non-negotiable regardless of task: no unauthorized bypassing of hooks,

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { BEGIN } from './bridges.mjs';
+import { BEGIN, HOOK_MARKER } from './bridges.mjs';
 import { coreDrift, ruleSurface } from './rules.mjs';
 import { HOME_DIR } from './paths.mjs';
 
@@ -92,7 +92,7 @@ export function checkInstall(paths, config) {
 
   if (config.tools.claude) {
     const settings = join(paths.root, '.claude', 'settings.json');
-    if (!existsSync(settings) || !readFileSync(settings, 'utf8').includes('plumbline context')) {
+    if (!existsSync(settings) || !readFileSync(settings, 'utf8').includes(HOOK_MARKER)) {
       findings.push({
         level: 'warn',
         what: 'Claude Code SessionStart hook is not wired, so the digest is not injected automatically',

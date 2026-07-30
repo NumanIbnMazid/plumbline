@@ -16,7 +16,7 @@ No daemon, no database, no cloud, no runtime dependencies.
 ## Install
 
 ```bash
-npx plumbline init
+npx @numanibnmazid/plumbline init
 ```
 
 That's the whole integration. It works on a fresh repository and on a
@@ -25,8 +25,8 @@ twelve-year-old one: existing `AGENTS.md`, `CLAUDE.md`, and tool settings are
 own markers.
 
 ```bash
-npx plumbline check     # is this project actually governed?
-npx plumbline dash      # open the dashboard
+npx @numanibnmazid/plumbline check     # is this project actually governed?
+npx @numanibnmazid/plumbline dash      # open the dashboard
 ```
 
 ## What you get
@@ -161,7 +161,7 @@ gate that tries to wrap one is rejected.
 ## Upgrading
 
 ```bash
-npx plumbline upgrade
+npx @numanibnmazid/plumbline upgrade
 ```
 
 Replaces `.plumbline/core/`, rewires entrypoints, and reports every change.

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { HOOK_MARKER } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
 import { HOME_DIR, packageVersion } from './paths.mjs';
@@ -96,7 +97,7 @@ function toolStatus(root, tool) {
   if (tool === 'claude') {
     const settings = join(root, '.claude', 'settings.json');
     const bridged = existsSync(join(root, 'CLAUDE.md'));
-    const hooked = existsSync(settings) && readFileSync(settings, 'utf8').includes('plumbline context');
+    const hooked = existsSync(settings) && readFileSync(settings, 'utf8').includes(HOOK_MARKER);
     return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${hooked ? 'SessionStart hook wired' : 'hook NOT wired (run "plumb init")'}`;
   }
   if (tool === 'cursor') {

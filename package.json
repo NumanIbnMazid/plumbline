@@ -1,5 +1,5 @@
 {
-  "name": "plumbline",
+  "name": "@numanibnmazid/plumbline",
   "version": "0.1.0",
   "description": "Governance harness for autonomous AI coding agents. True by construction.",
   "license": "MIT",
@@ -47,5 +47,8 @@
   "homepage": "https://github.com/NumanIbnMazid/plumbline#readme",
   "bugs": {
     "url": "https://github.com/NumanIbnMazid/plumbline/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

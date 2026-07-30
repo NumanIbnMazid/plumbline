@@ -21,7 +21,7 @@ import {
   writeAttention,
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
-import { upsertBlock } from '../src/lib/bridges.mjs';
+import { HOOK_MARKER, upsertBlock } from '../src/lib/bridges.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const temps = [];
@@ -83,7 +83,7 @@ describe('install', () => {
     assert.ok(result.surface.projectCount >= 3, 'project starters installed');
     assert.ok(existsSync(join(root, 'AGENTS.md')));
     assert.ok(existsSync(join(root, 'CLAUDE.md')));
-    assert.ok(readFileSync(join(root, '.claude', 'settings.json'), 'utf8').includes('plumbline context'));
+    assert.ok(readFileSync(join(root, '.claude', 'settings.json'), 'utf8').includes(HOOK_MARKER));
     assert.equal(checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json'))).findings.filter((f) => f.level === 'error').length, 0);
   });
 
@@ -102,7 +102,7 @@ describe('install', () => {
     const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
     assert.deepEqual(settings.env, { MINE: '1' });
     assert.ok(settings.hooks.PreToolUse, 'existing hook preserved');
-    assert.ok(JSON.stringify(settings.hooks.SessionStart).includes('plumbline context'));
+    assert.ok(JSON.stringify(settings.hooks.SessionStart).includes(HOOK_MARKER));
   });
 
   it('does not duplicate its hook when init runs twice', () => {
@@ -110,7 +110,7 @@ describe('install', () => {
     install(root);
     install(root);
     const settings = readFileSync(join(root, '.claude', 'settings.json'), 'utf8');
-    assert.equal(settings.split('plumbline context').length - 1, 1);
+    assert.equal(settings.split(HOOK_MARKER).length - 1, 1, 'hook not duplicated');
     assert.equal(readFileSync(join(root, 'AGENTS.md'), 'utf8').split('plumbline:begin').length - 1, 1);
   });
 
