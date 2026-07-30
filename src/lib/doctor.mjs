@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { describeMode } from './modes.mjs';
 import { HOOK_MARKER } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
@@ -95,7 +96,16 @@ export function doctor(paths, config) {
             `${runs.length} total, ${unfinished.length} unfinished`,
             ...unfinished
               .slice(0, 5)
-              .map((run) => `${run.runId} (${run.state}) ${run.attention.length ? `awaiting owner: ${run.attention[0].question}` : run.goal}`),
+              .flatMap((run) => [
+                `${run.runId} (${run.state}, ${run.mode}) ${run.attention.length ? `awaiting owner: ${run.attention[0].question}` : run.goal}`,
+                // The policy in force, stated rather than inferred: an owner
+                // asking why a run behaves as it does should not have to open
+                // the rules to find out.
+                `  ${describeMode(run.mode)}`,
+                ...(run.checkpoint?.stale
+                  ? [`  checkpoint ${run.checkpoint.ageMinutes}m old, over this mode's ${run.checkpoint.limitMinutes}m`]
+                  : []),
+              ]),
           ],
   });
 

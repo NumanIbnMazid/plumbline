@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { readConfig } from '../lib/config.mjs';
 import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
@@ -10,6 +10,7 @@ import { agentNames, commandNames } from '../lib/rules.mjs';
 import {
   appendDecision,
   appendEvent,
+  appendJournal,
   appendLesson,
   appendVerification,
   createRun,
@@ -20,6 +21,7 @@ import {
   writeFinding,
 } from '../lib/runs.mjs';
 import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
+import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
 import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
@@ -37,6 +39,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb status               show runs, budgets, and anything awaiting the owner
   plumb run new <slug> --goal "..." [--ticket ID] [--mode M0|M1|M2]
   plumb run show <runId>
+  plumb run mode <runId> [M0|M1|M2]
+                             what this mode enforces, or change it
   plumb run lesson <runId> --note "..." [--why "..."]
                              record something this project should remember
   plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID]
@@ -253,10 +257,21 @@ function cmdStatus(paths, config) {
     const p = run.progress;
     const total = p.done + p.inflight + p.notStarted;
     const progress = total === 0 ? 'not planned yet' : `${p.done}/${total} done`;
-    out(
-      `  ${run.state.padEnd(8)} ${run.runId}  ${progress}  $${run.budget.spentUsd} (${run.budget.pct}%)`,
-    );
+    // "$0" for a run nobody metered would imply it was free, so the ledger's
+    // own flag decides which of the two things this is.
+    const spend = run.budget.costRecorded ? `$${run.budget.spentUsd} (${run.budget.pct}%)` : 'cost not recorded';
+    out(`  ${run.state.padEnd(8)} ${run.runId}  [${run.mode}]  ${progress}  ${spend}`);
     out(`           ${run.goal}`);
+    // Only M2 states a duration, so only M2 can be reported stale. A mode with
+    // no clock is reported as having no clock rather than as fresh.
+    if (run.checkpoint?.stale) {
+      out(
+        `           ⚠ checkpoint is ${run.checkpoint.ageMinutes}m old; ${run.mode} requires ${run.checkpoint.limitMinutes}m` +
+          ' — an interruption now loses everything since.',
+      );
+    }
+    const gap = supervisionGap(run, config);
+    if (gap) out(`           ⚠ ${gap.what}\n             ${gap.fix}`);
     for (const item of run.attention) {
       // An A0 is context, not a request. Labelling it "awaiting you" is how a
       // queue stops being read.
@@ -312,6 +327,32 @@ function cmdRun(paths, config, rest) {
       return results.some((r) => !r.ok) ? 1 : 0;
     });
   }
+  if (sub === 'mode') {
+    const run = findRun(paths, args[0] ?? '');
+    const next = args[1];
+    if (!RUN_MODES.includes(next)) {
+      out(`${run.runId} is ${describeMode(run.mode)}`);
+      out('');
+      out(`Change it with: plumb run mode ${run.runId} <${RUN_MODES.join('|')}>`);
+      return next === undefined ? 0 : 1;
+    }
+    if (next === run.mode) {
+      out(`${run.runId} is already ${next}.`);
+      return 0;
+    }
+    const manifestFile = join(run.dir, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    manifest.mode = next;
+    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+    // A run genuinely changes mode when the owner goes to bed, and the change
+    // is worth as much as the modes themselves: it says when the run started
+    // being judged by the stricter table.
+    appendJournal(run.dir, `mode ${run.mode} -> ${next}`);
+    appendEvent(run.dir, { verb: 'handoff', object: `mode ${next}`, detail: `was ${run.mode}` });
+    out(`${run.runId}: ${run.mode} -> ${next}`);
+    out(describeMode(next));
+    return 0;
+  }
   if (sub === 'lesson') {
     const run = findRun(paths, args[0] ?? '');
     const text = flag(args, '--note');
@@ -321,7 +362,7 @@ function cmdRun(paths, config, rest) {
     out(`  promote it from the dashboard to put it in ${HOME_DIR}/project/, or leave it here.`);
     return 0;
   }
-  throw new Error('usage: plumb run new|show|gate|lesson ...');
+  throw new Error('usage: plumb run new|show|mode|gate|lesson ...');
 }
 
 /**
