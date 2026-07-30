@@ -1,0 +1,61 @@
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (node ${{ matrix.node }} on ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 20.11 is the documented floor in package.json engines.
+        node: ['20.11', '22', '24']
+        os: [ubuntu-latest]
+        include:
+          - node: '24'
+            os: windows-latest
+          - node: '24'
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # No install step: the package has no runtime or dev dependencies, which
+      # is also why there is no lockfile to cache.
+      - name: Test
+        run: node --test "test/*.test.mjs"
+
+  dogfood:
+    name: governance is in force here
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      # This repository installs its own harness, so `check` failing means the
+      # tool cannot govern the project that ships it.
+      - name: plumb check
+        run: node bin/plumb.mjs check
+      - name: plumb doctor
+        run: node bin/plumb.mjs doctor
+
+  package:
+    name: packs cleanly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Inspect the publishable tarball
+        run: npm pack --dry-run
