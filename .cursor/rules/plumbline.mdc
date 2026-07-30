@@ -20,6 +20,12 @@ Print the current session digest at any time:
 plumb context
 ```
 
+Workflow prompts live in `.plumbline/commands/`. If this tool has slash
+commands they are already installed for it; if not, read the matching file
+and follow it. `plumb-run` starts governed work, `plumb-resume` continues an
+unfinished run, `plumb-check` verifies, `plumb-attention` escalates,
+`plumb-done` closes a run out, `plumb-status` reports.
+
 Non-negotiable regardless of task: no unauthorized bypassing of hooks,
 branch protection, or permission checks; no secrets or private data in
 git; report a check as passing only when its command ran here and

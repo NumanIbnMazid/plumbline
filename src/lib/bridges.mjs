@@ -101,6 +101,23 @@ export const HOOK_MARKER = 'plumb.mjs context';
  * belong to unrelated projects, and a governance hook must not be able to
  * execute a stranger's package.
  */
+/**
+ * How an agent should invoke this CLI from inside *this* project.
+ *
+ * The owner should be able to type an ordinary prompt into any tool and have
+ * governed work start — no CLI syntax required of them. That only holds if the
+ * agent knows a command that actually resolves here, so the digest prints this
+ * rather than assuming `plumb` is on PATH.
+ */
+export function cliCommand(root) {
+  const quote = (p) => (/[\s"']/.test(p) ? `"${p}"` : p);
+  const local = join(root, 'node_modules', '@numanibnmazid', 'plumbline', 'bin', 'plumb.mjs');
+  if (existsSync(local)) return 'node node_modules/@numanibnmazid/plumbline/bin/plumb.mjs';
+  const own = join(PACKAGE_ROOT, 'bin', 'plumb.mjs');
+  if (existsSync(own)) return `node ${quote(own)}`;
+  return 'plumb';
+}
+
 export function contextCommand(root, { win = process.platform === 'win32' } = {}) {
   const quote = (p) => (/[\s"']/.test(p) ? `"${p}"` : p);
   // `2>/dev/null` is meaningless on Windows and would be passed to node as a

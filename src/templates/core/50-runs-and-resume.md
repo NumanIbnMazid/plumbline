@@ -20,6 +20,30 @@ M2 exists because the failure profile changes when nobody is watching:
 questions become deadlocks, small errors compound for hours, and usage limits
 arrive mid-flight.
 
+## Who starts a run
+
+**The agent does, from an ordinary prompt.** The owner should never have to
+learn CLI syntax to get governed work: they describe what they want, in
+whatever tool they are using, and the agent creates the run before
+implementing anything.
+
+```bash
+plumb run new <slug> --goal "<what finished work looks like>" [--ticket <id>]
+```
+
+The session digest prints the exact invocation that resolves in this project,
+because `plumb` is not always on `PATH`.
+
+Judge honestly whether a run is warranted. A typo fix or a one-line change does
+not need one, and neither does a question. Prefer a run whenever the work spans
+more than one file, more than one sitting, or anything you would be unhappy to
+lose to a crash. When in doubt, create it — an unnecessary run costs a
+directory; a missing one costs the work.
+
+Slash commands (`/plumb-run`, `/plumb-resume`, and the rest) do the same thing
+with less typing where the tool supports them. They are a convenience, not the
+mechanism: the rule above holds even in a tool that has no commands at all.
+
 ## The run directory
 
 Every M1 and M2 run owns one directory under `.plumbline/runs/<date>-<slug>/`:

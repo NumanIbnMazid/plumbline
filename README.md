@@ -154,6 +154,28 @@ wind-down threshold, anything awaiting you, the configuration in force, your
 rule documents, statistics, and whether an upgrade is available. Light, dark,
 and system themes.
 
+## You never have to type CLI commands
+
+Describe what you want, in whatever tool you use. The agent creates the run
+itself before implementing:
+
+> *"Make exports keep their speaker labels."*
+
+The session digest tells it to do exactly that, and prints the invocation that
+resolves in this project — so it works whether Plumbline is linked, cloned, or
+a dependency:
+
+```
+STARTING WORK FROM AN ORDINARY PROMPT:
+  The owner should not have to type CLI commands. When they ask for
+  something non-trivial, you create the run yourself, before implementing:
+
+    plumb run new <slug> --goal "<what finished work looks like>"
+```
+
+Trivial edits and questions do not get a run — the rule says to judge honestly
+and prefer a run whenever work spans more than one file or one sitting.
+
 ## Using it from inside your agent tool
 
 `plumb init` installs the workflow as slash commands, so governance is one
@@ -188,6 +210,18 @@ plumb update           # pull the newer Plumbline, then refresh this project
 plumb update --check   # just tell me if there is one
 ```
 
+```bash
+plumb update --all     # refresh every project Plumbline is installed in
+plumb projects         # list them
+plumb projects prune   # drop deleted or uninstalled ones
+```
+
+`plumb init` records each project it installs into, in
+`~/.plumbline/projects.json`. Without that, updating the tool would leave every
+other project silently running last month's rules — the drift this project
+exists to prevent, one level up. It is a plain list of paths you can read,
+edit, or delete; nothing scans your disk looking for installs.
+
 `update` fast-forwards the clone and then runs `upgrade` here. It refuses
 rather than guessing: uncommitted changes in the clone stop it, and it never
 creates a merge commit or rewrites history to force an update through. `plumb
@@ -206,7 +240,8 @@ doctor` reports when updates are available.
 | `plumb watch <runId> -- <cmd>` | supervise an unattended run until it is done |
 | `plumb service install\|list\|uninstall` | keep a run supervised across reboots |
 | `plumb dash` | the dashboard |
-| `plumb update [--check]` | pull a newer Plumbline, then refresh this project |
+| `plumb update [--check\|--all]` | pull a newer Plumbline, then refresh this project (or every registered one) |
+| `plumb projects [prune\|forget]` | every project Plumbline is installed in |
 | `plumb upgrade` | refresh the managed layer, keep yours |
 
 ## Configuration

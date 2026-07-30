@@ -12,6 +12,7 @@ import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { selfUpdate, updateStatus } from '../lib/selfupdate.mjs';
+import { forgetProject, listProjects, pruneProjects, registryPath } from '../lib/registry.mjs';
 
 const HELP = `plumbline ${packageVersion()} — governance harness for autonomous AI coding agents
 
@@ -29,7 +30,11 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb service install <runId> -- <cmd>   keep it running across reboots
   plumb service list|uninstall <runId>
   plumb dash [--port N]      open the local dashboard
-  plumb update [--check]     pull the newer Plumbline, then refresh this project
+  plumb update [--check|--all]
+                             pull the newer Plumbline, then refresh this project
+                             (--all refreshes every registered project)
+  plumb projects [prune|forget <path>]
+                             every project Plumbline is installed in
   plumb upgrade              refresh the managed layer, keep your project layer
   plumb version
 
@@ -74,6 +79,8 @@ export async function main(argv) {
       return cmdUpgrade(root);
     case 'update':
       return cmdUpdate(root, rest);
+    case 'projects':
+      return cmdProjects(rest);
     default:
       err(`unknown command: ${command}`);
       out(HELP);
@@ -346,14 +353,51 @@ function cmdUpdate(root, rest) {
     out(result.message);
     return 0;
   }
+  const all = rest.includes('--all');
   if (result.refused) {
-    err(`Not updating: ${result.refused}`);
-    return 1;
+    // Failing to pull is not a reason to leave every project on old rules:
+    // refreshing propagates what is already in the clone, which is a separate
+    // and still-useful act.
+    if (!all) {
+      err(`Not updating: ${result.refused}`);
+      return 1;
+    }
+    out(`Could not pull: ${result.refused}`);
+    out('Refreshing registered projects with the rules already in the clone.');
   }
-  if (result.alreadyCurrent) {
+  if (result.refused) {
+    // already reported above
+  } else if (result.alreadyCurrent) {
     out(`Plumbline is already current (${result.branch}).`);
   } else {
     out(`Plumbline ${result.before} -> ${result.after} (${result.behind} commit(s), ${result.branch})`);
+  }
+
+  if (all) {
+    const { projects } = listProjects();
+    const usable = projects.filter((entry) => !entry.missing && entry.installed);
+    const skipped = projects.filter((entry) => entry.missing || !entry.installed);
+    out('');
+    if (usable.length === 0) {
+      out('No registered projects to refresh.');
+      return 0;
+    }
+    let failed = 0;
+    for (const entry of usable) {
+      try {
+        const refreshed = upgrade(entry.path);
+        const changes = refreshed.actions.filter((a) => a.action !== 'unchanged').length;
+        out(`  ${changes === 0 ? 'current' : `${changes} change(s)`.padEnd(12)}  ${entry.path}`);
+      } catch (error) {
+        failed += 1;
+        out(`  FAILED        ${entry.path} — ${error.message}`);
+      }
+    }
+    for (const entry of skipped) {
+      out(`  skipped       ${entry.path} (${entry.missing ? 'directory gone' : 'no longer installed'})`);
+    }
+    if (skipped.length > 0) out('\nClear stale entries with "plumb projects prune".');
+    return failed > 0 ? 1 : 0;
   }
 
   // Pulling code and rewriting a project's rules are different acts, so the
@@ -366,6 +410,43 @@ function cmdUpdate(root, rest) {
   }
   out('');
   return cmdUpgrade(root);
+}
+
+function cmdProjects(rest) {
+  const [sub, ...args] = rest;
+  if (sub === 'prune') {
+    const dropped = pruneProjects();
+    out(dropped.length === 0 ? 'Nothing to prune.' : `Removed ${dropped.length} stale entr(ies):`);
+    for (const entry of dropped) {
+      out(`  ${entry.path}  (${entry.missing ? 'directory gone' : 'no longer installed'})`);
+    }
+    return 0;
+  }
+  if (sub === 'forget') {
+    const target = args.find((arg) => !arg.startsWith('--'));
+    if (!target) throw new Error('usage: plumb projects forget <path>');
+    out(forgetProject(target) ? `Forgot ${target}` : `${target} was not registered`);
+    return 0;
+  }
+
+  const { projects, corrupt } = listProjects();
+  if (corrupt) out(`Warning: ${registryPath()} could not be parsed; treating it as empty.`);
+  if (projects.length === 0) {
+    out('No projects registered yet. "plumb init" records each one it installs into.');
+    return 0;
+  }
+  out(`${projects.length} project(s) — ${registryPath()}`);
+  out('');
+  for (const entry of projects) {
+    const state = entry.missing ? 'MISSING' : entry.installed ? 'ok' : 'not installed';
+    out(`  ${state.padEnd(14)} ${entry.path}`);
+    out(`  ${' '.repeat(14)} ${entry.name ?? 'unnamed'}, last installed ${entry.lastInstalled ?? 'unknown'} (v${entry.version ?? '?'})`);
+  }
+  if (projects.some((entry) => entry.missing || !entry.installed)) {
+    out('');
+    out('Some entries are stale. Clear them with "plumb projects prune".');
+  }
+  return 0;
 }
 
 function cmdUpgrade(root) {

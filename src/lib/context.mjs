@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { listRuns } from './runs.mjs';
+import { cliCommand } from './bridges.mjs';
 import { commandNames, ruleSurface } from './rules.mjs';
 
 /**
@@ -16,6 +17,7 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
   const lines = [];
   const surface = ruleSurface(paths);
   const regular = config.mode === 'regular';
+  const cli = cliCommand(paths.root);
 
   lines.push(
     `PLUMBLINE GOVERNANCE — project: ${config.projectName} | mode: ${config.mode} | watchdog: ${config.watchdog}`,
@@ -86,10 +88,26 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
     }
   }
 
+  if (!regular) {
+    lines.push('');
+    lines.push('STARTING WORK FROM AN ORDINARY PROMPT:');
+    lines.push('  The owner should not have to type CLI commands. When they ask for');
+    lines.push('  something non-trivial, you create the run yourself, before');
+    lines.push('  implementing:');
+    lines.push('');
+    lines.push(`    ${cli} run new <slug> --goal "<what finished work looks like>"`);
+    lines.push('');
+    lines.push('  Then fill the checkpoint backlog and work through it, keeping');
+    lines.push('  checkpoint.md current. Trivial, reversible edits and plain');
+    lines.push('  questions need no run — judge honestly, and prefer a run when the');
+    lines.push('  work spans more than one file or more than one sitting.');
+  }
+
   const commands = commandNames();
   if (commands.length > 0) {
     lines.push('');
     lines.push(`Workflow commands available here: ${commands.join(' ')}`);
+    lines.push(`Other useful invocations: ${cli} status | ${cli} check --gates | ${cli} doctor`);
   }
 
   lines.push('');

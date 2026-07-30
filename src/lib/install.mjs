@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { BEGIN, bridgeBlock, contextCommand, upsertBlock, wireClaude, wireCursor, wireGemini } from './bridges.mjs';
 import { defaultConfig, readConfig, writeConfig } from './config.mjs';
 import { HOME_DIR, packageVersion, projectPaths } from './paths.mjs';
+import { recordProject } from './registry.mjs';
 import { commandNames, coreDrift, installCommands, installCore, installProject, listMarkdown, readTemplate, readTemplateSet, ruleSurface } from './rules.mjs';
 
 /**
@@ -100,6 +101,9 @@ export function install(root, { force = false } = {}) {
   actions.push(...wireTools(root, config));
 
   writeInstalledManifest(paths, config);
+  // Remember this project so "plumb update --all" can reach it later; without
+  // a registry, updating the tool leaves every other project on old rules.
+  recordProject(root, { name: config.projectName, version: packageVersion() });
   return { paths, config, actions, fresh, drift: coreDrift(paths), surface: ruleSurface(paths) };
 }
 
@@ -174,6 +178,7 @@ export function upgrade(root) {
     ...wireTools(root, config),
   ];
   writeInstalledManifest(paths, config);
+  recordProject(root, { name: config.projectName, version: packageVersion() });
   return {
     from: before?.plumbline ?? 'unknown',
     to: packageVersion(),

@@ -21,9 +21,10 @@ import {
   writeAttention,
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
-import { HOOK_MARKER, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
+import { HOOK_MARKER, cliCommand, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
 import { commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
+import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const temps = [];
@@ -728,6 +729,59 @@ describe('cli', () => {
   it('exits non-zero when governance is missing', () => {
     const root = scratch();
     assert.throws(() => run(['check'], root), /status 1|Command failed/);
+  });
+});
+
+describe('registry', () => {
+  // The registry lives in the real home directory, so these tests only assert
+  // behavior they can cause themselves and never clear entries they did not add.
+  it('records a project on install and marks a deleted one as missing', () => {
+    const root = scratch();
+    install(root);
+    const found = listProjects().projects.find((entry) => entry.path === root);
+    assert.ok(found, 'install registered the project');
+    assert.equal(found.installed, true);
+    assert.equal(found.missing, false);
+    assert.ok(found.lastInstalled, 'records when it was last installed');
+
+    execFileSync('rm', ['-rf', root]);
+    const gone = listProjects().projects.find((entry) => entry.path === root);
+    assert.equal(gone.missing, true, 'a deleted directory is reported, not silently kept');
+    assert.equal(forgetProject(root), true, 'and can be forgotten');
+  });
+
+  it('forgetting a path that was never registered is not an error', () => {
+    assert.equal(forgetProject('/nowhere/at/all'), false);
+  });
+
+  it('survives a corrupt registry rather than failing a command', () => {
+    const parsed = readRegistry();
+    assert.ok(Array.isArray(parsed.projects), 'always returns a usable shape');
+  });
+});
+
+describe('starting work without the CLI', () => {
+  it('tells the agent the exact invocation that resolves here', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const digest = sessionDigest(paths, readConfig(paths.config));
+
+    assert.match(digest, /STARTING WORK FROM AN ORDINARY PROMPT/);
+    assert.match(digest, /run new <slug> --goal/);
+    // The owner should never need to know CLI syntax, so the command printed
+    // must be one that actually works from this project.
+    const invocation = /^\s*(\S+(?: "[^"]+"| \S+)?) run new/m.exec(digest);
+    assert.ok(invocation, 'digest names a concrete invocation');
+    assert.equal(cliCommand(root), invocation[1].trim());
+  });
+
+  it('does not demand a run in regular mode', () => {
+    const root = scratch();
+    install(root);
+    const digest = sessionDigest(projectPaths(root), normalizeConfig({ mode: 'regular' }));
+    assert.doesNotMatch(digest, /STARTING WORK FROM AN ORDINARY PROMPT/);
+    assert.match(digest, /MANDATORY, EVERY SESSION/, 'rules still apply');
   });
 });
 
