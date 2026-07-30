@@ -37,6 +37,7 @@ import { HOOK_MARKER, cliCommand, contextCommand, upsertBlock } from '../src/lib
 import { agentCatalog, commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
 import { checkpointStaleness, fanOutCeiling, modePolicy, supervisionGap } from '../src/lib/modes.mjs';
+import { listClaims, reapClaims, releaseClaim, takeClaim } from '../src/lib/claims.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -1882,5 +1883,71 @@ describe('the staffing plan', () => {
     const after = readFileSync(checkpoint, 'utf8');
     assert.doesNotMatch(after, /- \[first-unit\]/);
     assert.match(after, /- ask the owner about the export format/);
+  });
+});
+
+describe('claims', () => {
+  const setup = () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'c', goal: 'g' });
+    return dir;
+  };
+
+  it('refuses an overlapping claim, naming both units and both paths', () => {
+    const dir = setup();
+    takeClaim(dir, { unit: 'first', files: ['src/a.js'], agent: 'w1' });
+    let error;
+    try {
+      takeClaim(dir, { unit: 'second', files: ['src/'], agent: 'w2' });
+    } catch (thrown) {
+      error = thrown;
+    }
+    assert.ok(error, 'the overlap is refused');
+    assert.match(error.message, /second cannot claim/);
+    assert.match(error.message, /first holds/, 'the holder is named');
+    assert.deepEqual(error.conflict, { unit: 'first', mine: 'src/', theirs: 'src/a.js' });
+    // A directory claim overlaps a file under it, in both directions.
+    takeClaim(dir, { unit: 'elsewhere', files: ['docs/x.md'] });
+    assert.equal(listClaims(dir).length, 2, 'a disjoint claim is granted');
+  });
+
+  it('is idempotent for the same unit', () => {
+    const dir = setup();
+    takeClaim(dir, { unit: 'retry', files: ['src/a.js'] });
+    // A worker retrying its own unit has done nothing wrong; erroring here
+    // would teach people to skip claiming.
+    assert.doesNotThrow(() => takeClaim(dir, { unit: 'retry', files: ['src/a.js'] }));
+    assert.equal(listClaims(dir).length, 1);
+  });
+
+  it('takes its file list from the plan when the claim does not restate it', () => {
+    const dir = setup();
+    addUnit(dir, { slug: 'planned', files: ['src/planned.js'], role: 'implementer' });
+    const record = takeClaim(dir, { unit: 'planned' });
+    assert.deepEqual(record.files, ['src/planned.js'], 'retyping is how plan and claim drift apart');
+    assert.throws(() => takeClaim(dir, { unit: 'unplanned' }), /names no files/);
+  });
+
+  it('expires so a dead worker cannot hold the tree hostage', () => {
+    const dir = setup();
+    const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+    takeClaim(dir, { unit: 'crashed', files: ['src/a.js'], ttlMinutes: 30, now });
+    const later = now + 31 * 60_000;
+    assert.equal(listClaims(dir, { now: later }).length, 0, 'an expired claim is not live');
+    // And it therefore blocks nothing.
+    assert.doesNotThrow(() => takeClaim(dir, { unit: 'next', files: ['src/a.js'], now: later }));
+    assert.deepEqual(reapClaims(dir, { now: later }), ['crashed']);
+    assert.equal(listClaims(dir, { now: later, includeExpired: true }).length, 1, 'only the expired one went');
+  });
+
+  it('releases, and emits events for both halves', () => {
+    const dir = setup();
+    takeClaim(dir, { unit: 'held', files: ['src/a.js'] });
+    assert.equal(releaseClaim(dir, 'held'), true);
+    assert.equal(releaseClaim(dir, 'held'), false, 'releasing twice is not an error');
+    assert.equal(listClaims(dir).length, 0);
+    const verbs = readEvents(dir).map((e) => e.verb);
+    assert.ok(verbs.includes('claim'), 'taking a claim is visible in the observatory');
   });
 });

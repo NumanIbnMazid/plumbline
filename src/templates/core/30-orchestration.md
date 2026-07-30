@@ -38,6 +38,14 @@ genuinely do not touch, and prefer it over sequential only then. Router is what
 the hand-off table in `agents/orchestrator.md` describes: classification, not
 decomposition — use it when the work belongs whole to one role.
 
+Two commands make this mechanical rather than remembered. `plumb plan add`
+declares what a unit owns and prints which existing units it collides with;
+`plumb plan` shows the resulting waves and how many workers each one justifies.
+Then `plumb claim <unit>` takes the files at the moment work starts, and
+**refuses an overlap with a live claim** — naming the holder, so the answer is
+"land that unit first" rather than "good luck". Claims expire, so a crashed
+worker cannot hold the tree.
+
 Parallel needs **both** of these, not either:
 
 1. the units touch **disjoint file sets, declared in the plan** before any
