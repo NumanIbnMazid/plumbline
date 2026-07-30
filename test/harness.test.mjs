@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -118,11 +118,19 @@ describe('install', () => {
     const resolved = /node\s+("[^"]+"|\S+)\s+context/.exec(command);
     assert.ok(resolved, 'hook invokes a concrete script path');
     const scriptPath = resolved[1].replace(/^"|"$/g, '');
-    const absolute = scriptPath.startsWith('/') ? scriptPath : join(root, scriptPath);
+    const absolute = isAbsolute(scriptPath) ? scriptPath : join(root, scriptPath);
     assert.ok(existsSync(absolute), `hook target must exist: ${absolute}`);
 
     const printed = execFileSync(process.execPath, [absolute, 'context'], { cwd: root, encoding: 'utf8' });
     assert.match(printed, /PLUMBLINE GOVERNANCE/);
+  });
+
+  it('omits the POSIX null redirect on Windows', () => {
+    const root = scratch();
+    assert.match(contextCommand(root, { win: false }), / 2>\/dev\/null \|\| plumb context$/);
+    const windows = contextCommand(root, { win: true });
+    assert.doesNotMatch(windows, /\/dev\/null/, 'a POSIX redirect would be passed to node as a literal argument');
+    assert.match(windows, /\|\| plumb context$/, '|| works in cmd as well as POSIX shells');
   });
 
   it('prefers a project-local dependency over an absolute clone path', () => {

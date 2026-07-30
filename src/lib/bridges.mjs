@@ -95,20 +95,24 @@ export const HOOK_MARKER = 'plumb.mjs context';
  * belong to unrelated projects, and a governance hook must not be able to
  * execute a stranger's package.
  */
-export function contextCommand(root) {
+export function contextCommand(root, { win = process.platform === 'win32' } = {}) {
   const quote = (p) => (/[\s"']/.test(p) ? `"${p}"` : p);
+  // `2>/dev/null` is meaningless on Windows and would be passed to node as a
+  // literal argument. `||` is valid in both cmd and POSIX shells, so only the
+  // redirect is platform-specific.
+  const quiet = win ? '' : ' 2>/dev/null';
 
   // 1. A dependency of the project: relative, so it works for every teammate.
   const local = join(root, 'node_modules', '@numanibnmazid', 'plumbline', 'bin', 'plumb.mjs');
   if (existsSync(local)) {
-    return `node node_modules/@numanibnmazid/plumbline/bin/${HOOK_MARKER} 2>/dev/null || plumb context`;
+    return `node node_modules/@numanibnmazid/plumbline/bin/${HOOK_MARKER}${quiet} || plumb context`;
   }
 
   // 2. Running from a clone: point at that clone by absolute path. Machine
   //    specific by nature, which is why the PATH fallback stays.
   const own = join(PACKAGE_ROOT, 'bin', 'plumb.mjs');
   if (existsSync(own)) {
-    return `node ${quote(own)} context 2>/dev/null || plumb context`;
+    return `node ${quote(own)} context${quiet} || plumb context`;
   }
 
   // 3. Nothing resolvable here; rely on PATH.
