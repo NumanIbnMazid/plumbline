@@ -12,7 +12,14 @@ import { sessionDigest } from '../src/lib/context.mjs';
 import { buildState } from '../src/lib/dash.mjs';
 import { install, upgrade } from '../src/lib/install.mjs';
 import { projectPaths } from '../src/lib/paths.mjs';
-import { createRun, listRuns, parseAttention, parseCheckpoint, writeAttention } from '../src/lib/runs.mjs';
+import {
+  createRun,
+  listRuns,
+  parseAttention,
+  parseCheckpoint,
+  runStats,
+  writeAttention,
+} from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
 import { upsertBlock } from '../src/lib/bridges.mjs';
 
@@ -300,6 +307,12 @@ describe('watchdog', () => {
     assert.match(logs.join('\n'), /usage limit hit/);
     assert.match(readFileSync(join(dir, 'journal.md'), 'utf8'), /usage limit/);
     assert.match(readFileSync(join(dir, 'agent-output.log'), 'utf8'), /usage limit reached/);
+
+    // The resume must be countable afterwards, or the statistic that claims to
+    // report resumes is decorative.
+    const run = listRuns(paths).find((candidate) => candidate.runId === runId);
+    assert.equal(run.resumes, 1, 'resume recorded on the run');
+    assert.equal(runStats([run]).resumes7d, 1, 'resume counted in statistics');
   });
 
   it('stops with an A2 after repeated non-limit failures', async () => {

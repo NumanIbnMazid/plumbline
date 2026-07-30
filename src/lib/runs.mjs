@@ -201,6 +201,13 @@ export function readRun(dir) {
     ts: line.ts ?? '',
   }));
 
+  // The journal is the only durable record of a resume: the watchdog writes a
+  // line each time a usage limit forced it to wait and relaunch.
+  const journalFile = join(dir, 'journal.md');
+  const resumes = existsSync(journalFile)
+    ? (readFileSync(journalFile, 'utf8').match(/watchdog: usage limit/g) ?? []).length
+    : 0;
+
   const complete = existsSync(join(dir, 'completion.json'));
   const state = complete
     ? 'complete'
@@ -229,6 +236,7 @@ export function readRun(dir) {
     budget: { spentUsd: Number(spentUsd.toFixed(2)), pct: Number(pct.toFixed(1)), tokens },
     attention,
     gates,
+    resumes,
     lastActivity,
     dir,
   };
