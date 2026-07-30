@@ -341,6 +341,7 @@ Node.js 20.11 or newer. No runtime dependencies.
 
 - **[User guide](USER-GUIDE.md) — start here: how to use it, what happens, worked examples**
 - [Vision](VISION.md) — the owner's canonical direction: what this is for, the decisions behind it, and what it will not become. Where any other document disagrees with it, this one wins.
+- [Traceability](docs/TRACEABILITY.md) — every vision commitment mapped to the ticket that builds it or the code that already did
 - [Philosophy](PHILOSOPHY.md) — why it works this way
 - [Concepts](CONCEPTS.md) — the theory: what was taken from the wider multi-agent field, what was rejected, and why
 - [Getting started](docs/getting-started.md)
