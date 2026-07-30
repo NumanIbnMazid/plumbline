@@ -233,12 +233,29 @@ export function installAgents(root, config) {
     actions.push({ item: `${label} (${set.size} agents)`, action: written === 0 ? 'unchanged' : 'wired' });
   };
 
-  const asIs = (name, body) => ({ filename: name, content: body });
+  // A role declares a tier — "this is a file sweep", "this is a design
+  // decision" — never a model name, because model identifiers churn and a stale
+  // one does not degrade: the agent fails to start. The owner maps tiers to
+  // real identifiers in `models`, and a tier left blank stays blank, which
+  // every tool reads as "inherit the session's model".
+  const modelFor = (body) => {
+    const tier = /^tier:\s*(\S+)\s*$/m.exec(body)?.[1];
+    return tier ? String(config.models?.[tier] ?? '').trim() : '';
+  };
+  // `tier:` is Plumbline's own field; no tool understands it, so it is replaced
+  // by that tool's own `model:` rather than shipped beside it.
+  const withModel = (body) => {
+    const model = modelFor(body);
+    return body.replace(/^tier:.*\n/m, model ? `model: ${model}\n` : '');
+  };
+
+  const asIs = (name, body) => ({ filename: name, content: withModel(body) });
 
   // Tool-neutral copy, named in AGENTS.md, so a tool with no subagent concept
   // (Kimi today) can still be told to read the file and adopt the role inline.
-  // This one gets every role, including the neutral ones.
-  writeSet(join(root, '.plumbline', 'agents'), shipped, asIs, '.plumbline/agents/');
+  // This one gets every role, including the neutral ones, and keeps `tier:` —
+  // an agent adopting the role inline can read the mapping itself.
+  writeSet(join(root, '.plumbline', 'agents'), shipped, (name, body) => ({ filename: name, content: body }), '.plumbline/agents/');
 
   // Claude and Gemini read markdown with YAML frontmatter and honour a `tools`
   // allowlist, so the canonical file is written verbatim. Fields beyond
@@ -260,7 +277,7 @@ export function installAgents(root, config) {
       spawnable,
       (name, body) => ({
         filename: name,
-        content: body.replace(/^tools:.*$/m, (line) =>
+        content: withModel(body).replace(/^tools:.*$/m, (line) =>
           `${line}\nreadonly: ${/\b(Edit|Write)\b/.test(line) ? 'false' : 'true'}`,
         ),
       }),
@@ -278,11 +295,13 @@ export function installAgents(root, config) {
         const slug = name.replace(/\.md$/, '');
         const description = (/^description:\s*(.*)$/m.exec(body)?.[1] ?? `Plumbline ${slug}`).trim();
         const instructions = body.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+        const model = modelFor(body);
         return {
           filename: `${slug}.toml`,
           content:
             `name = ${JSON.stringify(slug)}\n` +
             `description = ${JSON.stringify(description)}\n` +
+            (model ? `model = ${JSON.stringify(model)}\n` : '') +
             `developer_instructions = """\n${instructions}\n"""\n`,
         };
       },
@@ -311,6 +330,7 @@ export function agentCatalog() {
       // A neutral role is adopted by the session that is already running it;
       // it is never installed as something a tool can spawn.
       spawnable: !/^surface:\s*neutral\s*$/m.test(body),
+      tier: field('tier') || null,
     };
   });
 }

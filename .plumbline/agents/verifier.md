@@ -1,6 +1,7 @@
 ---
 name: verifier
 description: Runs the real build, tests, and gates, and reports what actually happened. Use before claiming any work is done. Never edits code to make a check pass.
+tier: cheap
 tools: Read, Grep, Glob, Bash
 ---
 

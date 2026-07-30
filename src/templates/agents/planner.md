@@ -1,6 +1,7 @@
 ---
 name: planner
 description: Decomposes a goal into ordered work units with real dependencies and an explicit out-of-scope list. Use before multi-file work. Produces a plan, not code.
+tier: strong
 tools: Read, Grep, Glob
 ---
 

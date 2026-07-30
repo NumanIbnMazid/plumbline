@@ -4,6 +4,16 @@ import { packageVersion } from './paths.mjs';
 export const MODES = ['agentic', 'regular'];
 export const SWITCHES = ['on', 'off'];
 
+/**
+ * The tiers a role may ask for, cheapest first.
+ *
+ * Roles declare a tier, never a model name. Model identifiers churn constantly,
+ * and a stale one does not degrade — the agent fails to start. A tier is a
+ * statement about the work ("this is a file sweep", "this is a design
+ * decision") that stays true across every provider and every rename.
+ */
+export const TIERS = ['cheap', 'standard', 'strong'];
+
 export function defaultConfig(projectName) {
   return {
     plumbline: packageVersion(),
@@ -26,6 +36,11 @@ export function defaultConfig(projectName) {
       heartbeatSeconds: 60,
     },
     tools: { claude: true, cursor: true, codex: true, gemini: false },
+    // Empty means "inherit whatever the session is using", which is the only
+    // safe default: Plumbline cannot know which models this owner has access
+    // to, and guessing an identifier breaks the agent outright. Fill these in
+    // to make the routing rule in 40-budget.md actually apply to delegates.
+    models: { cheap: '', standard: '', strong: '' },
     tracker: 'github',
     dashboard: { port: 7317 },
   };
@@ -121,6 +136,17 @@ export function normalizeConfig(input) {
     autonomy[key] = value;
   }
 
+  const models = { ...base.models };
+  for (const tier of TIERS) {
+    const value = input?.models?.[tier];
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string') {
+      problems.push(`models.${tier} must be a string model identifier; ignoring it`);
+      continue;
+    }
+    models[tier] = value.trim();
+  }
+
   const tracker =
     typeof input?.tracker === 'string' && input.tracker.trim() ? input.tracker.trim() : base.tracker;
 
@@ -150,6 +176,7 @@ export function normalizeConfig(input) {
     gates,
     autonomy,
     tools,
+    models,
     tracker,
     dashboard: { port },
     degraded: problems.length > 0,

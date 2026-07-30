@@ -1111,6 +1111,43 @@ describe('built-in agents', () => {
     }
   });
 
+  it('maps a role tier onto each tool, and never invents a model id', () => {
+    // A stale model identifier does not degrade — the agent fails to start —
+    // so a tier the owner has not mapped must produce no `model` line at all.
+    const root = scratch();
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, codex: true } }),
+    );
+    install(root);
+    for (const dir of ['.claude/agents', '.cursor/agents']) {
+      const body = readFileSync(join(root, dir, 'explorer.md'), 'utf8');
+      assert.doesNotMatch(body, /^model:/m, 'no mapping means no model line');
+      assert.doesNotMatch(body, /^tier:/m, 'tier is our own field, not a tool field');
+    }
+    assert.doesNotMatch(readFileSync(join(root, '.codex', 'agents', 'explorer.toml'), 'utf8'), /^model = /m);
+    // The neutral copy keeps the tier: an agent adopting the role inline can
+    // read the mapping itself.
+    assert.match(readFileSync(join(root, '.plumbline', 'agents', 'explorer.md'), 'utf8'), /^tier: cheap$/m);
+
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({
+        projectName: 'x',
+        tools: { claude: true, cursor: true, codex: true },
+        models: { cheap: 'test-cheap-1', strong: 'test-strong-1' },
+      }),
+    );
+    upgrade(root);
+    for (const dir of ['.claude/agents', '.cursor/agents']) {
+      assert.match(readFileSync(join(root, dir, 'explorer.md'), 'utf8'), /^model: test-cheap-1$/m, dir);
+      assert.match(readFileSync(join(root, dir, 'planner.md'), 'utf8'), /^model: test-strong-1$/m, dir);
+      // `standard` was left unmapped, so those roles still inherit.
+      assert.doesNotMatch(readFileSync(join(root, dir, 'implementer.md'), 'utf8'), /^model:/m);
+    }
+    assert.match(readFileSync(join(root, '.codex', 'agents', 'planner.toml'), 'utf8'), /^model = "test-strong-1"$/m);
+  });
+
   it('names the neutral copy in AGENTS.md for tools without subagents', () => {
     const root = scratch();
     install(root);

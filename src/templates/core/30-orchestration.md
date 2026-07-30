@@ -13,6 +13,27 @@ Managed by Plumbline.
 
 Escalating a tier multiplies both cost and failure modes. Most work is T0 or T1.
 
+## Shapes — name the one you are using
+
+A tier says how much orchestration. A shape says what it looks like. Say which
+you are using before you start, because the failure modes differ:
+
+| Shape | What it is | Fails by |
+|---|---|---|
+| **Sequential** | each step consumes the last one's output | one bad early step poisons everything after it — verify between steps, not only at the end |
+| **Parallel** | independent work at the same time, merged by the parent | work that was not actually independent: two workers editing one file, or a shared port, database, or fixture |
+| **Hierarchical** | one accountable parent, workers beneath it | depth creep — a worker that delegates becomes a second parent, and accountability forks |
+| **Event-driven** | something reacts to a state change rather than being called | invisibility: nothing shows what fired, or a trigger loops |
+
+Plumbline is already event-driven in three places, and they are worth
+recognising as such: the session hook fires on session start, the watchdog
+reacts to a usage limit or a crash, and gates fire on a claim of completion.
+Each writes a record — digest, journal line, verification line — because an
+event-driven step that leaves no trace cannot be debugged after the fact.
+
+Most work is sequential inside a hierarchy. Reach for parallel when the units
+genuinely do not touch, and prefer it over sequential only then.
+
 ## Loop safety (T2) — all five, every time
 
 1. **Completion promise.** A fixed string the agent emits only when the backlog
@@ -38,6 +59,27 @@ Escalating a tier multiplies both cost and failure modes. Most work is T0 or T1.
   evict. An eviction captures the conflict and test context for the re-run.
 - Tier the pipeline depth: trivial units skip research and review; large units
   get a plan and an independent review.
+
+A worktree is a fresh checkout, not a fresh machine, and the difference is where
+parallel runs actually break:
+
+- **A worktree is not ready to work in.** Dependencies, caches, build output, and
+  local databases are not shared with the main checkout, so a unit that skips
+  setup fails in ways that look like code faults. Give the project a documented
+  setup command in `.plumbline/project/10-stack-and-commands.md` and run it when
+  a worktree is created.
+- **`.env` files are usually untracked**, so a new worktree has none. Copy them
+  from the main checkout rather than reinventing configuration per unit — and
+  never commit them.
+- **Anything with a fixed number collides.** Dev-server ports, container names,
+  database names: two units running the same suite at once will fight over them.
+  Vary them per worktree through the environment.
+- **`.git` is shared between worktrees.** `git stash` in one is visible in all of
+  them, which makes it a genuinely bad idea during parallel work. Commit to the
+  unit's own branch instead.
+- **Concurrency is limited by review, not by compute.** Four or five units in
+  flight is the practical ceiling: past that, the parent cannot actually read
+  what came back, and unread work is unverified work.
 
 ## The organizational model — own the task from the root
 

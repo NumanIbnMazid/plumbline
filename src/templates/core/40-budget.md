@@ -33,6 +33,13 @@ The same ladder applies to reasoning effort where the tool exposes one. Effort
 is a dial, not a personality: raise it for the decision, lower it for the
 typing.
 
+Delegates route by **tier**, not by model name. Each role in `.plumbline/agents/`
+declares `cheap`, `standard`, or `strong`, and `models` in
+`plumbline.config.json` maps those to identifiers this owner actually has. A
+tier left blank means "inherit the session's model" — Plumbline never guesses an
+identifier, because a stale one does not degrade gracefully, it stops the agent
+from starting.
+
 ## Context discipline
 
 - Reference files by path instead of pasting them when the reader can open the

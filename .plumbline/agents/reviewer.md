@@ -1,6 +1,7 @@
 ---
 name: reviewer
 description: Reviews a change it did not write, for correctness, clarity, and risk. Use after implementation and before integration. Never given write tools.
+tier: strong
 tools: Read, Grep, Glob, Bash
 ---
 
