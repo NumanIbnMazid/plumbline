@@ -32,6 +32,16 @@ The first run appends this block (creating the file if it doesn't exist); later 
 
 Re-running `plumb init` on an already-installed project is a repair operation: `plumbline.config.json` is left alone (reported as `kept (yours)`), and anything already correctly wired reports `unchanged`. Pass `--force` to reset `plumbline.config.json` back to its defaults.
 
+## Seeing what it will do first
+
+`init` writes to files you may care about — your root `AGENTS.md`, your tool settings — so it can show the plan instead of asking for trust:
+
+```bash
+plumb init --dry-run
+```
+
+It reports every path it would create, update, or leave alone, distinguishes a fresh install from a refresh, and says explicitly when it would *append* a managed block to an existing file rather than replace the block it already owns. It also prints the exact session-hook command it would write, which depends on how Plumbline itself is installed. Nothing is written.
+
 ## What each created path is
 
 ```
