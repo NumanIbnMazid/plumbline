@@ -28,6 +28,7 @@ import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } 
 import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
 import { describeLock } from '../lib/lock.mjs';
 import { budgetState, describeBudget } from '../lib/budget.mjs';
+import { closeRun, closingReport } from '../lib/close.mjs';
 import {
   addUnit,
   planCheck,
@@ -54,6 +55,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb status               show runs, budgets, and anything awaiting the owner
   plumb run new <slug> --goal "..." [--ticket ID] [--mode M0|M1|M2]
   plumb run show <runId>
+  plumb run close <runId> [--incomplete --reason "..."] [--recorded]
+                             prove the backlog is empty and the gates pass, then close
   plumb run mode <runId> [M0|M1|M2]
                              what this mode enforces, or change it
   plumb run lesson <runId> --note "..." [--why "..."]
@@ -390,6 +393,33 @@ function cmdRun(paths, config, rest) {
     out(describeMode(next));
     return 0;
   }
+  if (sub === 'close') {
+    const runId = args.find((arg) => !arg.startsWith('--'));
+    if (!runId) throw new Error('usage: plumb run close <runId> [--incomplete --reason "..."] [--recorded]');
+    return closeRun(paths, config, runId, {
+      reason: flag(args, '--reason') ?? '',
+      incomplete: args.includes('--incomplete'),
+      useRecorded: args.includes('--recorded'),
+      runGatesFn: runGates,
+    })
+      .then((result) => {
+        if (!result.closed) {
+          out(result.why);
+          return 0;
+        }
+        out(closingReport(result));
+        out('');
+        // Close is the moment the knowledge is freshest, and the moment it is
+        // most likely to be lost.
+        out('Anything this run learned that a future session would want?');
+        out(`  plumb run lesson ${runId} --note "what to remember" --why "what it cost to learn"`);
+        return 0;
+      })
+      .catch((error) => {
+        err(error.message);
+        return 1;
+      });
+  }
   if (sub === 'lesson') {
     const run = findRun(paths, args[0] ?? '');
     const text = flag(args, '--note');
@@ -399,7 +429,7 @@ function cmdRun(paths, config, rest) {
     out(`  promote it from the dashboard to put it in ${HOME_DIR}/project/, or leave it here.`);
     return 0;
   }
-  throw new Error('usage: plumb run new|show|mode|gate|lesson ...');
+  throw new Error('usage: plumb run new|show|mode|gate|close|lesson ...');
 }
 
 /**

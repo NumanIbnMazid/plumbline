@@ -41,4 +41,23 @@ finished. This command records evidence, it does not manufacture it.
 
 The supervisor stops relaunching once this file exists, so do not write it to
 end a loop — write it because the work is done.
+
+## Closing it out
+
+One command does the whole thing, and refuses if it cannot:
+
+```bash
+plumb run close <runId>
+```
+
+It will not close while the checkpoint still lists work in flight or not
+started — say `--incomplete --reason "why"` if the run is genuinely being
+stopped short, and it records that as a distinct state rather than dressing an
+abandonment up as a completion. It runs the gates and refuses on a red one;
+`--recorded` accepts gate evidence already on file when it is recent enough.
+Then it writes the one completion record the guard accepts, clears the
+heartbeat, releases the supervisor lock, and prints the closing report.
+
+Never hand-write `completion.json`. That is how a bespoke shape got past review
+once and the guard mishandled it for a day.
 """

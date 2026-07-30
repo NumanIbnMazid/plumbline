@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -44,6 +44,7 @@ import { STALE_AFTER_MINUTES, lockLiveness, readLock, releaseLock, takeLock } fr
 import { hostname } from 'node:os';
 import { installService } from '../src/lib/service.mjs';
 import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.mjs';
+import { closeRun, closingReport } from '../src/lib/close.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2225,5 +2226,99 @@ describe('budget ceilings', () => {
     assert.equal(spend.model, 'big-model');
     assert.equal(spend.costUsd, 1.5);
     assert.throws(() => appendSpend(dir, { costUsd: 1 }), /name the unit/);
+  });
+});
+
+describe('closing a run', () => {
+  const greenGates = async () => [{ gate: 'tests', command: ['npm', 'test'], ok: true, ms: 10 }];
+  const redGates = async () => [{ gate: 'tests', command: ['npm', 'test'], ok: false, ms: 10 }];
+  const setup = (checkpoint) => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir, runId } = createRun(paths, { slug: 'closing', goal: 'Finish the thing' });
+    if (checkpoint) writeFileSync(join(dir, 'checkpoint.md'), checkpoint);
+    const config = { ...readConfig(paths.config), gates: [{ name: 'tests', command: ['npm', 'test'] }] };
+    return { paths, config, dir, runId };
+  };
+  const EMPTY = '## Goal\ng\n\n## Done\n- one\n\n## In flight\n\n## Not started\n\n';
+  const OPEN = '## Goal\ng\n\n## Done\n- one\n\n## In flight\n\n## Not started\n- two\n';
+
+  it('refuses while work is open, and takes --incomplete only with a reason', async () => {
+    const { paths, config, runId } = setup(OPEN);
+    await assert.rejects(
+      () => closeRun(paths, config, runId, { runGatesFn: greenGates }),
+      /still has work open/,
+    );
+    await assert.rejects(
+      () => closeRun(paths, config, runId, { incomplete: true, runGatesFn: greenGates }),
+      /needs --reason/,
+      'an unexplained abandonment is not a record',
+    );
+    const result = await closeRun(paths, config, runId, {
+      incomplete: true,
+      reason: 'descoped by the owner',
+      runGatesFn: greenGates,
+    });
+    assert.equal(result.record.state, 'closed-incomplete', 'not dressed up as a completion');
+    assert.equal(result.record.outstanding, 1);
+  });
+
+  it('runs the gates and refuses to close on a red one', async () => {
+    const { paths, config, runId, dir } = setup(EMPTY);
+    await assert.rejects(() => closeRun(paths, config, runId, { runGatesFn: redGates }), /failed/);
+    // The refusal must close the obvious loophole explicitly.
+    await assert.rejects(
+      () => closeRun(paths, config, runId, { runGatesFn: redGates }),
+      /Editing a gate to make it pass is not one of the options/,
+    );
+    assert.equal(existsSync(join(dir, 'completion.json')), false, 'nothing is written on a failure');
+  });
+
+  it('writes the one canonical record the guard accepts', async () => {
+    const { paths, config, runId, dir } = setup(EMPTY);
+    const result = await closeRun(paths, config, runId, { runGatesFn: greenGates });
+    const record = JSON.parse(readFileSync(join(dir, 'completion.json'), 'utf8'));
+    assert.equal(record.inferred, false);
+    assert.equal(record.state, 'complete');
+    assert.equal(record.evidence.source, 'ran');
+    // The whole point: what close writes, the guard must accept.
+    assert.equal(stopGuard(paths, { ...config, guard: 'on' }).block, false);
+    assert.match(closingReport(result), /ran here and passed/);
+    assert.equal(existsSync(join(dir, 'heartbeat.json')), false, 'the supervisor is not coming back');
+  });
+
+  it('accepts fresh recorded evidence and refuses stale', async () => {
+    const { paths, config, runId, dir } = setup(EMPTY);
+    appendVerification(dir, { gate: 'tests', command: ['npm', 'test'], ok: true });
+    const fresh = await closeRun(paths, config, runId, { useRecorded: true, runGatesFn: greenGates });
+    assert.equal(fresh.record.evidence.source, 'recorded');
+
+    // Two hours later the same evidence is not evidence of anything current.
+    rmSync(join(dir, 'completion.json'));
+    await assert.rejects(
+      () => closeRun(paths, config, runId, {
+        useRecorded: true,
+        now: Date.now() + 120 * 60_000,
+        runGatesFn: greenGates,
+      }),
+      /past the .* window/,
+    );
+  });
+
+  it('refuses to close on recorded evidence that does not exist', async () => {
+    const { paths, config, runId } = setup(EMPTY);
+    await assert.rejects(
+      () => closeRun(paths, config, runId, { useRecorded: true, runGatesFn: greenGates }),
+      /no passing gate is recorded/,
+    );
+  });
+
+  it('is idempotent, and says so rather than rewriting the record', async () => {
+    const { paths, config, runId } = setup(EMPTY);
+    await closeRun(paths, config, runId, { runGatesFn: greenGates });
+    const again = await closeRun(paths, config, runId, { runGatesFn: greenGates });
+    assert.equal(again.closed, false);
+    assert.match(again.why, /already closed/);
   });
 });
