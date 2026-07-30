@@ -15,8 +15,18 @@ No daemon, no database, no cloud, no runtime dependencies.
 
 ## Install
 
+Clone it once, then point it at any project:
+
 ```bash
-npx @numanibnmazid/plumbline init
+git clone https://github.com/NumanIbnMazid/plumbline.git ~/src/plumbline
+cd ~/src/plumbline && npm install && npm link
+```
+
+`npm install` pulls nothing — there are no dependencies — and `npm link` puts
+`plumb` on your PATH. Then, from the repository you want governed:
+
+```bash
+plumb init
 ```
 
 That's the whole integration. It works on a fresh repository and on a
@@ -25,9 +35,15 @@ twelve-year-old one: existing `AGENTS.md`, `CLAUDE.md`, and tool settings are
 own markers.
 
 ```bash
-npx @numanibnmazid/plumbline check     # is this project actually governed?
-npx @numanibnmazid/plumbline dash      # open the dashboard
+plumb check     # is this project actually governed?
+plumb dash      # open the dashboard
 ```
+
+Prefer not to link? Call it by path — `node ~/src/plumbline/bin/plumb.mjs init` —
+and `init` writes a session hook pointing at that clone, so the digest still
+fires. Prefer it per-project? `npm install --save-dev
+git+https://github.com/NumanIbnMazid/plumbline.git` and the hook becomes a
+relative path every teammate shares.
 
 ## What you get
 
@@ -178,7 +194,8 @@ gate that tries to wrap one is rejected.
 ## Upgrading
 
 ```bash
-npx @numanibnmazid/plumbline upgrade
+cd ~/src/plumbline && git pull    # then, in each governed project:
+plumb upgrade
 ```
 
 Replaces `.plumbline/core/`, rewires entrypoints, and reports every change.

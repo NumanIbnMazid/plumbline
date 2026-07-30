@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { PACKAGE_ROOT } from './paths.mjs';
 
 export const BEGIN = '<!-- plumbline:begin — managed block, edits here are overwritten -->';
 export const END = '<!-- plumbline:end -->';
@@ -80,7 +81,39 @@ export function bridgeBlock({ home, tool }) {
  * to whatever `plumb` is on PATH for global installs.
  */
 export const HOOK_MARKER = 'plumb.mjs context';
-const CONTEXT_COMMAND = `node node_modules/@numanibnmazid/plumbline/bin/${HOOK_MARKER} 2>/dev/null || plumb context`;
+
+/**
+ * Build a session-hook command that will actually run in *this* project.
+ *
+ * Plumbline is installed one of three ways, and a hook that assumes the wrong
+ * one fails silently — the digest never fires and the project is ungoverned
+ * while looking governed, which is the exact failure this tool exists to
+ * prevent. So the command is computed at install time from what is really
+ * reachable, and always keeps a PATH fallback for a global install.
+ *
+ * A bare package name is never used: both `plumbline` and `plumb` on npm
+ * belong to unrelated projects, and a governance hook must not be able to
+ * execute a stranger's package.
+ */
+export function contextCommand(root) {
+  const quote = (p) => (/[\s"']/.test(p) ? `"${p}"` : p);
+
+  // 1. A dependency of the project: relative, so it works for every teammate.
+  const local = join(root, 'node_modules', '@numanibnmazid', 'plumbline', 'bin', 'plumb.mjs');
+  if (existsSync(local)) {
+    return `node node_modules/@numanibnmazid/plumbline/bin/${HOOK_MARKER} 2>/dev/null || plumb context`;
+  }
+
+  // 2. Running from a clone: point at that clone by absolute path. Machine
+  //    specific by nature, which is why the PATH fallback stays.
+  const own = join(PACKAGE_ROOT, 'bin', 'plumb.mjs');
+  if (existsSync(own)) {
+    return `node ${quote(own)} context 2>/dev/null || plumb context`;
+  }
+
+  // 3. Nothing resolvable here; rely on PATH.
+  return 'plumb context';
+}
 
 /**
  * Recognise a hook this tool wrote in any released form, so an upgrade replaces
@@ -100,13 +133,10 @@ export function wireClaude(root) {
   const existing = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
   const foreign = existing.filter((entry) => !isOurHook(entry));
   const current = existing.filter(isOurHook);
-  const alreadyCurrent =
-    current.length === 1 && JSON.stringify(current[0]).includes(CONTEXT_COMMAND);
+  const command = contextCommand(root);
+  const alreadyCurrent = current.length === 1 && JSON.stringify(current[0]).includes(command);
 
-  settings.hooks.SessionStart = [
-    ...foreign,
-    { hooks: [{ type: 'command', command: CONTEXT_COMMAND }] },
-  ];
+  settings.hooks.SessionStart = [...foreign, { hooks: [{ type: 'command', command }] }];
   writeJson(file, settings);
   return alreadyCurrent ? 'unchanged' : current.length > 0 ? 'updated' : 'wired';
 }
@@ -124,7 +154,7 @@ export function wireGemini(root) {
     ...existing.filter((entry) => !isOurHook(entry)),
     {
       hooks: [
-        { name: 'plumbline-governance', type: 'command', command: CONTEXT_COMMAND, timeout: 10000 },
+        { name: 'plumbline-governance', type: 'command', command: contextCommand(root), timeout: 10000 },
       ],
     },
   ];

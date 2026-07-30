@@ -9,7 +9,7 @@ Node.js 20.11 or newer. No runtime dependencies, no daemon, no account.
 ## Install
 
 ```bash
-npx @numanibnmazid/plumbline init
+plumb init
 ```
 
 `plumb init` finds the project root by walking up from the current directory: the nearest ancestor holding `plumbline.config.json` if this is already a Plumbline project, otherwise the nearest `.git` directory, otherwise the directory you ran it from. Run it from anywhere inside a repository — including a subpackage of a monorepo — and it installs once, at the repository root, not wherever your shell happened to be.
@@ -58,7 +58,7 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 1. **Install.**
 
    ```bash
-   npx @numanibnmazid/plumbline init
+   plumb init
    ```
 
 2. **Fill in your project's own rules.** Everything in `.plumbline/project/` is yours from the moment it's created — `plumb upgrade` will never touch it again. Open `.plumbline/project/10-stack-and-commands.md` and `.plumbline/project/20-git-and-authorship.md` and replace the placeholders with what's actually true here: the commands that build, test, and lint this project, the directories that need care, and your commit/branch/authorship policy. Delete anything that doesn't apply — an inherited rule nobody follows teaches agents that rules are optional. Full guidance in [rules](rules.md).
@@ -76,7 +76,7 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 4. **Run the check.**
 
    ```bash
-   npx @numanibnmazid/plumbline check --gates
+   plumb check --gates
    ```
 
    With no findings, this prints `OK — governance is in force (11 managed rules, 3 project rules).` and then runs your gates. Any problem it reports — a missing bridge file, an unwired hook, a hand-edited managed rule — comes with the exact fix to run.
@@ -108,7 +108,7 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 The mechanism, not the bridge file, is what matters. `plumb context` prints a session digest, and for Claude Code and Gemini CLI, `plumb init` wires a `SessionStart` hook that runs it automatically at session start, on resume, and after compaction. The hook deliberately doesn't call `npx` — it tries the locally installed binary first and falls back to whatever `plumb` resolves to on PATH, so a hook that fires on every session start never depends on the network or on resolving a bare package name (see [tool integration](tools.md) for why that matters). To confirm the hook is actually wired rather than just present in a file somewhere:
 
 ```bash
-npx @numanibnmazid/plumbline context
+plumb context
 ```
 
 This prints exactly what the hook injects — a `PLUMBLINE GOVERNANCE` banner naming the project, mode, and watchdog state, the list of core and project rule files, and any unfinished runs. Run it on its own to see the digest without starting a tool session.
@@ -116,7 +116,7 @@ This prints exactly what the hook injects — a `PLUMBLINE GOVERNANCE` banner na
 To check the hook wiring itself rather than its output:
 
 ```bash
-npx @numanibnmazid/plumbline doctor
+plumb doctor
 ```
 
 Under "Tool wiring" this reports, per tool, whether the bridge file is present and whether the `SessionStart` hook is wired — for Claude Code specifically it distinguishes `CLAUDE.md bridged` from `SessionStart hook wired`, so a bridge file with no working hook behind it is visible rather than silently assumed. `plumb check` also flags a missing Claude Code hook as a warning (`Claude Code SessionStart hook is not wired, so the digest is not injected automatically`), with `plumb init` as the fix.
@@ -129,7 +129,7 @@ The most direct check: open a fresh Claude Code (or Gemini CLI) session in the r
 - **`no governance installed here yet — run "plumb init" first`** — `plumb dash` (or `plumb upgrade`) couldn't find `plumbline.config.json` at the resolved project root. Confirm you're inside the same repository `plumb init` was run in.
 - **`plumb check` reports a warning instead of `OK`** — every warning it prints comes with a `fix:` line naming the exact command to run next; there's no need to guess.
 - **Nothing was created where you expected** — `plumb init` installs at the repository root it finds by walking up from the current directory, not necessarily the directory you ran it from. See [What each created path is](#what-each-created-path-is) above.
-- **`plumb: command not found`** — the `plumb` binary is only on `PATH` if it's installed globally or as a project dependency with `node_modules/.bin` on `PATH`. Use `npx @numanibnmazid/plumbline <command>` until then.
+- **`plumb: command not found`** — the `plumb` binary is only on `PATH` if it's installed globally or as a project dependency with `node_modules/.bin` on `PATH`. Use `plumb <command>` until then.
 
 ## Confirming what you have installed
 

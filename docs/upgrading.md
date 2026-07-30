@@ -5,7 +5,7 @@ This page covers how `plumb upgrade` works, the guarantee it makes about your pr
 ## Running it
 
 ```bash
-npx @numanibnmazid/plumbline upgrade
+plumb upgrade
 ```
 
 This refuses to run if `plumbline.config.json` doesn't exist yet (`nothing to upgrade here — run "plumb init" first`) — upgrade repairs an existing install, it doesn't create one.
@@ -20,7 +20,7 @@ This refuses to run if `plumbline.config.json` doesn't exist yet (`nothing to up
 6. **Writes a fresh `.plumbline/installed.json`** recording the new version, timestamp, current rule lists, and tool config, so the next `plumb doctor` or dashboard load compares against up-to-date state.
 
 ```
-$ npx @numanibnmazid/plumbline upgrade
+$ plumb upgrade
 Plumbline 0.1.0 -> 0.2.0
 
   updated              .plumbline/core/40-budget.md
@@ -59,7 +59,7 @@ Everything `plumb upgrade` can touch is an ordinary file in the repository, with
 Because of that, an upgrade is just a working-tree change like any other:
 
 ```bash
-npx @numanibnmazid/plumbline upgrade
+plumb upgrade
 git status
 git diff .plumbline/core/
 ```
@@ -111,18 +111,28 @@ Plumbline's own `CHANGELOG.md` states its own policy plainly: because `plumb upg
 The managed rule set and the CLI's own behavior are both pre-1.0 and can change release to release — a `plumb upgrade` can rewrite the wording of a core rule you were relying on. If the exact text matters to your workflow (a rule your own tooling parses, a review checklist tied to specific wording), pin an exact version rather than always running the latest:
 
 ```bash
-npx @numanibnmazid/plumbline@0.1.0 init
+cd ~/src/plumbline && git checkout v0.1.0
 ```
 
-or add `@numanibnmazid/plumbline` as a pinned `devDependency` in `package.json` instead of always invoking through a bare `npx @numanibnmazid/plumbline`, which resolves to whatever is currently published. `.plumbline/installed.json` and the `plumbline` field in `plumbline.config.json` both record which version last wrote the surface, so a later drift between "what's installed" and "what the CLI would install now" stays visible instead of silent.
+Because the tool is installed from a clone, the pin is a git ref: check out the tag or commit you want and leave it there, and `plumb upgrade` will only ever write that version's rules. A project that pins it as a git `devDependency` can pin the same way (`git+https://github.com/NumanIbnMazid/plumbline.git#v0.1.0`).
+
+`.plumbline/installed.json` and the `plumbline` field in `plumbline.config.json` both record which version last wrote the surface, so a later drift between "what's installed" and "what the CLI would install now" stays visible instead of silent.
 
 ## Why the exact package name matters here
 
-`plumbline.config.json`'s own `plumbline` field, `.plumbline/installed.json`, and the `node_modules/@numanibnmazid/plumbline/...` path the `SessionStart` hook resolves directly (see [tool integration](tools.md)) all assume one specific installed package. If a project pins `@numanibnmazid/plumbline` as a `devDependency`, an upgrade is really two separate steps: `npm install @numanibnmazid/plumbline@latest` (or a specific version) to move the installed code, then `plumb upgrade` to refresh the governance surface itself. Bumping the npm dependency alone never touches `.plumbline/` or any bridge file — nothing runs automatically on `npm install`.
+Upgrading is always two separate steps, because moving the code and rewriting the governance surface are different acts:
 
-## Upgrading when you don't use npx at all
+1. **Move the code.** `git pull` in your clone, or `npm install` the newer git ref if you pinned it as a dependency.
+2. **Refresh the surface.** `plumb upgrade` in each governed project.
 
-Nothing about `plumb upgrade` requires `npx`. If `@numanibnmazid/plumbline` is installed as a project `devDependency` or globally, the bare `plumb upgrade` does exactly the same thing as `npx @numanibnmazid/plumbline upgrade` — `npx` is only there so the very first `init` (and, by the same logic, an occasional `upgrade` on a machine without a prior install) works with no setup at all. Once the binary is on `PATH`, prefer the bare form; it's what every command *other* than `init`/`upgrade` is shown as throughout this documentation.
+Step 1 alone never touches `.plumbline/` or any bridge file — nothing runs automatically on install. That separation is deliberate: pulling a newer tool should not silently rewrite the rules a running project is being held to.
+
+## When the hook points at your clone
+
+If you installed by clone and `npm link`, `init` writes a session hook naming that clone by absolute path, with a `|| plumb context` fallback for anyone who has `plumb` on `PATH`. That path is machine-specific by nature. Two consequences worth knowing:
+
+- **Moving or deleting the clone breaks the hook.** Re-run `plumb init` from the new location; `plumb doctor` reports the hook as unwired if it can no longer resolve.
+- **A teammate cloning your project gets the fallback**, which works if they have `plumb` on `PATH` and does nothing if they do not. For a shared repository, install Plumbline as a git `devDependency` instead — then the hook is a relative `node_modules/...` path that resolves identically for everyone.
 
 ## What doesn't change, in one place
 

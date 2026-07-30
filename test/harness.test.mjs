@@ -21,7 +21,7 @@ import {
   writeAttention,
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
-import { HOOK_MARKER, upsertBlock } from '../src/lib/bridges.mjs';
+import { HOOK_MARKER, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const temps = [];
@@ -103,6 +103,36 @@ describe('install', () => {
     assert.deepEqual(settings.env, { MINE: '1' });
     assert.ok(settings.hooks.PreToolUse, 'existing hook preserved');
     assert.ok(JSON.stringify(settings.hooks.SessionStart).includes(HOOK_MARKER));
+  });
+
+  it('writes a session hook that actually runs where it is installed', () => {
+    const root = scratch();
+    install(root);
+    const settings = JSON.parse(readFileSync(join(root, '.claude', 'settings.json'), 'utf8'));
+    const command = settings.hooks.SessionStart.at(-1).hooks[0].command;
+
+    // The whole point of the hook is that it fires. A command naming a package
+    // that is not reachable from this project would fail silently and leave the
+    // project ungoverned while looking governed.
+    assert.match(command, /plumb\.mjs context/);
+    const resolved = /node\s+("[^"]+"|\S+)\s+context/.exec(command);
+    assert.ok(resolved, 'hook invokes a concrete script path');
+    const scriptPath = resolved[1].replace(/^"|"$/g, '');
+    const absolute = scriptPath.startsWith('/') ? scriptPath : join(root, scriptPath);
+    assert.ok(existsSync(absolute), `hook target must exist: ${absolute}`);
+
+    const printed = execFileSync(process.execPath, [absolute, 'context'], { cwd: root, encoding: 'utf8' });
+    assert.match(printed, /PLUMBLINE GOVERNANCE/);
+  });
+
+  it('prefers a project-local dependency over an absolute clone path', () => {
+    const root = scratch();
+    const local = join(root, 'node_modules', '@numanibnmazid', 'plumbline', 'bin');
+    mkdirSync(local, { recursive: true });
+    writeFileSync(join(local, 'plumb.mjs'), '// stand-in for an installed dependency\n');
+    const command = contextCommand(root);
+    assert.match(command, /^node node_modules\/@numanibnmazid\/plumbline\/bin\/plumb\.mjs context/);
+    assert.doesNotMatch(command, /^node \//, 'a relative path keeps the hook portable for teammates');
   });
 
   it('replaces a hook written by an older release instead of stacking one', () => {
