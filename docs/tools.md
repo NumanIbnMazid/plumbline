@@ -8,28 +8,123 @@ Everything Plumbline writes is a plain file, so any tool that can read a markdow
 
 | Tool | Reads | Session hook | Config switch |
 |---|---|---|---|
-| Claude Code | `CLAUDE.md`, `.claude/settings.json` | yes — `SessionStart` runs `npx @numanibnmazid/plumbline context` | `tools.claude` (default `true`) |
-| Gemini CLI | `AGENTS.md` (via `.gemini/settings.json` context config), `.gemini/settings.json` | yes — `SessionStart` runs `npx @numanibnmazid/plumbline context` | `tools.gemini` (default `false`) |
+| Claude Code | `CLAUDE.md`, `.claude/settings.json` | yes — `SessionStart` runs the digest command below | `tools.claude` (default `true`) |
+| Gemini CLI | `AGENTS.md` (via `.gemini/settings.json` context config), `.gemini/settings.json` | yes — `SessionStart` runs the same digest command | `tools.gemini` (default `false`) |
 | Cursor | `.cursor/rules/plumbline.mdc`, `AGENTS.md` | no — an `alwaysApply` rule, not an executed hook | `tools.cursor` (default `true`) |
 | Codex CLI | `AGENTS.md` | no | `tools.codex` exists in config (default `true`) but gates nothing — see below |
 | Kimi | `AGENTS.md` | no | none — there is no `tools.kimi` switch |
 
+## What the hook actually runs
+
+The `SessionStart` hook Claude Code and Gemini CLI get is not a plain `npx` call. It's a fallback chain:
+
+```
+node node_modules/@numanibnmazid/plumbline/bin/plumb.mjs context 2>/dev/null || plumb context
+```
+
+It tries the copy installed in this project's own `node_modules` first (silencing its own stderr), and only if that fails falls back to whatever `plumb` resolves to on `PATH` — for a global install. Deliberately no `npx`: a hook that fires on every single session start can't depend on a network round-trip, and it can't safely resolve a bare package name either, since a governance hook that might end up executing a stranger's identically-named package is worse than no hook at all. Resolving the installed path directly avoids both problems.
+
+Re-running `plumb init` or `plumb upgrade` won't stack a second hook entry next to this one, and it also recognizes and replaces an older-format entry from a previous release (including the plain `npx plumbline context` shape earlier versions wired) rather than leaving a stale duplicate beside the current one — as long as the entry is one Plumbline itself wrote. A `SessionStart` entry you wrote yourself, for something unrelated, is left alone either way.
+
+The bridge text shown to the *agent* (in `AGENTS.md`, `CLAUDE.md`, and Cursor's rule file) is simpler, since it's meant for an interactive read rather than an unattended cron-like trigger: it just says to run `plumb context` for the digest, assuming `plumb` is already on `PATH`.
+
+## What gets written, concretely
+
+This is `AGENTS.md`'s managed block exactly as Plumbline writes it — the version read by Codex CLI, Kimi, and any other AGENTS.md-native tool:
+
+```markdown
+<!-- plumbline:begin — managed block, edits here are overwritten -->
+## Governance (Plumbline)
+
+Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any
+tool that reads AGENTS.md). This block is a bridge: the rules live in the
+files below. Read them from disk at the start of every session and after
+every resume or compaction. Never act on a remembered version of a rule.
+
+1. .plumbline/core/ — the managed rule surface. Read every file; they apply together.
+2. .plumbline/project/ — this project's own rules (stack, domain, conventions).
+3. .plumbline/WORKFLOW.md — how autonomous and long-running work is governed.
+4. plumbline.config.json — current mode, watchdog state, budgets, gates. Read it; never edit it.
+
+Print the current session digest at any time: plumb context
+
+Non-negotiable regardless of task: no unauthorized bypassing of hooks,
+branch protection, or permission checks; no secrets or private data in
+git; report a check as passing only when its command ran here and
+succeeded; escalate owner-gated decisions instead of guessing.
+<!-- plumbline:end -->
+```
+
+`CLAUDE.md`'s block is identical except for one line — "Claude Code entry point." in place of the "Entry point for AI coding agents (…)" preamble — because the reading chain and the non-negotiables apply regardless of which tool is reading them. Everything outside the `<!-- plumbline:begin -->` / `<!-- plumbline:end -->` markers, in either file, is whatever you already had there.
+
+Cursor's `.cursor/rules/plumbline.mdc` carries the same block again, wrapped in frontmatter that makes it apply automatically:
+
+```markdown
+---
+description: Discover this project's canonical agent rules
+alwaysApply: true
+---
+
+## Governance (Plumbline)
+
+Cursor rule bridge. This block is a bridge: the rules live in the files below.
+...
+```
+
+`.claude/settings.json` gets the fallback-chain command from above, merged into whatever hooks were already there:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node node_modules/@numanibnmazid/plumbline/bin/plumb.mjs context 2>/dev/null || plumb context"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`.gemini/settings.json` gets both the `AGENTS.md` context pointer and the same command, with a name and timeout Claude's entry doesn't carry:
+
+```json
+{
+  "context": { "fileName": ["AGENTS.md"] },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "plumbline-governance",
+            "type": "command",
+            "command": "node node_modules/@numanibnmazid/plumbline/bin/plumb.mjs context 2>/dev/null || plumb context",
+            "timeout": 10000
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
 ## Claude Code
 
-`plumb init` (when `tools.claude` is true) writes two things:
-
-- `CLAUDE.md` — the bridge block, inserted or updated between `<!-- plumbline:begin -->` / `<!-- plumbline:end -->` markers, leaving any of your own content in the file untouched.
-- `.claude/settings.json` — a `SessionStart` hook entry running `npx @numanibnmazid/plumbline context`, added only if one isn't already there. If the file exists but isn't valid JSON, `plumb init` refuses to touch it rather than guess.
+`plumb init` (when `tools.claude` is true) writes `CLAUDE.md` and wires the `.claude/settings.json` hook shown above. If the file exists but isn't valid JSON, `plumb init` refuses to touch it rather than guess.
 
 This is a real, executed mechanism: the hook fires at session start, on resume, and after compaction, and its output — the session digest — is injected directly into context. `plumb check` verifies it specifically: a Claude Code hook that isn't wired is reported as a warning with `plumb init` as the fix, and `plumb doctor` reports `CLAUDE.md bridged` and `SessionStart hook wired` (or not) as two separate facts.
 
 ## Gemini CLI
 
-`plumb init` (when `tools.gemini` is true — it defaults to **false**, so this needs an explicit opt-in) writes `.gemini/settings.json` with two changes: `context.fileName` gets `AGENTS.md` added to whatever list was already there, and a `SessionStart` hook entry is added — the same mechanism as Claude Code's, running `npx @numanibnmazid/plumbline context`. Gemini CLI gets a real, executed hook too, not just a pointer file: the two tools are wired identically in kind, just through different settings files.
+`plumb init` (when `tools.gemini` is true — it defaults to **false**, so this needs an explicit opt-in) writes `.gemini/settings.json` with the two changes shown above: `context.fileName` gets `AGENTS.md` added to whatever list was already there, and the same `SessionStart` hook command is wired. Gemini CLI gets a real, executed hook too, not just a pointer file: the two tools are wired identically in kind, just through different settings files.
 
 ## Cursor
 
-`plumb init` (when `tools.cursor` is true, the default) writes `.cursor/rules/plumbline.mdc` with `alwaysApply: true` in its frontmatter and the bridge text as its body. This is not a hook in the sense the other two tools have one — nothing runs `plumb context` automatically — but `alwaysApply: true` means Cursor includes this rule's content in context on every session without you having to reference it, which is a stronger guarantee than a passive file sitting in the repo. The rule body itself tells the agent to run `npx @numanibnmazid/plumbline context` for the live digest and to re-read the rule surface from disk on every resume or compaction, same as the other bridges — but acting on that instruction is up to the model, not enforced by Cursor.
+`plumb init` (when `tools.cursor` is true, the default) writes `.cursor/rules/plumbline.mdc` with `alwaysApply: true` in its frontmatter and the bridge text as its body. This is not a hook in the sense the other two tools have one — nothing runs `plumb context` automatically — but `alwaysApply: true` means Cursor includes this rule's content in context on every session without you having to reference it, which is a stronger guarantee than a passive file sitting in the repo. The rule body itself tells the agent to run `plumb context` for the live digest and to re-read the rule surface from disk on every resume or compaction, same as the other bridges — but acting on that instruction is up to the model, not enforced by Cursor.
 
 `plumb doctor` reports this as "alwaysApply rule installed" or "rule missing" — it checks the file's presence, not its content.
 
@@ -47,7 +142,7 @@ Kimi gets **no hook** either.
 
 ## Being honest about entrypoint-only tools
 
-For Codex CLI and Kimi, "governed" means exactly this: `AGENTS.md` exists, is current, and tells the model to read `.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`, and `plumbline.config.json` from disk, and to run `npx @numanibnmazid/plumbline context` for the live digest. Nothing forces that to happen. There is no mechanism — no hook, no injected digest — comparable to what Claude Code and Gemini CLI get. Whether the rules actually reach a Codex CLI or Kimi session depends entirely on the model choosing to open `AGENTS.md` and follow what it says, the same as any other instruction file.
+For Codex CLI and Kimi, "governed" means exactly this: `AGENTS.md` exists, is current, and tells the model to read `.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`, and `plumbline.config.json` from disk, and to run `plumb context` for the live digest. Nothing forces that to happen. There is no mechanism — no hook, no injected digest — comparable to what Claude Code and Gemini CLI get. Whether the rules actually reach a Codex CLI or Kimi session depends entirely on the model choosing to open `AGENTS.md` and follow what it says, the same as any other instruction file.
 
 The workflow manual applies the same honesty to capability, not just to rules: a tool missing a mechanism degrades to a lower orchestration tier, never to silently skipping what it can't do — a tool that can't run the verification commands is expected to say so, not claim green. The same posture applies here: an entrypoint-only tool that never opens `AGENTS.md` has no external mechanism catching that, and nothing in this project claims otherwise.
 
@@ -56,14 +151,14 @@ The workflow manual applies the same honesty to capability, not just to rules: a
 For any other tool — or for Codex CLI/Kimi if they later grow a hook mechanism of their own — the recipe is the one Claude Code's and Gemini CLI's built-in wiring already uses:
 
 1. Confirm the tool reads `AGENTS.md` (or point it at `CLAUDE.md`, which carries the same bridge content) as project-level instructions.
-2. If the tool supports a session-start, on-open, or pre-prompt hook that can run a shell command and feed its output into context, point it at:
+2. If the tool supports a session-start, on-open, or pre-prompt hook that can run a shell command and feed its output into context, point it at the installed binary directly rather than at `npx`:
 
    ```bash
-   npx @numanibnmazid/plumbline context
+   node node_modules/@numanibnmazid/plumbline/bin/plumb.mjs context 2>/dev/null || plumb context
    ```
 
-   This is the exact command both built-in hooks call — there's nothing tool-specific about it.
-3. If it doesn't support a hook, fall back to running `npx @numanibnmazid/plumbline context` yourself at the start of a session and pasting the digest in, or trust the `AGENTS.md` bridge's own pointer and accept that doing so depends on the model following it.
+   This is the exact command both built-in hooks call — there's nothing tool-specific about it, and the same network/collision reasoning applies to any hook that fires unattended.
+3. If it doesn't support a hook, fall back to running `plumb context` yourself at the start of a session and pasting the digest in, or trust the `AGENTS.md` bridge's own pointer and accept that doing so depends on the model following it.
 
 ## Verifying wiring
 

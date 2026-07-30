@@ -61,7 +61,16 @@ The shape the page is built from:
 }
 ```
 
-`version.upgradeAvailable` compares `.plumbline/installed.json`'s recorded version against the running CLI's own version — the same comparison `plumb doctor` reports as `installed layer is X, CLI is Y — run "plumb upgrade"`. `stats.runs7d`, `spendUsd7d`, and `gatePassRate` are windowed to the last 7 days; `attentionOpen` (how many runs currently have something open for the owner) is counted across all runs, not just recent ones. `docs` titles are derived from filenames — the numeric prefix and `.md` extension are stripped and dashes become spaces, so `50-runs-and-resume.md` becomes "Runs and resume"; project rule titles are prefixed "Project — ".
+`version.upgradeAvailable` compares `.plumbline/installed.json`'s recorded version against the running CLI's own version — the same comparison `plumb doctor` reports as `installed layer is X, CLI is Y — run "plumb upgrade"`. `stats.runs7d`, `spendUsd7d`, and `gatePassRate` are windowed to the last 7 days; `attentionOpen` (how many runs currently have something open for the owner) is counted across all runs, not just recent ones.
+
+`docs` titles are derived mechanically from filenames: the numeric prefix and `.md` extension are stripped, dashes become spaces, and the first letter is capitalized; project rule titles get a "Project — " prefix.
+
+| Filename | Title shown |
+|---|---|
+| `00-golden-rules.md` (core) | Golden rules |
+| `20-prompt-refinement.md` (core) | Prompt refinement |
+| `50-runs-and-resume.md` (core) | Runs and resume |
+| `10-stack-and-commands.md` (project) | Project — Stack and commands |
 
 In README terms, this is what lets the page show live run progress, budget meters against the wind-down threshold, anything awaiting you, the configuration in force, your rule documents, statistics, and whether an upgrade is available.
 
@@ -78,9 +87,66 @@ Only markdown files that resolve inside `.plumbline/` can be read this way — n
 
 A Server-Sent Events connection. On connect it sends a retry hint and keeps the connection open; a recursive filesystem watch on `.plumbline/runs/` and `.plumbline/` triggers a debounced (250ms) `data: {"type":"state"}` push whenever something changes there, so the page can refresh without polling. A 25-second keep-alive ping (`: ping`) keeps the connection from being treated as idle. Recursive watching isn't available on every platform; where it isn't, the stream simply stays quiet instead of erroring.
 
+## Calling it from the command line
+
+The API doesn't require the bundled page at all — it's plain JSON and SSE over HTTP, so anything that can make a GET request can use it:
+
+```bash
+curl -s http://127.0.0.1:7317/api/state | jq '.stats'
+curl -s "http://127.0.0.1:7317/api/doc?path=.plumbline/core/00-golden-rules.md" | jq -r '.markdown'
+curl -N http://127.0.0.1:7317/api/stream
+```
+
+The last one streams events as they happen — useful for confirming the filesystem watch is actually firing while a run is in progress, without opening a browser.
+
 ## Theming
 
 Light, dark, and system themes. There's no `dashboard.theme` field in `plumbline.config.json` — the theme choice lives in the page itself, not in the owner-controlled config.
+
+## Dashboard vs `plumb status` / `plumb doctor`
+
+The three overlap but aren't the same view:
+
+| | Shows | Doesn't show |
+|---|---|---|
+| `plumb dash` | runs, budgets, attention, config, rule documents, stats, upgrade availability | tool-wiring status, or the bridge-file/hook findings `plumb check` reports |
+| `plumb status` | the same run data as the dashboard, in the terminal, scriptable | rule documents, config detail beyond mode/watchdog |
+| `plumb doctor` | environment, installation, tool wiring, switches, unfinished runs, and every `plumb check` finding | live budget percentages per run |
+
+A malformed `plumbline.config.json` does surface on the dashboard, in `config.problems` — but a missing bridge file, an unwired Claude Code hook, or a hand-edited core rule are a `plumb check` / `plumb doctor` concern specifically: the dashboard's state snapshot never runs that installation-integrity check itself.
+
+## What the SSE stream looks like on the wire
+
+```
+retry: 3000
+
+: ping
+
+data: {"type":"state"}
+```
+
+The connection opens with the retry hint, then sends nothing until something changes under `.plumbline/`; a `: ping` comment line arrives every 25 seconds regardless, purely to keep the connection alive. A `data: {"type":"state"}` line is the page's cue to re-fetch `/api/state` — the event itself carries no payload beyond the type.
+
+## A run's dashboard state, minute by minute
+
+For an `M2` run started with `plumb watch`: `state` starts `active` with an empty `attention` array and `budget.pct` at `0`. As `budget.jsonl` gains entries, `spentUsd` and `pct` climb on every `/api/state` poll or pushed refresh. If the agent hits something it can't decide alone, an `A1` entry appears in `attention` and `state` becomes `parked` — the run keeps going on independent work, but the dashboard now shows the open question. If the watchdog exhausts its restarts or the agent fails twice, `state` becomes `stopped` and the entry is `A2`. Once `completion.json` exists, `state` becomes `complete` regardless of anything else in `attention`.
+
+## The full document index for an eleven-rule install
+
+`docs` in `/api/state` lists every rule document Plumbline knows about, core first, then project — for example:
+
+```json
+[
+  { "path": ".plumbline/WORKFLOW.md", "title": "Workflow manual" },
+  { "path": ".plumbline/core/00-golden-rules.md", "title": "Golden rules" },
+  { "path": ".plumbline/core/70-verification.md", "title": "Verification" },
+  { "path": ".plumbline/core/75-blocked-verification.md", "title": "Blocked verification" },
+  { "path": ".plumbline/core/80-security.md", "title": "Security" },
+  { "path": ".plumbline/project/00-README.md", "title": "Project — README" }
+]
+```
+
+(truncated here for space — a real install returns all eleven core entries plus every file under `project/`, in the order [rules](rules.md) documents). Every one of these is fetchable individually through `/api/doc?path=...`.
 
 ## Security posture
 

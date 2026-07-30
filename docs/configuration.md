@@ -19,6 +19,8 @@ This page documents every field in `plumbline.config.json`, the fail-safe behavi
 }
 ```
 
+It's an ordinary file in the repository — `.gitignore` excludes only `.plumbline/runs/` (run state is local evidence, never shared history), so `plumbline.config.json` is meant to be committed. A change to a budget ceiling, a gate, or a tool switch shows up in a normal `git diff` and code review, the same as any other config change.
+
 ## Fields
 
 | Field | Type | Default | Effect |
@@ -30,7 +32,7 @@ This page documents every field in `plumbline.config.json`, the fail-safe behavi
 | `budgets.maxCostUsd` | number ≥ 0 | `25` | Ceiling recorded into a new run's `manifest.json`. `plumb status`, `plumb run show`, and the dashboard compute a run's spend percentage as `spentUsd / maxCostUsd`, summed from that run's `budget.jsonl`. |
 | `budgets.maxHours` | number ≥ 0 | `8` | Recorded into the run manifest as a declared wall-clock ceiling. Nothing in the CLI kills a process at this limit; it's the ceiling the agent is instructed to respect (`.plumbline/core/40-budget.md`). |
 | `budgets.maxIterations` | number ≥ 0 | `40` | Recorded into the run manifest as a declared unit-count ceiling, for the same agent-enforced discipline as `maxHours`. |
-| `budgets.windDownPct` | number 0–100 | `80` | The percentage of any ceiling at which a run should stop starting new work and checkpoint what's in flight. Recorded per-run as `windDownAtPct`. Values above 100 are clamped to 100, with a problem recorded (`windDownPct above 100 has no effect; clamped to 100`). |
+| `budgets.windDownPct` | number 0–100 | `80` | The percentage of any ceiling at which a run should stop starting new work and checkpoint what's in flight. Recorded per-run as `windDownAtPct`. Values above 100 are clamped to 100, with a problem recorded. |
 | `gates` | array of `{ name: string, command: string[] }` | `[]` | Commands `plumb check --gates` and `plumb run gate` execute to prove "done" mechanically. See [Why gates are argv arrays](#why-gates-are-argv-arrays-not-shell-strings). |
 | `tools.claude` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `CLAUDE.md` and wire the `.claude/settings.json` `SessionStart` hook. |
 | `tools.cursor` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `.cursor/rules/plumbline.mdc`. |
@@ -40,13 +42,31 @@ This page documents every field in `plumbline.config.json`, the fail-safe behavi
 
 There is no `tools.kimi` switch. Kimi, like Codex CLI, reads `AGENTS.md` natively and has no tool-specific file Plumbline could gate.
 
+## Problem messages you might see
+
+Every field is validated independently at read time. This is the exact vocabulary the validator uses, so a message in the session digest or `plumb check` output can be matched back to its cause:
+
+| Message | Cause | What happens |
+|---|---|---|
+| `config file missing` | `plumbline.config.json` doesn't exist, or can't be read | full fallback to defaults |
+| `config is not valid JSON: <parser error>` | the file exists but doesn't parse | full fallback to defaults |
+| `unknown mode "X"; using agentic` | `mode` isn't `"agentic"` or `"regular"` | that field falls back; rest of the file is kept |
+| `unknown watchdog "X"; using on` | `watchdog` isn't `"on"` or `"off"` | that field falls back |
+| `budget maxCostUsd must be a non-negative number; using 25` | a budget field is missing, negative, or not a number | that one budget field falls back to its default |
+| `windDownPct above 100 has no effect; clamped to 100` | `windDownPct` is set above 100 | clamped, not rejected |
+| `gate 0 needs a name and a non-empty command array; skipped` | a gate object has no `name` or no `command` array | that gate is dropped from the list |
+| `gate tests command must be an array of strings; skipped` | `command` contains something other than strings | that gate is dropped |
+| `gate tests may not wrap a shell; pass the program directly` | `command[0]` is `sh`, `bash`, `zsh`, `fish`, `env`, or `eval` | that gate is dropped |
+| `tools.claude must be a boolean` | a `tools.*` value isn't `true`/`false` | that switch falls back to its default |
+| `dashboard port must be an integer 1024-65535; using 7317` | `dashboard.port` is out of range or not an integer | falls back to the default port |
+
 ## Fail-safe behavior on malformed config
 
 `readConfig` never unlocks the permissive path. There are two distinct failure shapes.
 
-**The file is missing, unreadable, or not valid JSON at all.** Plumbline falls all the way back to the default config — `projectName: "unknown"`, `mode: "agentic"`, `watchdog: "on"`, no gates, default tools and dashboard port — and marks the config `degraded` with one problem describing what was wrong (`config file missing`, or `config is not valid JSON: <parser error>`). Every command still runs, under the strictest defaults.
+**The file is missing, unreadable, or not valid JSON at all.** Plumbline falls all the way back to the default config — `projectName: "unknown"`, `mode: "agentic"`, `watchdog: "on"`, no gates, default tools and dashboard port — and marks the config `degraded` with one problem describing what was wrong. Every command still runs, under the strictest defaults.
 
-**The file parses as JSON but has bad values.** Each field is validated independently. An invalid field — an unknown `mode`, a negative budget, a gate missing a `command` array, a non-boolean `tools.claude` — falls back to its own default and is recorded as a problem; every other, valid field in the same file is kept as written. The config is marked `degraded` only if at least one field needed a fallback.
+**The file parses as JSON but has bad values.** Each field is validated independently, per the table above. An invalid field falls back to its own default and is recorded as a problem; every other, valid field in the same file is kept as written. The config is marked `degraded` only if at least one field needed a fallback.
 
 Either way, the problems are surfaced, not swallowed: they show up in the session digest under `CONFIG PROBLEMS`, and in `plumb check` as warnings naming the fix. They are never written back into the file — `problems` and `degraded` are computed at read time only.
 
@@ -71,3 +91,71 @@ A gate's `command` is an array of literal strings — `["npm", "test"]`, not `"n
 Config loading rejects a gate anyway if its first token is `sh`, `bash`, `zsh`, `fish`, `env`, or `eval` — not because `execFile` is exploitable, but because a gate like `["bash", "-c", "npm test && curl attacker"]` would reintroduce, inside the array itself, exactly the shell interpretation the array form exists to prevent. The rejected gate is dropped with a problem message; it does not fail config loading as a whole.
 
 See [security](security.md) for how the same no-shell principle applies to `plumb watch`.
+
+## Resetting to defaults
+
+```bash
+plumb init --force
+```
+
+`--force` rewrites `plumbline.config.json` back to `defaultConfig()` even if one already exists (normally `plumb init` leaves an existing config alone and reports it `kept (yours)`). This only touches the config file — it doesn't affect `.plumbline/core/`, `.plumbline/project/`, or anything else `plumb init` manages, and it doesn't ask for confirmation, so treat it as a genuine reset rather than a merge.
+
+## How the fields show up in the session digest
+
+The digest every `SessionStart` hook injects opens with a one-line banner built directly from three of these fields:
+
+```
+PLUMBLINE GOVERNANCE — project: acme-api | mode: agentic | watchdog: on
+```
+
+`projectName`, `mode`, and `watchdog` are the three values a reader sees before anything else, every session — which is also why an unrecognized `mode` or `watchdog` value falling back to the stricter default matters: the banner itself would otherwise be reporting a state the config file didn't actually establish.
+
+## Reading it back with `plumb doctor`
+
+```bash
+plumb doctor
+```
+
+Under "Governance switches," `doctor` restates every field in this file in plain language rather than raw JSON:
+
+```
+mode: agentic (workflow governs every session)
+watchdog: on (unattended runs auto-resume after usage limits)
+budget ceilings: $25, 8h, 40 units, wind down at 80%
+gates: tests, lint
+```
+
+or, with no gates configured, `gates: none configured — "done" cannot be proven mechanically`. This is the fastest way to confirm what's actually in force without opening the file — useful after a teammate edits it, or after `plumb init --force` resets it.
+
+## Worked examples
+
+A CI-friendly configuration that fails fast rather than waiting on a usage-limit reset nobody is watching for:
+
+```json
+{
+  "projectName": "acme-api",
+  "mode": "agentic",
+  "watchdog": "off",
+  "budgets": { "maxCostUsd": 5, "maxHours": 1, "maxIterations": 10, "windDownPct": 70 },
+  "gates": [
+    { "name": "lint", "command": ["npm", "run", "lint"] },
+    { "name": "tests", "command": ["npm", "test"] }
+  ],
+  "tools": { "claude": true, "cursor": false, "codex": true, "gemini": false }
+}
+```
+
+A permissive local-development configuration for a solo project without CI yet:
+
+```json
+{
+  "projectName": "acme-api",
+  "mode": "regular",
+  "watchdog": "on",
+  "budgets": { "maxCostUsd": 25, "maxHours": 8, "maxIterations": 40, "windDownPct": 80 },
+  "gates": [],
+  "tools": { "claude": true, "cursor": true, "codex": true, "gemini": false }
+}
+```
+
+`mode: "regular"` here keeps the rule surface mandatory while leaving the autonomous machinery — checkpoints, ceilings — opt-in; an empty `gates` array means `plumb check` will keep warning that "done" can't be proven mechanically until at least one gate is added.

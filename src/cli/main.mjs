@@ -8,6 +8,7 @@ import { install, readInstalledManifest, upgrade } from '../lib/install.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { appendVerification, createRun, findRun, listRuns, runStats } from '../lib/runs.mjs';
 import { watch } from '../lib/watchdog.mjs';
+import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
 
 const HELP = `plumbline ${packageVersion()} — governance harness for autonomous AI coding agents
@@ -20,6 +21,11 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb run new <slug> --goal "..." [--ticket ID] [--mode M0|M1|M2]
   plumb run show <runId>
   plumb watch <runId> -- <agent command...>
+                             keep working while scope remains: waits out usage
+                             limits, retries crashes, and stops when the work is
+                             done, the owner is needed, or a ceiling is reached
+  plumb service install <runId> -- <cmd>   keep it running across reboots
+  plumb service list|uninstall <runId>
   plumb dash [--port N]      open the local dashboard
   plumb upgrade              refresh the managed layer, keep your project layer
   plumb version
@@ -57,6 +63,8 @@ export async function main(argv) {
       return cmdRun(paths, config, rest);
     case 'watch':
       return cmdWatch(paths, config, rest);
+    case 'service':
+      return cmdService(paths, config, rest);
     case 'dash':
       return cmdDash(paths, config, rest);
     case 'upgrade':
@@ -217,6 +225,61 @@ async function cmdWatch(paths, config, rest) {
   const runId = rest.slice(0, separator).find((arg) => !arg.startsWith('--'));
   if (!runId) throw new Error('name the run to resume: plumb watch <runId> -- <agent command...>');
   return watch(paths, config, runId, rest.slice(separator + 1));
+}
+
+function cmdService(paths, config, rest) {
+  const [sub, ...args] = rest;
+  if (sub === 'install') {
+    const separator = args.indexOf('--');
+    if (separator === -1) {
+      throw new Error('usage: plumb service install <runId> -- <agent command...>');
+    }
+    const runId = args.slice(0, separator).find((arg) => !arg.startsWith('--'));
+    if (!runId) throw new Error('name the run: plumb service install <runId> -- <cmd>');
+    const command = args.slice(separator + 1);
+    const dryRun = args.includes('--dry-run');
+    const result = installService(paths, config, runId, command, { dryRun });
+    if (dryRun) {
+      out(`Would write ${result.file}:`);
+      out('');
+      out(result.body);
+      return 0;
+    }
+    out(`Installed ${result.kind} service ${result.label}`);
+    out(`  unit: ${result.file}`);
+    out(`  logs: ${paths.runs}/${runId}/service.log`);
+    out('');
+    out('The supervisor now starts at login and restarts if it stops unexpectedly.');
+    out(`Stop it with: plumb service uninstall ${runId}`);
+    return 0;
+  }
+  if (sub === 'uninstall') {
+    const runId = args.find((arg) => !arg.startsWith('--'));
+    if (!runId) throw new Error('usage: plumb service uninstall <runId>');
+    const result = uninstallService(config, runId);
+    out(result.removed ? `Removed ${result.label} (${result.file})` : `No service installed for ${runId}`);
+    return 0;
+  }
+  if (sub === 'list' || sub === undefined) {
+    const { kind, services } = listServices(config);
+    if (!kind) {
+      out(`No supported service manager on this platform. Use "plumb watch" in a terminal.`);
+      return 0;
+    }
+    if (services.length === 0) {
+      out(`No Plumbline services installed (${kind}).`);
+      out('Install one so a long run survives a reboot:');
+      out('  plumb service install <runId> -- <agent command>');
+      return 0;
+    }
+    out(`Plumbline services (${kind}):`);
+    for (const service of services) {
+      out(`  ${service.thisProject ? '*' : ' '} ${service.label}`);
+    }
+    if (services.some((s) => !s.thisProject)) out('\n(* = this project)');
+    return 0;
+  }
+  throw new Error('usage: plumb service install|list|uninstall');
 }
 
 async function cmdDash(paths, config, rest) {

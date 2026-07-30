@@ -59,17 +59,26 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
     }
   }
 
+  // Bind both loopback stacks. Someone who types `localhost` may resolve to
+  // ::1, and a page served from one origin cannot fetch the other under the
+  // page's own `connect-src 'self'` policy — the dashboard would load and then
+  // report that it cannot reach its own server. Both are loopback, so this
+  // widens reachability by name, never beyond this machine.
+  const secondary = createServer(server.listeners('request')[0]);
+  const closeAll = () => {
+    for (const watcher of watchers) watcher.close();
+    for (const client of clients) client.end();
+    server.close();
+    secondary.close();
+  };
+
   return new Promise((resolvePromise, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => {
-      resolvePromise({
-        url: `http://${host}:${port}`,
-        close: () => {
-          for (const watcher of watchers) watcher.close();
-          for (const client of clients) client.end();
-          server.close();
-        },
-      });
+      // A missing IPv6 loopback is not an error worth failing the command over.
+      secondary.on('error', () => {});
+      secondary.listen(port, '::1', () => {});
+      resolvePromise({ url: `http://${host}:${port}`, close: closeAll });
     });
   });
 }

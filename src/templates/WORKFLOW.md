@@ -74,7 +74,10 @@ interruption rather than a catastrophe. Detail in `core/40-budget.md`.
 ## Runs
 
 Unattended work lives in a run directory whose `checkpoint.md` a stranger could
-resume from. Create one with:
+resume from. A supervised run keeps working while scope remains and nothing
+blocks it, surviving usage limits and crashes, and stops when the work is done,
+the owner is needed, or a ceiling is reached — the full stop-condition table is
+in `core/50-runs-and-resume.md`. Create one with:
 
 ```bash
 plumb run new <slug> --goal "what finished work looks like" --ticket <id>
@@ -85,6 +88,16 @@ Then, for unattended work:
 ```bash
 plumb watch <runId> -- <your agent command>
 ```
+
+To survive a terminal close, a logout, or a reboot, register the supervisor
+with the platform's own service manager:
+
+```bash
+plumb service install <runId> -- <your agent command>
+```
+
+That is an explicit command rather than something `init` does, because
+installing a background service changes the owner's machine.
 
 The watchdog refuses permission-bypass flags and shell wrappers: an unattended
 run is exactly when a scoped permission policy matters most. Detail in

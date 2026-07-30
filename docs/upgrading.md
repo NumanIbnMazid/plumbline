@@ -12,12 +12,12 @@ This refuses to run if `plumbline.config.json` doesn't exist yet (`nothing to up
 
 ## What it does
 
-1. Reads `.plumbline/installed.json` to know which version is currently installed (falls back to `"unknown"` if there's no manifest yet).
-2. Reads `plumbline.config.json` as it currently stands.
+1. **Reads `.plumbline/installed.json`** to know which version is currently installed (falls back to `"unknown"` if there's no manifest yet — for example, an install that predates the manifest).
+2. **Reads `plumbline.config.json`** as it currently stands, unmodified.
 3. **Replaces `.plumbline/core/`.** Every template file this CLI version ships is compared, byte for byte, against what's on disk, and rewritten only if it actually differs — `added` for a file that wasn't there, `updated` for one whose content changed. `WORKFLOW.md` is always rewritten to the shipped version. Any file already in `.plumbline/core/` that this version no longer ships is left in place but reported `retired (delete it)`.
 4. **Adds to `.plumbline/project/`, never overwrites it.** Any starter file this version ships that isn't already present gets created; every existing file — starter or your own — is left untouched.
-5. **Rewires tool entrypoints** the same way `plumb init` does: `AGENTS.md`, and, per the `tools.*` switches, `CLAUDE.md` plus the Claude Code hook, the Cursor rule file, and the Gemini settings — so a bridge-text change between releases reaches an already-installed project. Already-correct wiring reports `unchanged`.
-6. Writes a fresh `.plumbline/installed.json` recording the new version, timestamp, current rule lists, and tool config.
+5. **Rewires tool entrypoints** the same way `plumb init` does: `AGENTS.md` unconditionally, and, per the `tools.*` switches, `CLAUDE.md` plus the Claude Code hook, the Cursor rule file, and the Gemini settings — so a bridge-text or hook-command change between releases reaches an already-installed project, not just fresh ones. This step is idempotent and self-healing: it recognizes a hook entry Plumbline itself wrote in an older released form (including a plain `npx plumbline context` shape from an earlier version) and replaces it in place, rather than leaving a stale copy stacked beside the current one. A `SessionStart` entry you wrote yourself is never touched. Already-correct wiring reports `unchanged`.
+6. **Writes a fresh `.plumbline/installed.json`** recording the new version, timestamp, current rule lists, and tool config, so the next `plumb doctor` or dashboard load compares against up-to-date state.
 
 ```
 $ npx @numanibnmazid/plumbline upgrade
@@ -32,9 +32,39 @@ Run "plumb check" to confirm the surface is intact.
 
 If nothing changed, it prints `already current; nothing changed` instead of a change list.
 
+## `plumb init` vs `plumb upgrade`
+
+Both commands share the same underlying machinery — installing the core templates, filling in missing project starter files, and wiring tool entrypoints — but differ in exactly one respect: what happens to `plumbline.config.json`.
+
+| | `plumb init` | `plumb upgrade` |
+|---|---|---|
+| Config missing | creates it with defaults | refuses: `nothing to upgrade here — run "plumb init" first` |
+| Config present | left alone (`kept (yours)`), unless `--force` | left alone, always, no exception |
+| `.plumbline/core/` | installed fresh | refreshed to the current shipped version |
+| `.plumbline/project/` | starter files created | missing starter files created; existing ones untouched |
+| Tool entrypoints | wired | rewired |
+
+In practice: run `plumb init` once, per project. Run `plumb upgrade` whenever you want the managed layer and entrypoints to catch up to whatever Plumbline version you're using now — including right after bumping the npm dependency itself.
+
 ## The guarantee
 
 `.plumbline/project/` and `plumbline.config.json` are never modified or deleted by `plumb upgrade`. The only thing that can happen to the project layer is a new starter file appearing, if a later release ships one you don't have yet. This is the entire reason the two layers live in separate directories: it's what lets upgrade run without reading a diff first. Run `plumb check` afterward to confirm the surface is intact — see [rules](rules.md) for the two-layer model this depends on.
+
+## What's tracked in git
+
+Everything `plumb upgrade` can touch is an ordinary file in the repository, with one exception. `.gitignore` excludes only `.plumbline/runs/` ("run state is local evidence, never shared history"); `plumbline.config.json`, `.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`, and `.plumbline/installed.json` are all meant to be committed.
+
+## Reviewing an upgrade before committing it
+
+Because of that, an upgrade is just a working-tree change like any other:
+
+```bash
+npx @numanibnmazid/plumbline upgrade
+git status
+git diff .plumbline/core/
+```
+
+Read the diff before committing it, the same as you would for a dependency bump. There's no separate preview or dry-run mode — the diff itself is the preview. If you don't want the change, discard it the normal way (`git checkout -- .plumbline/core/`, or reverting in your editor); nothing about an upgrade is applied outside the working tree, so there's nothing else to undo.
 
 ## Retired-rule handling
 
@@ -62,13 +92,19 @@ To resolve it:
 2. Run `plumb upgrade` — it restores the core file to the shipped text, since the shipped/on-disk comparison doesn't special-case a hand-edit; it just rewrites whatever differs.
 3. Run `plumb check` again to confirm the warning is gone.
 
-## Checking whether an upgrade is available
+## Upgrading doesn't touch runs in flight
 
-```bash
-plumb doctor
-```
+`plumb upgrade` never reads or writes anything under `.plumbline/runs/`. A run's budget ceilings are copied from `plumbline.config.json` once, at `plumb run new` time, into that run's own `manifest.json` — so upgrading, or hand-editing `budgets` afterward, has no effect on a run already in progress. See [runs](runs.md).
 
-Under "Installation," this compares the version recorded in `.plumbline/installed.json` against the CLI you're currently running and either reports `installed layer matches this CLI (X)` or `installed layer is X, CLI is Y — run "plumb upgrade"`. The dashboard shows the same comparison as `version.upgradeAvailable` in `GET /api/state` — see [dashboard](dashboard.md).
+## If something goes wrong
+
+- `nothing to upgrade here — run "plumb init" first` — `plumbline.config.json` wasn't found at the resolved project root. Check you're running the command from inside the same repository `plumb init` was originally run in; see [getting started](getting-started.md) for how the root is found.
+- A `.claude/settings.json` or `.gemini/settings.json` that isn't valid JSON stops the entrypoint-rewiring step with an error, the same as `plumb init` — fix or move the file, then rerun `plumb upgrade`.
+- A core file you hand-edited reverts to the shipped text. This is expected — see the section above.
+
+## Reading a release's changelog entry
+
+Plumbline's own `CHANGELOG.md` states its own policy plainly: because `plumb upgrade` replaces the managed layer wholesale, every release notes exactly which managed rules changed. Before upgrading a project you depend on the exact wording of a rule for, read the entry for the version you're moving to and check whether it touches the file you care about.
 
 ## Version pinning
 
@@ -78,8 +114,43 @@ The managed rule set and the CLI's own behavior are both pre-1.0 and can change 
 npx @numanibnmazid/plumbline@0.1.0 init
 ```
 
-or add `plumbline` as a pinned `devDependency` in `package.json` instead of always invoking through a bare `npx @numanibnmazid/plumbline`, which resolves to whatever is currently published. `.plumbline/installed.json` and the `plumbline` field in `plumbline.config.json` both record which version last wrote the surface, so a later drift between "what's installed" and "what the CLI would install now" stays visible instead of silent.
+or add `@numanibnmazid/plumbline` as a pinned `devDependency` in `package.json` instead of always invoking through a bare `npx @numanibnmazid/plumbline`, which resolves to whatever is currently published. `.plumbline/installed.json` and the `plumbline` field in `plumbline.config.json` both record which version last wrote the surface, so a later drift between "what's installed" and "what the CLI would install now" stays visible instead of silent.
+
+## Why the exact package name matters here
+
+`plumbline.config.json`'s own `plumbline` field, `.plumbline/installed.json`, and the `node_modules/@numanibnmazid/plumbline/...` path the `SessionStart` hook resolves directly (see [tool integration](tools.md)) all assume one specific installed package. If a project pins `@numanibnmazid/plumbline` as a `devDependency`, an upgrade is really two separate steps: `npm install @numanibnmazid/plumbline@latest` (or a specific version) to move the installed code, then `plumb upgrade` to refresh the governance surface itself. Bumping the npm dependency alone never touches `.plumbline/` or any bridge file — nothing runs automatically on `npm install`.
+
+## Upgrading when you don't use npx at all
+
+Nothing about `plumb upgrade` requires `npx`. If `@numanibnmazid/plumbline` is installed as a project `devDependency` or globally, the bare `plumb upgrade` does exactly the same thing as `npx @numanibnmazid/plumbline upgrade` — `npx` is only there so the very first `init` (and, by the same logic, an occasional `upgrade` on a machine without a prior install) works with no setup at all. Once the binary is on `PATH`, prefer the bare form; it's what every command *other* than `init`/`upgrade` is shown as throughout this documentation.
+
+## What doesn't change, in one place
+
+- `.plumbline/project/` — only ever gains a new starter file; nothing existing is touched.
+- `plumbline.config.json` — never opened for writing by `plumb upgrade` at all.
+- `.plumbline/runs/` — never read or written by `plumb upgrade`.
+- A `SessionStart` entry you wrote yourself — recognized as foreign and left alone.
+- Anything outside the managed block in `AGENTS.md` / `CLAUDE.md` — outside the markers is yours.
+
+## Checking whether an upgrade is available
+
+```bash
+plumb doctor
+```
+
+Under "Installation," this compares the version recorded in `.plumbline/installed.json` against the CLI you're currently running and either reports `installed layer matches this CLI (X)` or `installed layer is X, CLI is Y — run "plumb upgrade"`. The dashboard shows the same comparison as `version.upgradeAvailable` in `GET /api/state` — see [dashboard](dashboard.md).
 
 ## Requirements
 
 Node.js 20.11 or newer, same as everywhere else in Plumbline — see [getting started](getting-started.md).
+
+## After upgrading
+
+Two commands close the loop:
+
+```bash
+plumb check
+plumb doctor
+```
+
+`plumb check` confirms the surface is intact — no missing files, no drift, and (if `tools.claude` is on) the `SessionStart` hook still wired. `plumb doctor` additionally confirms the installed version now matches the CLI, since `plumb upgrade` just rewrote `.plumbline/installed.json` to say so.

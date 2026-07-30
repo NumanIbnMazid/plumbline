@@ -63,6 +63,40 @@ that stranger, because that stranger is who will arrive.
 - No unit is ever half-landed: either its gate passed and it is committed, or
   the checkpoint records it as in flight with its exact state.
 
+## Continuous operation, and knowing when to stop
+
+An unattended run keeps working while there is scope left and nothing is
+blocking it. Length is an outcome, not a target: a run that finishes in two
+hours should finish in two hours, and one with three days of real backlog
+should still be going on Wednesday. `plumb watch` supervises that from outside
+the agent, relaunching after usage limits and crashes, because the agent
+cannot restart itself once its tool refuses to run.
+
+**Keep going when** the checkpoint still lists work not started, a unit is in
+flight, or the only interruption was a usage limit or a recoverable crash. A
+clean exit is not the end of the run — an agent that finishes a stretch of work
+and exits has finished a stretch of work, nothing more.
+
+**Stop, and say why, when any of these is true:**
+
+| Stop condition | What it means | What happens |
+|---|---|---|
+| Completion signalled | the backlog is empty, gates pass, and `completion.json` records the evidence | the run ends successfully |
+| Backlog empty, no signal | nothing left and nothing in flight, but the agent forgot to signal | completion is recorded as **inferred**, so the evidence stays honest |
+| **A2 raised** | continuing would be unsafe | the run stops immediately and waits for the owner |
+| Budget ceiling reached | the recorded ledger hit its limit | stops and asks whether to raise it |
+| Repeated unexplained failure | the same fault survives several retries | stops rather than burning the night on a loop |
+| Horizon reached | the configured `autonomy.maxDays` safety cap | stops with the checkpoint current and asks whether to extend |
+
+The horizon is a backstop against a run drifting forever, not a duration to
+fill. An A1 does **not** stop the run: it parks one thread while every
+independent thread keeps moving.
+
+Because each relaunch is a cold start, the checkpoint is what carries the work
+forward. A run that keeps its checkpoint current can be interrupted any number
+of times and lose nothing; a run that does not is one crash away from starting
+over.
+
 ## Usage-limit exhaustion
 
 The defining unattended scenario: the quota runs out at 3am with ten workers in

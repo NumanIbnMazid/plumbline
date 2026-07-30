@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
 
@@ -60,6 +60,10 @@ export function assertSafeCommand(command) {
   }
 }
 
+export function completionPromise(dir) {
+  return `${dir}/completion.json`;
+}
+
 export function resumePrompt(paths, run, home = '.plumbline') {
   return [
     `Resume run ${run.runId}.`,
@@ -70,112 +74,237 @@ export function resumePrompt(paths, run, home = '.plumbline') {
     "owner's own uncommitted work, stop and record an attention entry instead of",
     'touching it. Then continue from the "Resume here" section, keeping',
     'checkpoint.md, journal.md, and budget.jsonl current as you go.',
+    'When the backlog is genuinely empty and the verification gates pass, signal',
+    `completion by writing ${completionPromise(`${home}/runs/${run.runId}`)} containing`,
+    'what was finished and the gate evidence — the supervisor keeps relaunching',
+    'until that file exists, so an unsignalled run is treated as unfinished work.',
   ].join(' ');
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Supervise a run for as long as it takes — hours or days.
+ *
+ * The loop is built around one observation: across a multi-day run, hitting a
+ * usage limit is *normal operation*, not a fault. So limit waits are unbounded
+ * and cost nothing but time, while genuine faults are bounded and escalate.
+ * The run ends only for a reason worth waking the owner for: durable
+ * completion, an A2, a spent budget, the horizon, or repeated unexplained
+ * failure.
+ *
+ * The agent process is disposable. Everything that matters is on disk between
+ * attempts, so each relaunch is a cold start that re-reads the rules and the
+ * checkpoint.
+ */
 export async function watch(
   paths,
   config,
   runId,
   command,
   {
-    maxRestarts = 5,
     resetMarginMs = 5 * 60 * 1000,
     defaultBackoffMs = 60 * 60 * 1000,
     jitterMaxMs = 4 * 60 * 1000,
     // Floor so a misparsed reset time cannot turn into a hot retry loop.
     // Tests lower it; production never should.
     minWaitMs = 30 * 1000,
+    crashBackoffMs = 30 * 1000,
+    maxDays = config.autonomy?.maxDays ?? 3,
+    maxConsecutiveFailures = config.autonomy?.maxConsecutiveFailures ?? 5,
     log = (line) => process.stdout.write(`${line}\n`),
     now = () => new Date(),
     random = Math.random,
   } = {},
 ) {
   assertSafeCommand(command);
-  const run = findRun(paths, runId);
-  if (run.state === 'complete') {
+  const first = findRun(paths, runId);
+  if (first.state === 'complete') {
     log('run already recorded durable completion; nothing to do');
     return 0;
   }
-  if (run.attention.some((entry) => entry.level === 'A2')) {
+  if (first.attention.some((entry) => entry.level === 'A2')) {
     throw new Error(
       'run is stopped for owner attention (A2). Resolve ATTENTION.md before relaunching.',
     );
   }
-  if (config.watchdog === 'off') {
-    log('watchdog is off in plumbline.config.json — running once, no auto-resume');
-  }
 
-  const outFile = join(run.dir, 'agent-output.log');
-  const logFile = join(run.dir, 'watchdog.log');
+  const outFile = join(first.dir, 'agent-output.log');
+  const logFile = join(first.dir, 'watchdog.log');
   const record = (line) => {
     const entry = `${stamp(now())} ${line}`;
     appendFileSync(logFile, `${entry}\n`);
     log(entry);
   };
 
-  let restarts = 0;
-  let crashRetried = false;
-  let prompt = resumePrompt(paths, run);
+  const startedAt = now().getTime();
+  const deadline = startedAt + maxDays * 24 * 60 * 60 * 1000;
+  const singleShot = config.watchdog === 'off';
+  if (singleShot) {
+    record('watchdog is off in plumbline.config.json — running once, no auto-resume');
+  } else {
+    record(`supervising up to ${maxDays} day(s); usage limits are waited out, not counted`);
+  }
+
+  let attempt = 0;
+  let consecutiveFailures = 0;
+  let resumes = 0;
 
   for (;;) {
-    record(`launching: ${command.join(' ')}`);
-    const result = await launch(command, prompt, run.dir, outFile);
-    if (result.code === 0) {
-      record('agent exited cleanly');
-      appendJournal(run.dir, 'watchdog: agent exited cleanly');
+    attempt += 1;
+    const run = findRun(paths, runId);
+    heartbeat(run.dir, {
+      state: 'running',
+      attempt,
+      resumes,
+      startedAt: stamp(new Date(startedAt)),
+      horizon: stamp(new Date(deadline)),
+      updated: stamp(now()),
+    });
+
+    record(`attempt ${attempt}: ${command.join(' ')}`);
+    const result = await launch(command, resumePrompt(paths, run), run.dir, outFile);
+    const after = findRun(paths, runId);
+
+    // Completion and attention come from disk, not from an exit code: what the
+    // agent recorded outranks how its process happened to end.
+    if (after.state === 'complete') {
+      record('run recorded durable completion');
+      appendJournal(after.dir, 'watchdog: run complete');
+      heartbeat(after.dir, { state: 'complete', attempt, resumes, updated: stamp(now()) });
       return 0;
     }
+    const stopper = after.attention.find((entry) => entry.level === 'A2');
+    if (stopper) {
+      record(`stopping: A2 raised — ${stopper.question}`);
+      heartbeat(after.dir, { state: 'stopped', attempt, resumes, updated: stamp(now()) });
+      return 2;
+    }
 
-    const limited = LIMIT_PATTERN.test(result.tail);
-    if (limited && config.watchdog !== 'off') {
-      restarts += 1;
-      if (restarts > maxRestarts) {
-        record(`giving up after ${maxRestarts} limit-triggered restarts`);
-        writeAttention(run.dir, {
-          level: 'A2',
-          question: `Run ${run.runId} hit usage limits ${maxRestarts} times — continue?`,
-          why: 'The watchdog exhausted its restart budget, so the run is stopped rather than looping.',
-          recommendation: 'Check remaining quota, then relaunch with "plumb watch".',
-          needed: 'Confirm whether to relaunch now or defer this run.',
-          parked: 'This run.',
-          continuing: 'Nothing in this watchdog.',
-        });
+    if (result.code === 0) {
+      consecutiveFailures = 0;
+      if (singleShot) {
+        record('agent exited cleanly');
+        appendJournal(after.dir, 'watchdog: agent exited cleanly');
+        return 0;
+      }
+      // An agent that finishes everything but forgets the completion signal
+      // would otherwise be relaunched forever. An empty backlog with nothing in
+      // flight is treated as done, and recorded as inferred rather than
+      // claimed, so the evidence stays honest about where it came from.
+      const p = after.progress;
+      if (p.notStarted === 0 && p.inflight === 0 && p.done > 0) {
+        record('checkpoint backlog is empty and nothing is in flight; recording completion');
+        writeFileSync(
+          join(after.dir, 'completion.json'),
+          `${JSON.stringify(
+            {
+              completedAt: stamp(now()),
+              inferred: true,
+              reason: 'clean exit with an empty checkpoint backlog and nothing in flight',
+              unitsDone: p.done,
+              note: 'The agent did not write a completion signal; the supervisor inferred this from the checkpoint.',
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        appendJournal(after.dir, 'watchdog: completion inferred from an empty backlog');
+        heartbeat(after.dir, { state: 'complete', attempt, resumes, updated: stamp(now()) });
+        return 0;
+      }
+      record('agent exited cleanly with work outstanding; continuing from the checkpoint');
+      await sleep(minWaitMs);
+    } else if (LIMIT_PATTERN.test(result.tail)) {
+      if (singleShot) {
+        record('usage limit hit and the watchdog is off; stopping');
         return 2;
       }
+      consecutiveFailures = 0;
+      resumes += 1;
       const resetAt = parseResetAt(result.tail, now());
       let waitMs = resetAt ? resetAt - now().getTime() + resetMarginMs : defaultBackoffMs;
-      if (!resetAt) record(`no reset time in the output; backing off ${Math.round(defaultBackoffMs / 60000)}m`);
+      if (!resetAt) {
+        record(`no reset time in the output; backing off ${Math.round(defaultBackoffMs / 60000)}m`);
+      }
       waitMs = Math.max(minWaitMs, waitMs) + Math.floor(random() * jitterMaxMs);
-      record(
-        `usage limit hit; sleeping ${Math.round(waitMs / 60000)}m before resume ${restarts}/${maxRestarts}`,
-      );
-      appendJournal(run.dir, `watchdog: usage limit, waiting ${Math.round(waitMs / 60000)}m`);
+      record(`usage limit hit; waiting ${Math.round(waitMs / 60000)}m (resume ${resumes})`);
+      appendJournal(after.dir, `watchdog: usage limit, waiting ${Math.round(waitMs / 60000)}m`);
+      heartbeat(after.dir, {
+        state: 'waiting-for-quota',
+        attempt,
+        resumes,
+        resumeAt: stamp(new Date(now().getTime() + waitMs)),
+        updated: stamp(now()),
+      });
       await sleep(waitMs);
-      prompt = resumePrompt(paths, findRun(paths, runId));
-      continue;
+    } else {
+      consecutiveFailures += 1;
+      if (singleShot) {
+        record(`agent exited ${result.code} and the watchdog is off; stopping`);
+        return 3;
+      }
+      if (consecutiveFailures >= maxConsecutiveFailures) {
+        record(`stopping after ${consecutiveFailures} consecutive failures (exit ${result.code})`);
+        writeAttention(after.dir, {
+          level: 'A2',
+          question: `Run ${runId} failed ${consecutiveFailures} times in a row — what should change?`,
+          why: 'Repeating an unexplained failure unattended turns one bad hour into a bad night.',
+          recommendation: 'Read agent-output.log, fix the cause, then relaunch with "plumb watch".',
+          needed: 'A decision on the underlying failure.',
+          parked: 'This run.',
+          continuing: 'Nothing in this supervisor.',
+        });
+        heartbeat(after.dir, { state: 'stopped', attempt, resumes, updated: stamp(now()) });
+        return 3;
+      }
+      const waitMs = Math.min(crashBackoffMs * 2 ** (consecutiveFailures - 1), 30 * 60 * 1000);
+      record(
+        `agent exited ${result.code}; retry ${consecutiveFailures}/${maxConsecutiveFailures} in ${Math.round(waitMs / 1000)}s`,
+      );
+      await sleep(waitMs);
     }
 
-    if (!crashRetried && config.watchdog !== 'off') {
-      crashRetried = true;
-      record(`agent exited ${result.code} (not a usage limit); one retry from the checkpoint`);
-      prompt = resumePrompt(paths, findRun(paths, runId));
-      continue;
+    if (now().getTime() >= deadline) {
+      record(`reached the ${maxDays}-day horizon; stopping with the checkpoint current`);
+      appendJournal(after.dir, `watchdog: ${maxDays}-day horizon reached`);
+      writeAttention(after.dir, {
+        level: 'A1',
+        question: `Run ${runId} reached its ${maxDays}-day horizon — extend it?`,
+        why: 'The supervisor stops at the configured horizon so an unattended run cannot drift forever.',
+        recommendation: 'Review the checkpoint, then relaunch to continue or close the run out.',
+        needed: 'Extend the horizon, or call the run finished.',
+        parked: 'This run.',
+        continuing: 'Nothing in this supervisor.',
+      });
+      heartbeat(after.dir, { state: 'stopped', attempt, resumes, updated: stamp(now()) });
+      return 2;
     }
 
-    record(`stopping after exit ${result.code}`);
-    writeAttention(run.dir, {
-      level: 'A2',
-      question: `Run ${run.runId} failed twice with a non-limit error — what should change?`,
-      why: 'Repeating an unknown failure unattended turns one bad hour into a bad night.',
-      recommendation: 'Read agent-output.log, fix the cause, then relaunch.',
-      needed: 'A decision on the underlying failure.',
-      parked: 'This run.',
-      continuing: 'Nothing in this watchdog.',
-    });
-    return 3;
+    const spent = after.budget?.spentUsd ?? 0;
+    const ceiling = config.budgets?.maxCostUsd ?? 0;
+    if (ceiling > 0 && spent >= ceiling) {
+      record(`budget ceiling reached ($${spent} of $${ceiling}); stopping`);
+      writeAttention(after.dir, {
+        level: 'A1',
+        question: `Run ${runId} reached its $${ceiling} ceiling — raise it?`,
+        why: 'The recorded ledger says this run has spent its budget.',
+        recommendation: 'Review what it produced, then raise the ceiling or close the run.',
+        needed: 'A new ceiling, or a decision to stop.',
+        parked: 'This run.',
+        continuing: 'Nothing in this supervisor.',
+      });
+      heartbeat(after.dir, { state: 'stopped', attempt, resumes, updated: stamp(now()) });
+      return 2;
+    }
+  }
+}
+
+function heartbeat(dir, payload) {
+  try {
+    writeFileSync(join(dir, 'heartbeat.json'), `${JSON.stringify(payload, null, 2)}\n`);
+  } catch {
+    // A heartbeat is telemetry; never let it end a run.
   }
 }
 

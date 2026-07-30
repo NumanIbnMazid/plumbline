@@ -17,7 +17,16 @@ export function defaultConfig(projectName) {
       windDownPct: 80,
     },
     gates: [],
+    // Long-horizon defaults. A run is expected to span days and to be
+    // interrupted many times by usage limits — that is normal operation, not
+    // failure, so limit waits are unbounded while genuine faults are not.
+    autonomy: {
+      maxDays: 3,
+      maxConsecutiveFailures: 5,
+      heartbeatSeconds: 60,
+    },
     tools: { claude: true, cursor: true, codex: true, gemini: false },
+    tracker: 'github',
     dashboard: { port: 7317 },
   };
 }
@@ -101,6 +110,20 @@ export function normalizeConfig(input) {
     gates.push({ name, command });
   }
 
+  const autonomy = { ...base.autonomy };
+  for (const key of Object.keys(base.autonomy)) {
+    const value = input?.autonomy?.[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      problems.push(`autonomy ${key} must be a positive number; using ${autonomy[key]}`);
+      continue;
+    }
+    autonomy[key] = value;
+  }
+
+  const tracker =
+    typeof input?.tracker === 'string' && input.tracker.trim() ? input.tracker.trim() : base.tracker;
+
   const tools = { ...base.tools };
   for (const key of Object.keys(base.tools)) {
     const value = input?.tools?.[key];
@@ -125,7 +148,9 @@ export function normalizeConfig(input) {
     watchdog,
     budgets,
     gates,
+    autonomy,
     tools,
+    tracker,
     dashboard: { port },
     degraded: problems.length > 0,
     problems,

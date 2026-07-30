@@ -298,10 +298,11 @@ describe('watchdog', () => {
     // A fake agent: first call reports a usage limit, second call succeeds.
     const counter = join(dir, 'attempts.txt');
     const agent = join(root, 'fake-agent.mjs');
+    const completion = join(dir, 'completion.json');
     writeFileSync(
       agent,
       [
-        "import { appendFileSync, existsSync, readFileSync } from 'node:fs';",
+        "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
         `const counter = ${JSON.stringify(counter)};`,
         "const seen = existsSync(counter) ? readFileSync(counter, 'utf8').trim().split('\\n').length : 0;",
         "appendFileSync(counter, 'attempt\\n');",
@@ -309,6 +310,8 @@ describe('watchdog', () => {
         "  process.stdout.write('Claude usage limit reached · resets 3pm\\n');",
         '  process.exit(1);',
         '}',
+        // A real agent signals completion; the supervisor keeps going without it.
+        `writeFileSync(${JSON.stringify(completion)}, JSON.stringify({ completedAt: 'now', gates: 'passed' }));`,
         "process.stdout.write('done\\n');",
         'process.exit(0);',
       ].join('\n'),
@@ -337,6 +340,102 @@ describe('watchdog', () => {
     assert.equal(runStats([run]).resumes7d, 1, 'resume counted in statistics');
   });
 
+  it('keeps going across many usage limits rather than exhausting a restart budget', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'marathon', goal: 'Survive many limits' });
+    const counter = join(dir, 'attempts.txt');
+    const agent = join(root, 'marathon-agent.mjs');
+    writeFileSync(
+      agent,
+      [
+        "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
+        `const counter = ${JSON.stringify(counter)};`,
+        "const seen = existsSync(counter) ? readFileSync(counter, 'utf8').trim().split('\\n').length : 0;",
+        "appendFileSync(counter, 'attempt\\n');",
+        // Twelve limits in a row: far past the old five-restart budget.
+        'if (seen < 12) {',
+        "  process.stdout.write('usage limit reached\\n');",
+        '  process.exit(1);',
+        '}',
+        `writeFileSync(${JSON.stringify(join(dir, 'completion.json'))}, '{"done":true}');`,
+        'process.exit(0);',
+      ].join('\n'),
+    );
+
+    const code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
+      resetMarginMs: 0,
+      jitterMaxMs: 0,
+      minWaitMs: 1,
+      defaultBackoffMs: 1,
+      log: () => {},
+    });
+    assert.equal(code, 0, 'ran to completion');
+    assert.equal(readFileSync(counter, 'utf8').trim().split('\n').length, 13, 'survived 12 limits');
+    const run = listRuns(paths).find((r) => r.runId === runId);
+    assert.equal(run.state, 'complete');
+    assert.equal(run.resumes, 12, 'every resume recorded');
+  });
+
+  it('infers completion when the backlog empties without a signal', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'forgetful', goal: 'Forget to signal' });
+    // The agent finishes the backlog but never writes completion.json.
+    writeFileSync(
+      join(dir, 'checkpoint.md'),
+      ['## Goal', 'x', '## Done', '- a', '- b', '## In flight', '', '## Not started', ''].join('\n'),
+    );
+    const agent = join(root, 'quiet-agent.mjs');
+    writeFileSync(agent, 'process.exit(0);\n');
+
+    const code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
+      minWaitMs: 1,
+      log: () => {},
+    });
+    assert.equal(code, 0);
+    const completion = JSON.parse(readFileSync(join(dir, 'completion.json'), 'utf8'));
+    assert.equal(completion.inferred, true, 'recorded as inferred, not claimed');
+    assert.equal(completion.unitsDone, 2);
+  });
+
+  it('stops when the run raises an A2 mid-flight', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'escalates', goal: 'Escalate and stop' });
+    const agent = join(root, 'escalating-agent.mjs');
+    writeFileSync(
+      agent,
+      [
+        "import { appendFileSync } from 'node:fs';",
+        `appendFileSync(${JSON.stringify(join(dir, 'ATTENTION.md'))}, '\\n## [A2] Unsafe to continue   2026-07-30 10:00:00\\nWHY IT MATTERS: probe\\nNEEDED FROM YOU: decide\\n');`,
+        'process.exit(0);',
+      ].join('\n'),
+    );
+    const code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
+      minWaitMs: 1,
+      log: () => {},
+    });
+    assert.equal(code, 2, 'stopped for owner attention');
+    assert.equal(listRuns(paths).find((r) => r.runId === runId).state, 'stopped');
+  });
+
+  it('writes a heartbeat so the dashboard can show liveness', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'beating', goal: 'Emit a heartbeat' });
+    const agent = join(root, 'beat-agent.mjs');
+    writeFileSync(agent, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(join(dir, 'completion.json'))}, '{}');\nprocess.exit(0);\n`);
+    await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], { minWaitMs: 1, log: () => {} });
+    const beat = JSON.parse(readFileSync(join(dir, 'heartbeat.json'), 'utf8'));
+    assert.equal(beat.state, 'complete');
+    assert.ok(beat.attempt >= 1);
+  });
+
   it('stops with an A2 after repeated non-limit failures', async () => {
     const root = scratch();
     install(root);
@@ -347,6 +446,8 @@ describe('watchdog', () => {
 
     const code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
       minWaitMs: 5,
+      crashBackoffMs: 1,
+      maxConsecutiveFailures: 3,
       log: () => {},
     });
     assert.equal(code, 3);
