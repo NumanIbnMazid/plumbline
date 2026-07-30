@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
+import { classifyTree, recordTree, resumeAdvice } from './reconcile.mjs';
 
 /**
  * Pull usage figures out of an agent's own output when it prints them.
@@ -87,7 +88,7 @@ export function completionPromise(dir) {
   return `${dir}/completion.json`;
 }
 
-export function resumePrompt(paths, run, home = '.plumbline') {
+export function resumePrompt(paths, run, home = '.plumbline', verdict = null) {
   return [
     `Resume run ${run.runId}.`,
     `Read ${home}/runs/${run.runId}/checkpoint.md, then re-read the rule surface`,
@@ -101,6 +102,10 @@ export function resumePrompt(paths, run, home = '.plumbline') {
     `completion by writing ${completionPromise(`${home}/runs/${run.runId}`)} containing`,
     'what was finished and the gate evidence — the supervisor keeps relaunching',
     'until that file exists, so an unsignalled run is treated as unfinished work.',
+    // The supervisor already classified the tree, so the agent is handed the
+    // answer rather than being asked to work it out cold. Getting this wrong
+    // destroys uncommitted work, and it happens when nobody is watching.
+    ...(verdict ? ['', `WORKING TREE (${verdict.state}): ${resumeAdvice(verdict)}`] : []),
   ].join(' ');
 }
 
@@ -185,10 +190,21 @@ export async function watch(
       updated: stamp(now()),
     });
 
+    // Classify before launching, never after: an agent that has already started
+    // writing cannot be told the tree was not its own.
+    const verdict = classifyTree(paths.root, run.dir);
+    if (verdict.state === 'foreign') {
+      record(`working tree holds changes this run cannot account for (${verdict.paths.length} path(s))`);
+      appendJournal(run.dir, `watchdog: foreign working tree — ${verdict.reason}`);
+    }
+
     record(`attempt ${attempt}: ${command.join(' ')}`);
     const attemptStarted = now().getTime();
-    const result = await launch(command, resumePrompt(paths, run), run.dir, outFile);
+    const result = await launch(command, resumePrompt(paths, run, '.plumbline', verdict), run.dir, outFile);
     const attemptMs = now().getTime() - attemptStarted;
+    // What this attempt is leaving behind, so the next cold start has a fact
+    // instead of a guess.
+    recordTree(paths.root, run.dir);
 
     // Record every attempt, even one that produced no usage figures. The
     // ledger is what makes the ceilings real: without a line per attempt the
