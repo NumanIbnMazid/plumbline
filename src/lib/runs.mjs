@@ -223,6 +223,42 @@ export function appendJournal(dir, line) {
   appendFileSync(join(dir, 'journal.md'), `${stamp()} ${line}\n`);
 }
 
+/**
+ * Record what a unit cost, from whoever knows.
+ *
+ * The agent that finished a unit knows more about its cost than anything
+ * watching from outside; a supervisor scraping stdout can only supplement that.
+ * The attribution fields are what make the routing rule auditable — without
+ * `model`, nobody can tell whether mechanical work ran on the strongest tier,
+ * which is the most common and most expensive budget mistake.
+ */
+export function appendSpend(dir, entry = {}) {
+  const unit = String(entry.unit ?? '').trim();
+  if (!unit) throw new Error('spend must name the unit it paid for');
+  const line = { unit };
+  for (const key of ['tokens', 'costUsd', 'ms']) {
+    const value = Number(entry[key]);
+    if (Number.isFinite(value) && value >= 0) line[key] = value;
+  }
+  for (const key of ['model', 'tier', 'tool', 'skill', 'agent', 'role', 'phase', 'outcome']) {
+    const value = typeof entry[key] === 'string' ? entry[key].trim() : '';
+    if (value) line[key] = value;
+  }
+  line.costRecorded = line.costUsd !== undefined;
+  appendBudget(dir, line);
+  appendEvent(dir, {
+    verb: 'spend',
+    actor: line.role || 'orchestrator',
+    object: unit,
+    detail: line.model ?? line.tier ?? '',
+    tokens: line.tokens,
+    costUsd: line.costUsd,
+    ms: line.ms,
+    model: line.model,
+  });
+  return line;
+}
+
 export function appendBudget(dir, entry) {
   appendFileSync(join(dir, 'budget.jsonl'), `${JSON.stringify({ ts: stamp(), ...entry })}\n`);
 }

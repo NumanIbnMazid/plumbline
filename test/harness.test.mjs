@@ -17,6 +17,7 @@ import {
   appendDecision,
   appendEvent,
   appendLesson,
+  appendSpend,
   appendVerification,
   createRun,
   listRuns,
@@ -42,6 +43,7 @@ import { classifyTree, gitReadOnly, readTree, recordTree, resumeAdvice } from '.
 import { STALE_AFTER_MINUTES, lockLiveness, readLock, releaseLock, takeLock } from '../src/lib/lock.mjs';
 import { hostname } from 'node:os';
 import { installService } from '../src/lib/service.mjs';
+import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2129,5 +2131,99 @@ describe('the supervisor lock', () => {
       /two supervisors/,
       'the terminal keeps going and the service starts a second one at login',
     );
+  });
+});
+
+describe('budget ceilings', () => {
+  const ceilings = { budgets: { maxCostUsd: 10, maxHours: 8, maxIterations: 40, windDownPct: 80 } };
+  const runAt = (over) => ({
+    runId: 'r',
+    mode: 'M2',
+    started: stamp(),
+    attempts: 0,
+    budget: { spentUsd: over, costRecorded: true, pct: 0 },
+    progress: { done: 1, inflight: 0, notStarted: 3 },
+  });
+
+  it('never counts an unrecorded cost as a limit', () => {
+    const unmetered = { ...runAt(0), budget: { spentUsd: 0, costRecorded: false } };
+    const state = budgetState(unmetered, ceilings);
+    assert.equal(state.limits.some((l) => l.name === 'cost'), false);
+    // "$0 of $25 spent" would report a run at 0% while it burned the ceiling.
+    assert.equal(state.costLabel, 'cost not recorded');
+    assert.match(describeBudget(state), /time|iterations|not recorded/);
+  });
+
+  it('winds down at the configured share of the nearest ceiling', () => {
+    assert.equal(budgetState(runAt(7.9), ceilings).windingDown, false);
+    const winding = budgetState(runAt(8.5), ceilings);
+    assert.equal(winding.windingDown, true);
+    assert.equal(winding.nearest.name, 'cost');
+    assert.match(describeBudget(winding), /winding down/);
+    assert.equal(budgetState(runAt(11), ceilings).reached.name, 'cost', 'past the ceiling is reached');
+  });
+
+  it('keeps time and iterations as limits even when cost is unknown', () => {
+    // The whole point: cost is the one limit that can silently fail to exist,
+    // so it must never be the only thing between a run and a runaway.
+    const old = {
+      ...runAt(0),
+      budget: { spentUsd: 0, costRecorded: false },
+      started: stamp(new Date(Date.now() - 9 * 3_600_000)),
+      attempts: 41,
+    };
+    const state = budgetState(old, ceilings);
+    assert.ok(state.reached, 'a ceiling is still reached without any cost data');
+    assert.ok(['time', 'iterations'].includes(state.reached.name));
+  });
+
+  it('blocks a turn only where the mode makes wind-down mandatory', () => {
+    const overM2 = runAt(9);
+    assert.ok(windDownBlocker(overM2, ceilings), 'M2 wind-down is mandatory');
+    assert.match(windDownBlocker(overM2, ceilings).message, /stop spawning workers/);
+    // Blocking an attended session's every turn at 80% makes the guard
+    // something people switch off, and a guard that is off enforces nothing.
+    assert.equal(windDownBlocker({ ...overM2, mode: 'M0' }, ceilings), null);
+    assert.equal(windDownBlocker({ ...overM2, mode: 'M1' }, ceilings), null);
+    // Nothing outstanding means nothing to wind down from.
+    assert.equal(
+      windDownBlocker({ ...overM2, progress: { done: 4, inflight: 0, notStarted: 0 } }, ceilings),
+      null,
+    );
+  });
+
+  it('reaches the guard, so an attended session is governed too', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'spendy', goal: 'g', mode: 'M2' });
+    writeFileSync(
+      join(dir, 'checkpoint.md'),
+      '## Goal\ng\n\n## Done\n- one\n\n## In flight\n\n## Not started\n- two\n- three\n',
+    );
+    appendSpend(dir, { unit: 'one', costUsd: 24 });
+
+    const config = { ...readConfig(paths.config), guard: 'on' };
+    const verdict = stopGuard(paths, config);
+    assert.equal(verdict.block, true, 'past wind-down with work open, under M2');
+    assert.match(verdict.message, /wind-down threshold/);
+    assert.match(verdict.message, /owner's call, not yours/, 'raising the ceiling is not the agent\'s move');
+  });
+
+  it('records attribution so routing can be audited', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'attributed', goal: 'g' });
+    const line = appendSpend(dir, {
+      unit: 'export', costUsd: 1.5, tokens: 90_000, model: 'big-model', role: 'implementer', tool: 'claude',
+    });
+    assert.equal(line.model, 'big-model');
+    assert.equal(line.costRecorded, true);
+    // Without model on the line, nobody can tell whether mechanical work ran on
+    // the strongest tier — the most expensive routing mistake there is.
+    const spend = readEvents(dir).find((e) => e.verb === 'spend');
+    assert.equal(spend.model, 'big-model');
+    assert.equal(spend.costUsd, 1.5);
+    assert.throws(() => appendSpend(dir, { costUsd: 1 }), /name the unit/);
   });
 });
