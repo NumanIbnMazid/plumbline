@@ -1483,6 +1483,23 @@ describe('packaging does not fight npm link', () => {
     }
   });
 
+  /**
+   * The same failure as the bin mode, arriving through dogfooding instead of
+   * npm. `installed.json` carries an `installedAt` timestamp and is rewritten
+   * by every init and upgrade. Tracked here, running `plumb update` on this
+   * clone left it dirty — and `updateStatus()` then refused the next update,
+   * so the tool disabled itself by being used. A consumer project should keep
+   * the record; the clone that *is* Plumbline should not.
+   */
+  it('does not track the install manifest it rewrites on every upgrade', () => {
+    assert.equal(git(['ls-files', '--', '.plumbline/installed.json']), '', 'must not be tracked');
+    assert.equal(
+      execFileSync('git', ['check-ignore', '.plumbline/installed.json'], { cwd: repo, encoding: 'utf8' }).trim(),
+      '.plumbline/installed.json',
+      'and must be ignored, or every upgrade dirties this clone',
+    );
+  });
+
   it('ignores the lockfile npm generates', () => {
     assert.equal(
       git(['check-ignore', '-q', 'package-lock.json']) === '' &&
