@@ -295,6 +295,7 @@ Node.js 20.11 or newer. No runtime dependencies.
 
 ## Documentation
 
+- **[User guide](USER-GUIDE.md) — start here: how to use it, what happens, worked examples**
 - [Philosophy](PHILOSOPHY.md) — why it works this way
 - [Getting started](docs/getting-started.md)
 - [Configuration](docs/configuration.md)
