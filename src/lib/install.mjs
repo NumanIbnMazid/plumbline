@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { BEGIN, bridgeBlock, contextCommand, upsertBlock, wireClaude, wireCursor, wireGemini } from './bridges.mjs';
 import { defaultConfig, readConfig, writeConfig } from './config.mjs';
 import { HOME_DIR, packageVersion, projectPaths } from './paths.mjs';
-import { commandNames, coreDrift, installCommands, installCore, installProject, listMarkdown, readTemplateSet, ruleSurface } from './rules.mjs';
+import { commandNames, coreDrift, installCommands, installCore, installProject, listMarkdown, readTemplate, readTemplateSet, ruleSurface } from './rules.mjs';
 
 /**
  * Report what `install` would do, touching nothing.
@@ -26,7 +26,7 @@ export function planInstall(root, { force = false } = {}) {
   const shipped = readTemplateSet('core');
   for (const [name, body] of shipped) {
     const target = join(paths.core, name);
-    const current = existsSync(target) ? readFileSync(target, 'utf8') : null;
+    const current = existsSync(target) ? readTemplate(target) : null;
     if (current === null) actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'would add' });
     else if (current !== body) actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'would update' });
   }

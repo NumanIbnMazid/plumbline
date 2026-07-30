@@ -22,7 +22,7 @@ import {
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
 import { HOOK_MARKER, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
-import { commandNames } from '../src/lib/rules.mjs';
+import { commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
@@ -237,6 +237,28 @@ describe('install', () => {
     assert.ok(toml.includes('prompt = ' + '"'.repeat(3)), 'body carried as a TOML prompt');
     assert.doesNotMatch(toml, /^---$/m, 'markdown frontmatter stripped, not left in the prompt');
     assert.match(toml, /\$ARGUMENTS/);
+  });
+
+  it('survives a CRLF checkout, which is how Windows clones these files', () => {
+    // Git checks templates out with CRLF on Windows. Reading them verbatim left
+    // raw frontmatter inside the Gemini prompt and reported permanent drift on
+    // files Plumbline had just written, so template reads are normalised.
+    const crlf = readTemplate(join(PKG, 'src', 'templates', 'commands', 'plumb-run.md'));
+    assert.doesNotMatch(crlf, /\r/, 'template reads are normalised to LF');
+
+    const root = scratch();
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: false, codex: false, gemini: true } }),
+    );
+    install(root);
+    const toml = readFileSync(join(root, '.gemini', 'commands', 'plumb-run.toml'), 'utf8');
+    assert.doesNotMatch(toml, /^---/m, 'frontmatter stripped regardless of line endings');
+    assert.doesNotMatch(readFileSync(join(root, '.claude', 'commands', 'plumb-run.md'), 'utf8'), /\r/);
+
+    // And a second install must report no drift rather than rewriting forever.
+    const drift = checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json'))).findings;
+    assert.equal(drift.filter((f) => /hand-edited/.test(f.what)).length, 0, 'no phantom drift');
   });
 
   it('always writes a tool-neutral copy so any agent can follow them', () => {

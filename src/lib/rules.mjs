@@ -3,6 +3,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { templatePaths } from './paths.mjs';
 
+/**
+ * Read a template with normalised line endings.
+ *
+ * Git checks these files out with CRLF on Windows, which silently broke the
+ * Gemini frontmatter stripper — its users would have got raw `---` markers
+ * embedded in the prompt. Generated output should not depend on the checkout's
+ * line-ending policy, so every template is read as LF.
+ */
+export function readTemplate(file) {
+  return readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+}
+
 export function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
 }
@@ -18,7 +30,7 @@ export function readTemplateSet(kind) {
   const dir = templatePaths[kind];
   const files = new Map();
   for (const name of listMarkdown(dir)) {
-    files.set(name, readFileSync(join(dir, name), 'utf8'));
+    files.set(name, readTemplate(join(dir, name)));
   }
   return files;
 }
@@ -37,7 +49,7 @@ export function installCore(paths) {
   for (const [name, body] of readTemplateSet('core')) {
     const target = join(paths.core, name);
     const next = body;
-    const previous = existsSync(target) ? readFileSync(target, 'utf8') : null;
+    const previous = existsSync(target) ? readTemplate(target) : null;
     if (previous !== next) {
       writeFileSync(target, next);
       written.push({ name, action: previous === null ? 'added' : 'updated' });
@@ -50,7 +62,7 @@ export function installCore(paths) {
   for (const name of listMarkdown(paths.core)) {
     if (!shipped.has(name)) removed.push(name);
   }
-  writeFileSync(paths.workflow, readFileSync(templatePaths.workflow, 'utf8'));
+  writeFileSync(paths.workflow, readTemplate(templatePaths.workflow));
   return { written, removed };
 }
 
@@ -87,7 +99,7 @@ export function coreDrift(paths) {
       drift.push({ name, kind: 'missing' });
       continue;
     }
-    if (sha256(readFileSync(target, 'utf8')) !== sha256(body)) {
+    if (sha256(readTemplate(target)) !== sha256(body)) {
       drift.push({ name, kind: 'modified' });
     }
   }
@@ -108,7 +120,7 @@ export function coreDrift(paths) {
 export function installCommands(root, config) {
   const shipped = new Map();
   for (const name of listMarkdown(templatePaths.commands)) {
-    shipped.set(name, readFileSync(join(templatePaths.commands, name), 'utf8'));
+    shipped.set(name, readTemplate(join(templatePaths.commands, name)));
   }
   if (shipped.size === 0) return [];
 
@@ -119,7 +131,7 @@ export function installCommands(root, config) {
     for (const [name, body] of shipped) {
       const { filename, content } = transform(name, body);
       const file = join(dir, filename);
-      const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
+      const current = existsSync(file) ? readTemplate(file) : null;
       if (current !== content) {
         writeFileSync(file, content);
         written += 1;

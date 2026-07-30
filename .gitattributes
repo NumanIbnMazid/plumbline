@@ -1,0 +1,3 @@
+# Generated governance files must be byte-identical on every platform.
+# CRLF checkouts silently broke template parsing on Windows.
+* text=auto eol=lf
