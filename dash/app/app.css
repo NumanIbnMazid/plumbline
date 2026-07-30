@@ -380,6 +380,12 @@ textarea.editor:focus { outline: 0; box-shadow: inset 0 0 0 2px var(--accent-sof
 }
 .term::after {
   content: attr(data-tip);
+  /* `display: none` rather than only `visibility: hidden`. An absolutely
+   * positioned pseudo-element still contributes to scrollWidth while hidden,
+   * so every glossary term on the right of the page was quietly adding its
+   * tooltip width to the document and giving the whole console a horizontal
+   * scrollbar. */
+  display: none;
   position: absolute;
   left: 0;
   top: calc(100% + 7px);
@@ -405,7 +411,14 @@ textarea.editor:focus { outline: 0; box-shadow: inset 0 0 0 2px var(--accent-sof
 }
 /* Native `title` waits about a second, cannot be styled, and never appears on
  * keyboard focus, which makes it useless for teaching vocabulary. */
-.term:hover::after, .term:focus-visible::after { opacity: 1; visibility: visible; }
+.term:hover::after, .term:focus-visible::after { display: block; opacity: 1; visibility: visible; }
+
+/* A term sitting at the right edge would open off-screen, so those open
+ * leftward instead. */
+.topbar .term::after, .card-head .term::after, table.data td:last-child .term::after {
+  left: auto;
+  right: 0;
+}
 
 /* --------------------------------------------------------------- projects */
 

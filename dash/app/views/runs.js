@@ -1,5 +1,5 @@
 import { Bar, Card, Copy, Empty, Pill, StatePill, Term, ago, byUrgency, html, plural } from '../ui.js';
-import { useState } from '../../vendor/preact.js';
+import { useEffect, useState } from '../../vendor/preact.js';
 import { api } from '../state.js';
 
 const COLUMNS = [
@@ -137,6 +137,86 @@ function Lessons({ run }) {
   <//>`;
 }
 
+const STATUS = { A: 'added', M: 'changed', D: 'deleted', R: 'renamed', C: 'copied' };
+
+/**
+ * What the run changed, as a file list you can open one at a time.
+ *
+ * Whole-diff-at-once is unusable for an overnight run, so the list comes first
+ * and a patch is fetched only when a file is opened. A run created before base
+ * commits were recorded has no honest baseline, and says so rather than showing
+ * the working tree and calling it the run's work.
+ */
+function Diff({ run }) {
+  const [state, setState] = useState(null);
+  const [open, setOpen] = useState(null);
+  const [patch, setPatch] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .diff(run.runId, run.project)
+      .then((result) => !cancelled && setState(result))
+      .catch((error) => !cancelled && setState({ error: error.message }));
+    return () => {
+      cancelled = true;
+    };
+  }, [run.runId, run.project]);
+
+  const show = async (file) => {
+    if (open === file) {
+      setOpen(null);
+      return;
+    }
+    setOpen(file);
+    setPatch(null);
+    try {
+      setPatch(await api.diff(run.runId, run.project, file));
+    } catch (error) {
+      setPatch({ patch: `Could not read that diff: ${error.message}` });
+    }
+  };
+
+  if (!state) return html`<${Card} title="What changed"><p class="muted small" style="margin:0">Reading…</p><//>`;
+  if (state.error || state.unavailable) {
+    return html`<${Card} title="What changed">
+      <p class="muted small" style="margin:0">${state.error ?? state.unavailable}</p>
+    <//>`;
+  }
+
+  return html`<${Card} title="What changed" flush=${true} actions=${state.summary ? html`<span class="tiny muted">${state.summary}</span>` : null}>
+    ${!state.baseKnown
+      ? html`<div class="notice warn">
+          This run has no recorded starting commit, so its diff cannot be separated from other work. Runs created from
+          now on record one.
+        </div>`
+      : null}
+    ${state.files.length === 0
+      ? html`<${Empty}>No tracked file changed.<//>`
+      : state.files.map(
+          (entry) => html`<div key=${entry.path} style="border-bottom:1px solid var(--line)">
+            <button
+              type="button"
+              class="doc-item"
+              aria-current=${String(open === entry.path)}
+              onClick=${() => show(entry.path)}
+            >
+              <span class="mono">${entry.path}</span>
+              <span class="path">${STATUS[entry.status[0]] ?? entry.status}</span>
+            </button>
+            ${open === entry.path
+              ? html`<pre
+                  class="mono tiny"
+                  style="margin:0;padding:10px 14px;overflow-x:auto;background:var(--panel-2);white-space:pre"
+                >
+${patch ? patch.patch : 'Reading…'}${patch?.truncated ? '\n\n… truncated. Read the rest with git.' : ''}</pre
+                >`
+              : null}
+          </div>`,
+        )}
+  <//>`;
+}
+
 export function RunDetail({ run, onBack }) {
   const { total, pct } = backlog(run);
   const passed = run.gates.filter((gate) => gate.ok).length;
@@ -187,6 +267,8 @@ export function RunDetail({ run, onBack }) {
           )}
         <//>`
       : null}
+
+    <${Diff} run=${run} />
 
     <${Lessons} run=${run} />
 

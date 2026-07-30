@@ -69,6 +69,12 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
   project; an Agents tab lists the installed roles and what each may touch; and
   the view lives in the URL fragment, so a reload lands where you were and a
   link to one rule file can be shared.
+- **A run's diff, in the dashboard.** The run detail now shows what actually
+  changed — a file list first, each patch fetched only when opened, capped in
+  size. Runs record the commit HEAD pointed at when they opened, so the question
+  is "what did this run change" rather than "what is uncommitted right now"; a
+  run created before that existed says so instead of showing the working tree
+  and calling it the run's work.
 - **Lessons that outlive the run.** `plumb run lesson <runId> --note "..."`
   records something a future session would want to know — an environment fact, a
   constraint, an approach that failed. It is a candidate, not a rule: the
@@ -126,6 +132,11 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
 
 ### Fixed
 
+- **The glossary tooltip gave the whole console a horizontal scrollbar.** An
+  absolutely positioned pseudo-element still contributes to `scrollWidth` while
+  hidden, so every term on the right of the page was silently adding its tooltip
+  width to the document. Hidden tooltips are now `display: none`, and terms near
+  the right edge open leftward instead of off-screen.
 - **Cursor was given a tool allowlist it does not implement.** Cursor subagents
   have no `tools` field — they inherit every tool the parent has — and restrict
   writes with `readonly` instead. Plumbline wrote the canonical file verbatim,

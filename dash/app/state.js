@@ -26,6 +26,11 @@ async function request(path, options) {
 
 export const api = {
   state: () => request('/api/state'),
+  diff: (runId, project, file) =>
+    request(
+      `/api/diff?runId=${encodeURIComponent(runId)}&project=${encodeURIComponent(project ?? '')}` +
+        (file ? `&file=${encodeURIComponent(file)}` : ''),
+    ),
   doc: (path, project) =>
     request(`/api/doc?path=${encodeURIComponent(path)}&project=${encodeURIComponent(project ?? '')}`),
   saveDoc: (payload) =>

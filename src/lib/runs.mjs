@@ -8,8 +8,18 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** The commit HEAD points at, or null outside a git repository. */
+function headCommit(root) {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 export function stamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -53,6 +63,11 @@ export function createRun(paths, { slug, ticket = '', goal = '', mode = 'M2', ce
       maxIterations: ceilings?.maxIterations ?? 40,
     },
     windDownAtPct: ceilings?.windDownPct ?? 80,
+    // Where the tree stood when the run opened. Without it, "what did this run
+    // change" has no answer after the fact — only "what is uncommitted right
+    // now", which is a different and much less useful question. Best effort:
+    // a project need not be a git repository.
+    baseCommit: headCommit(paths.root),
     models: { planningReview: 'frontier', implementation: 'mid', mechanical: 'cheap' },
   };
   writeFileSync(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -283,6 +298,7 @@ export function readRun(dir) {
   return {
     runId: manifest.runId,
     mode: manifest.mode,
+    baseCommit: manifest.baseCommit ?? null,
     ticket: manifest.ticket ?? '',
     goal: manifest.goal ?? '',
     started: manifest.started ?? '',

@@ -1215,6 +1215,52 @@ describe('lessons that outlive the run', () => {
   });
 });
 
+describe('what a run changed', () => {
+  it('reports its own diff, and refuses a path git did not report', async () => {
+    const root = scratch();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+    writeFileSync(join(root, 'kept.txt'), 'before\n');
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: root });
+
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'diffs', goal: 'g' });
+    // The starting commit is what makes "what did this run change" answerable
+    // at all, rather than "what is uncommitted right now".
+    assert.match(run.manifest.baseCommit, /^[0-9a-f]{40}$/);
+
+    writeFileSync(join(root, 'kept.txt'), 'after\n');
+    // Only this file, so the summary is about the run's work rather than the
+    // governance surface the install wrote.
+    execFileSync('git', ['add', 'kept.txt'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'work'], { cwd: root });
+
+    const port = 7416;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    try {
+      const list = await (await fetch(`${server.url}/api/diff?runId=${run.runId}`)).json();
+      assert.equal(list.baseKnown, true);
+      assert.ok(list.files.some((entry) => entry.path === 'kept.txt'), 'the changed file is listed');
+      assert.match(list.summary, /1 file changed/);
+      assert.equal(list.files.length, 1, 'uncommitted install files are not the run\'s diff');
+
+      const patch = await (await fetch(`${server.url}/api/diff?runId=${run.runId}&file=kept.txt`)).json();
+      assert.match(patch.patch, /-before/);
+      assert.match(patch.patch, /\+after/);
+
+      // A path from the query string must never become a git argument.
+      const sneaky = await fetch(`${server.url}/api/diff?runId=${run.runId}&file=${encodeURIComponent('../../../etc/passwd')}`);
+      assert.equal(sneaky.status, 404);
+      assert.equal((await fetch(`${server.url}/api/diff?runId=..%2F..%2Fetc`)).status, 400);
+    } finally {
+      server.close();
+    }
+  });
+});
+
 describe('cli', () => {
   const bin = join(PKG, 'bin', 'plumb.mjs');
   const run = (args, cwd) => execFileSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8' });
