@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { listRuns } from './runs.mjs';
-import { ruleSurface } from './rules.mjs';
+import { commandNames, ruleSurface } from './rules.mjs';
 
 /**
  * The session digest.
@@ -84,6 +84,12 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
         lines.push(`      [${item.level}] AWAITING OWNER: ${item.question}`);
       }
     }
+  }
+
+  const commands = commandNames();
+  if (commands.length > 0) {
+    lines.push('');
+    lines.push(`Workflow commands available here: ${commands.join(' ')}`);
   }
 
   lines.push('');

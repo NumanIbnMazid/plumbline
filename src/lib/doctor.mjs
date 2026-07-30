@@ -5,6 +5,8 @@ import { checkInstall } from './check.mjs';
 import { HOME_DIR, packageVersion } from './paths.mjs';
 import { readInstalledManifest } from './install.mjs';
 import { listRuns } from './runs.mjs';
+import { commandNames } from './rules.mjs';
+import { updateStatus } from './selfupdate.mjs';
 
 /**
  * Answer the question an owner actually asks at 2am: is this thing set up
@@ -36,6 +38,7 @@ export function doctor(paths, config) {
           ? `installed layer matches this CLI (${installed.plumbline})`
           : `installed layer is ${installed.plumbline}, CLI is ${packageVersion()} — run "plumb upgrade"`
         : 'no install manifest — run "plumb init"',
+      updateLine(),
     ],
   });
 
@@ -46,6 +49,17 @@ export function doctor(paths, config) {
       continue;
     }
     toolLines.push(`${tool}: ${toolStatus(paths.root, tool)}`);
+  }
+  const commands = commandNames();
+  if (commands.length > 0) {
+    const where = [];
+    if (config.tools.claude && existsSync(join(paths.root, '.claude', 'commands'))) where.push('.claude/commands');
+    if (config.tools.cursor && existsSync(join(paths.root, '.cursor', 'commands'))) where.push('.cursor/commands');
+    toolLines.push(
+      where.length
+        ? `slash commands: ${commands.join(' ')} (in ${where.join(', ')})`
+        : 'slash commands: not installed — run "plumb init"',
+    );
   }
   toolLines.push('codex / kimi: read AGENTS.md natively, no extra wiring needed');
   sections.push({ title: 'Tool wiring', lines: toolLines });
@@ -91,6 +105,13 @@ export function doctor(paths, config) {
     sections,
     findings,
   };
+}
+
+function updateLine() {
+  const status = updateStatus();
+  if (status.kind !== 'clone') return 'self-update: not a git clone, so "plumb update" does not apply here';
+  if (status.behind > 0) return `self-update: ${status.behind} update(s) available — run "plumb update"`;
+  return `self-update: current (${status.branch})${status.dirty ? ', but the clone has uncommitted changes' : ''}`;
 }
 
 function toolStatus(root, tool) {

@@ -22,6 +22,8 @@ import {
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
 import { HOOK_MARKER, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
+import { commandNames } from '../src/lib/rules.mjs';
+import { updateStatus } from '../src/lib/selfupdate.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const temps = [];
@@ -200,6 +202,76 @@ describe('install', () => {
     assert.equal(plan.fresh, false);
     assert.ok(plan.actions.some((a) => a.item === 'plumbline.config.json' && /keep \(yours\)/.test(a.action)));
     assert.ok(plan.actions.some((a) => a.item === 'AGENTS.md' && /only its managed block/.test(a.action)));
+  });
+
+  it('installs slash commands into each tool that reads them', () => {
+    const root = scratch();
+    install(root);
+    const names = commandNames();
+    assert.ok(names.includes('/plumb-run'), 'ships a command to start a run');
+    assert.ok(names.includes('/plumb-resume'), 'ships a command to resume one');
+
+    for (const dir of ['.plumbline/commands', '.claude/commands', '.cursor/commands', '.codex/prompts']) {
+      for (const name of names) {
+        const file = join(root, dir, `${name.slice(1)}.md`);
+        assert.ok(existsSync(file), `${file} installed`);
+      }
+    }
+    // They must be usable as prompts, not just present.
+    const body = readFileSync(join(root, '.claude', 'commands', 'plumb-run.md'), 'utf8');
+    assert.match(body, /^---\ndescription: /, 'carries frontmatter the tool can index');
+    assert.match(body, /\$ARGUMENTS/, 'accepts the request the owner types');
+    assert.match(body, /\.plumbline\/core\//, 'points the agent at the rules');
+  });
+
+  it('converts commands to TOML for Gemini and keeps the prompt body', () => {
+    const root = scratch();
+    install(root);
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, codex: true, gemini: true } }),
+    );
+    upgrade(root);
+    const toml = readFileSync(join(root, '.gemini', 'commands', 'plumb-run.toml'), 'utf8');
+    assert.match(toml, /^description = "/, 'Gemini indexes on description');
+    assert.ok(toml.includes('prompt = ' + '"'.repeat(3)), 'body carried as a TOML prompt');
+    assert.doesNotMatch(toml, /^---$/m, 'markdown frontmatter stripped, not left in the prompt');
+    assert.match(toml, /\$ARGUMENTS/);
+  });
+
+  it('always writes a tool-neutral copy so any agent can follow them', () => {
+    const root = scratch();
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: false, cursor: false, codex: false, gemini: false } }),
+    );
+    install(root);
+    // Every tool switched off, yet the prompts must still exist for a tool that
+    // has no command system at all.
+    assert.ok(existsSync(join(root, '.plumbline', 'commands', 'plumb-run.md')));
+    assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.plumbline\/commands\//);
+  });
+
+  it('does not write commands for a tool that is switched off', () => {
+    const root = scratch();
+    install(root);
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: false, codex: true, gemini: false } }),
+    );
+    execFileSync('rm', ['-rf', join(root, '.cursor')]);
+    upgrade(root);
+    assert.ok(existsSync(join(root, '.claude', 'commands', 'plumb-run.md')));
+    assert.ok(!existsSync(join(root, '.cursor', 'commands')), 'cursor disabled, so nothing written for it');
+  });
+
+  it('replaces a stale command body on upgrade', () => {
+    const root = scratch();
+    install(root);
+    const file = join(root, '.claude', 'commands', 'plumb-check.md');
+    writeFileSync(file, 'stale\n');
+    upgrade(root);
+    assert.match(readFileSync(file, 'utf8'), /plumb check --gates/, 'managed command restored');
   });
 
   it('upgrade restores managed rules and preserves the project layer', () => {
@@ -634,5 +706,27 @@ describe('cli', () => {
   it('exits non-zero when governance is missing', () => {
     const root = scratch();
     assert.throws(() => run(['check'], root), /status 1|Command failed/);
+  });
+});
+
+describe('self update', () => {
+  it('reports how far behind the clone is without touching it', () => {
+    const status = updateStatus();
+    // This repository is itself a clone, so the shape must be the real one.
+    assert.ok(['clone', 'not-a-clone', 'no-upstream', 'error'].includes(status.kind));
+    if (status.kind === 'clone') {
+      assert.equal(typeof status.behind, 'number');
+      assert.equal(typeof status.dirty, 'boolean');
+      assert.ok(status.branch);
+    }
+  });
+
+  it('exposes update state through the CLI without making changes', () => {
+    const bin = join(PKG, 'bin', 'plumb.mjs');
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: PKG, encoding: 'utf8' });
+    const printed = execFileSync(process.execPath, [bin, 'update', '--check'], { cwd: PKG, encoding: 'utf8' });
+    assert.match(printed, /Up to date|update\(s\) available|not installed from a git clone|no upstream/);
+    const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: PKG, encoding: 'utf8' });
+    assert.equal(before, after, '--check must not move the clone');
   });
 });

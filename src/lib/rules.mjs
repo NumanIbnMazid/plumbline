@@ -96,3 +96,82 @@ export function coreDrift(paths) {
   }
   return drift;
 }
+
+/**
+ * Slash commands, so the workflow is reachable from inside the agent tool.
+ *
+ * Governance that requires remembering CLI syntax gets used less than
+ * governance that is one keystroke away. These are managed files: `upgrade`
+ * replaces them, and they live in each tool's own command directory rather
+ * than a shared one, because each tool only reads its own.
+ */
+export function installCommands(root, config) {
+  const shipped = new Map();
+  for (const name of listMarkdown(templatePaths.commands)) {
+    shipped.set(name, readFileSync(join(templatePaths.commands, name), 'utf8'));
+  }
+  if (shipped.size === 0) return [];
+
+  const actions = [];
+  const writeSet = (dir, transform, label) => {
+    mkdirSync(dir, { recursive: true });
+    let written = 0;
+    for (const [name, body] of shipped) {
+      const { filename, content } = transform(name, body);
+      const file = join(dir, filename);
+      const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
+      if (current !== content) {
+        writeFileSync(file, content);
+        written += 1;
+      }
+    }
+    actions.push({
+      item: `${label} (${shipped.size} commands)`,
+      action: written === 0 ? 'unchanged' : 'wired',
+    });
+  };
+
+  const asIs = (name, body) => ({ filename: name, content: body });
+
+  // Tool-neutral copy. Anything that has no command system — Kimi, Codex in
+  // some versions, whatever ships next — can still be pointed at these files,
+  // and AGENTS.md names them. This is the fallback that makes the feature
+  // portable rather than Claude-specific.
+  writeSet(join(root, '.plumbline', 'commands'), asIs, '.plumbline/commands/');
+
+  if (config.tools.claude) {
+    writeSet(join(root, '.claude', 'commands'), asIs, '.claude/commands/');
+  }
+  if (config.tools.cursor) {
+    // Cursor reads .cursor/commands in recent versions; older ones ignore the
+    // directory, which costs nothing.
+    writeSet(join(root, '.cursor', 'commands'), asIs, '.cursor/commands/');
+  }
+  if (config.tools.codex) {
+    // Codex reads prompt files as custom slash commands. Project-level support
+    // varies by version, so this is written hopefully and documented as such.
+    writeSet(join(root, '.codex', 'prompts'), asIs, '.codex/prompts/');
+  }
+  if (config.tools.gemini) {
+    // Gemini CLI custom commands are TOML with a `prompt` field, so the
+    // markdown body is carried across rather than the file copied.
+    writeSet(
+      join(root, '.gemini', 'commands'),
+      (name, body) => {
+        const slug = name.replace(/\.md$/, '');
+        const description = (/^description:\s*(.*)$/m.exec(body)?.[1] ?? `Plumbline ${slug}`).trim();
+        const prompt = body.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+        return {
+          filename: `${slug}.toml`,
+          content: `description = ${JSON.stringify(description)}\nprompt = """\n${prompt}\n"""\n`,
+        };
+      },
+      '.gemini/commands/',
+    );
+  }
+  return actions;
+}
+
+export function commandNames() {
+  return listMarkdown(templatePaths.commands).map((name) => `/${name.replace(/\.md$/, '')}`);
+}

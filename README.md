@@ -154,6 +154,45 @@ wind-down threshold, anything awaiting you, the configuration in force, your
 rule documents, statistics, and whether an upgrade is available. Light, dark,
 and system themes.
 
+## Using it from inside your agent tool
+
+`plumb init` installs the workflow as slash commands, so governance is one
+keystroke away instead of a CLI syntax you have to remember:
+
+| Command | What it does |
+|---|---|
+| `/plumb-run <request>` | refines the request, tracks it, creates the run, fills the backlog, starts work |
+| `/plumb-resume` | continues an unfinished run from its checkpoint, as a cold start |
+| `/plumb-status` | what is running, what it cost, what is waiting on you |
+| `/plumb-check` | verifies the surface and runs your gates, reporting honestly |
+| `/plumb-attention` | escalates a decision properly instead of guessing |
+| `/plumb-done` | proves the run is finished, then records the completion signal |
+
+They are installed where each tool actually looks:
+
+| Tool | Where |
+|---|---|
+| Claude Code | `.claude/commands/*.md` |
+| Cursor | `.cursor/commands/*.md` |
+| Codex CLI | `.codex/prompts/*.md` |
+| Gemini CLI | `.gemini/commands/*.toml` (converted to Gemini's format) |
+| Kimi, and anything else | `.plumbline/commands/*.md` — always written, and named in `AGENTS.md` so an agent without a command system can read and follow the file |
+
+Command support differs by tool and version. The tool-neutral copy is the
+reason the feature does not depend on any of them.
+
+## Keeping it up to date
+
+```bash
+plumb update           # pull the newer Plumbline, then refresh this project
+plumb update --check   # just tell me if there is one
+```
+
+`update` fast-forwards the clone and then runs `upgrade` here. It refuses
+rather than guessing: uncommitted changes in the clone stop it, and it never
+creates a merge commit or rewrites history to force an update through. `plumb
+doctor` reports when updates are available.
+
 ## Commands
 
 | Command | What it does |
@@ -167,6 +206,7 @@ and system themes.
 | `plumb watch <runId> -- <cmd>` | supervise an unattended run until it is done |
 | `plumb service install\|list\|uninstall` | keep a run supervised across reboots |
 | `plumb dash` | the dashboard |
+| `plumb update [--check]` | pull a newer Plumbline, then refresh this project |
 | `plumb upgrade` | refresh the managed layer, keep yours |
 
 ## Configuration

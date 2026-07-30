@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { BEGIN, bridgeBlock, contextCommand, upsertBlock, wireClaude, wireCursor, wireGemini } from './bridges.mjs';
 import { defaultConfig, readConfig, writeConfig } from './config.mjs';
 import { HOME_DIR, packageVersion, projectPaths } from './paths.mjs';
-import { coreDrift, installCore, installProject, listMarkdown, readTemplateSet, ruleSurface } from './rules.mjs';
+import { commandNames, coreDrift, installCommands, installCore, installProject, listMarkdown, readTemplateSet, ruleSurface } from './rules.mjs';
 
 /**
  * Report what `install` would do, touching nothing.
@@ -66,7 +66,12 @@ export function planInstall(root, { force = false } = {}) {
     actions.push({ item: '.gemini/settings.json', action: 'would merge context and hook' });
   }
 
-  return { paths, config, actions, fresh, hookCommand: contextCommand(root) };
+  const commands = commandNames();
+  if (commands.length > 0) {
+    if (config.tools.claude) actions.push({ item: `.claude/commands/ (${commands.length} files)`, action: 'would write (managed)' });
+    if (config.tools.cursor) actions.push({ item: `.cursor/commands/ (${commands.length} files)`, action: 'would write (managed)' });
+  }
+  return { paths, config, actions, fresh, hookCommand: contextCommand(root), commands };
 }
 
 export function install(root, { force = false } = {}) {
@@ -116,6 +121,7 @@ export function wireTools(root, config) {
   if (config.tools.gemini) {
     actions.push({ item: '.gemini/settings.json', action: wireGemini(root) });
   }
+  actions.push(...installCommands(root, config));
   // Codex CLI and Kimi read AGENTS.md natively, so they need no extra file.
   return actions;
 }

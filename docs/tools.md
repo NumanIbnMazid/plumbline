@@ -168,3 +168,21 @@ plumb check     # flags a missing Claude Code hook specifically, as a warning
 ```
 
 See [getting started](getting-started.md#verifying-the-hook-fired) for a worked example of both.
+
+## Slash commands
+
+`plumb init` installs six workflow prompts — `plumb-run`, `plumb-resume`, `plumb-status`, `plumb-check`, `plumb-attention`, `plumb-done` — into whichever command directory each enabled tool reads:
+
+| Tool | Path | Format |
+|---|---|---|
+| Claude Code | `.claude/commands/*.md` | markdown with frontmatter, `$ARGUMENTS` substitution |
+| Cursor | `.cursor/commands/*.md` | same markdown |
+| Codex CLI | `.codex/prompts/*.md` | same markdown |
+| Gemini CLI | `.gemini/commands/*.toml` | converted: `description` plus a `prompt` block |
+| any other tool | `.plumbline/commands/*.md` | always written |
+
+The tool-neutral copy in `.plumbline/commands/` is the point of the design. Command support varies by tool and by version, and a feature that only worked in one tool would push everyone back to remembering CLI syntax. `AGENTS.md` names that directory, so an agent whose tool has no command system can still read the matching file and follow it.
+
+They are **managed files**: `plumb upgrade` replaces them, exactly like `.plumbline/core/`. If you want a different prompt, add your own command alongside rather than editing these — an edit is silently reverted on the next upgrade.
+
+A tool switched off in `plumbline.config.json` gets nothing written for it.

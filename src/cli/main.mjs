@@ -6,10 +6,12 @@ import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
 import { install, planInstall, readInstalledManifest, upgrade } from '../lib/install.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
+import { commandNames } from '../lib/rules.mjs';
 import { appendVerification, createRun, findRun, listRuns, runStats } from '../lib/runs.mjs';
 import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
+import { selfUpdate, updateStatus } from '../lib/selfupdate.mjs';
 
 const HELP = `plumbline ${packageVersion()} — governance harness for autonomous AI coding agents
 
@@ -27,6 +29,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb service install <runId> -- <cmd>   keep it running across reboots
   plumb service list|uninstall <runId>
   plumb dash [--port N]      open the local dashboard
+  plumb update [--check]     pull the newer Plumbline, then refresh this project
   plumb upgrade              refresh the managed layer, keep your project layer
   plumb version
 
@@ -69,6 +72,8 @@ export async function main(argv) {
       return cmdDash(paths, config, rest);
     case 'upgrade':
       return cmdUpgrade(root);
+    case 'update':
+      return cmdUpdate(root, rest);
     default:
       err(`unknown command: ${command}`);
       out(HELP);
@@ -85,6 +90,7 @@ function cmdInit(root, rest) {
     for (const entry of plan.actions) out(`  ${entry.action.padEnd(42)} ${entry.item}`);
     out('');
     out(`Session hook it would write: ${plan.hookCommand}`);
+    if (plan.commands.length > 0) out(`Slash commands it would install: ${plan.commands.join(' ')}`);
     out('Nothing was written. Run "plumb init" to apply.');
     return 0;
   }
@@ -101,6 +107,11 @@ function cmdInit(root, rest) {
   out(`  1. Put this project's own policy in ${HOME_DIR}/project/ — it is yours and upgrades never touch it.`);
   out('  2. Add verification gates to plumbline.config.json so "done" can be proven.');
   out('  3. Run "plumb check" and then "plumb dash".');
+  const commands = commandNames();
+  if (commands.length > 0) {
+    out('');
+    out(`In your agent tool, the workflow is now one keystroke away: ${commands.join(' ')}`);
+  }
   return 0;
 }
 
@@ -311,6 +322,50 @@ async function cmdDash(paths, config, rest) {
     });
   });
   return 0;
+}
+
+function cmdUpdate(root, rest) {
+  if (rest.includes('--check')) {
+    const status = updateStatus();
+    if (status.kind !== 'clone') {
+      out(status.message);
+      return 0;
+    }
+    if (!status.fetched) out('Could not reach the remote; comparing against what was last fetched.');
+    out(
+      status.behind === 0
+        ? `Up to date (${status.branch}${status.ahead ? `, ${status.ahead} local commit(s) ahead` : ''}).`
+        : `${status.behind} update(s) available on ${status.branch}. Run "plumb update" to apply.`,
+    );
+    if (status.dirty) out('The clone has uncommitted changes; "plumb update" will refuse until they are handled.');
+    return 0;
+  }
+
+  const result = selfUpdate();
+  if (result.kind !== 'clone') {
+    out(result.message);
+    return 0;
+  }
+  if (result.refused) {
+    err(`Not updating: ${result.refused}`);
+    return 1;
+  }
+  if (result.alreadyCurrent) {
+    out(`Plumbline is already current (${result.branch}).`);
+  } else {
+    out(`Plumbline ${result.before} -> ${result.after} (${result.behind} commit(s), ${result.branch})`);
+  }
+
+  // Pulling code and rewriting a project's rules are different acts, so the
+  // second only happens where governance is actually installed.
+  if (!existsSync(projectPaths(root).config)) {
+    out('');
+    out('No governance installed here, so nothing else to refresh.');
+    out('Run "plumb init" in a project to install it.');
+    return 0;
+  }
+  out('');
+  return cmdUpgrade(root);
 }
 
 function cmdUpgrade(root) {
