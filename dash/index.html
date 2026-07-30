@@ -228,6 +228,7 @@
             <li><a href="#/runs" data-nav="runs">Runs <span class="count" data-count="runs"></span></a></li>
             <li><a href="#/config" data-nav="config">Configuration</a></li>
             <li><a href="#/docs" data-nav="docs">Rules &amp; docs</a></li>
+            <li><a href="#/projects" data-nav="projects">All projects <span class="count" data-count="projects"></span></a></li>
             <li><a href="#/updates" data-nav="updates">Updates</a></li>
           </ul>
         </nav>
@@ -433,17 +434,49 @@
                 return '<li><strong>' + esc(r.runId) + '</strong> — ' + esc(r.attention[0].question) + '</li>';
               }).join('') + '</ul></div>';
           }
+          var elsewhere = (state.projects || []).filter(function (p) {
+            return !p.current && !p.unreadable && p.runs.some(function (r) { return r.attention.length; });
+          });
+          if (elsewhere.length) {
+            var elsewhereWorst = elsewhere.some(function (p) {
+              return p.runs.some(function (r) { return r.attention.some(function (a) { return a.level === 'A2'; }); });
+            });
+            html += '<div class="banner ' + (elsewhereWorst ? 'stop' : '') + '" role="alert"><h4>' +
+              'Other projects need you</h4><ul>' +
+              elsewhere.map(function (p) {
+                var items = p.runs.reduce(function (acc, r) {
+                  r.attention.forEach(function (a) { acc.push('[' + esc(a.level) + '] ' + esc(a.question)); });
+                  return acc;
+                }, []);
+                return '<li><strong>' + esc(p.name || p.path) + '</strong> — ' + items.join('<br>') +
+                  '<br><span class="muted">' + esc(p.path) + '</span></li>';
+              }).join('') + '</ul></div>';
+          }
           html += '</div>';
 
-          html += '<section><h3 class="sec">Last 7 days</h3><div class="grid">' +
-            tile('Runs started', s.runs7d) +
-            tile('Resumes after limits', s.resumes7d) +
-            tile('Recorded spend', '$' + s.spendUsd7d) +
-            tile('Gate pass rate', s.gatePassRate === null ? '—' : Math.round(s.gatePassRate * 100) + '%', s.gatePassRate === null ? 'no gates run yet' : '') +
-            tile('Awaiting you', s.attentionOpen) +
+          var readable = (state.projects || []).filter(function (p) { return !p.unreadable; });
+          var totals = readable.reduce(function (acc, p) {
+            acc.runs += p.stats.runs7d; acc.resumes += p.stats.resumes7d;
+            acc.spend += p.stats.spendUsd7d; acc.attention += p.stats.attentionOpen;
+            p.runs.forEach(function (r) { r.gates.forEach(function (g) { acc.gates += 1; if (g.ok) acc.passed += 1; }); });
+            return acc;
+          }, { runs: 0, resumes: 0, spend: 0, attention: 0, gates: 0, passed: 0 });
+
+          html += '<section><h3 class="sec">Last 7 days — all ' + readable.length + ' project(s)</h3><div class="grid">' +
+            tile('Runs started', totals.runs) +
+            tile('Resumes after limits', totals.resumes) +
+            tile('Recorded spend', '$' + Number(totals.spend.toFixed(2))) +
+            tile('Gate pass rate', totals.gates === 0 ? '—' : Math.round((totals.passed / totals.gates) * 100) + '%', totals.gates === 0 ? 'no gates run yet' : '') +
+            tile('Awaiting you', totals.attention) +
             '</div></section>';
 
-          html += '<section><h3 class="sec">Runs</h3>' + runList() + '</section>';
+          html += '<section><h3 class="sec">This project — ' + esc(c.projectName) + '</h3>' + runList() + '</section>';
+
+          var others = readable.filter(function (p) { return !p.current && p.runs.length; });
+          if (others.length) {
+            html += '<section><h3 class="sec">Other projects</h3>' +
+              others.map(function (p) { return projectSection(p, true); }).join('') + '</section>';
+          }
           return html;
         }
 
@@ -525,7 +558,49 @@
             '<code>.plumbline/project/</code> — that layer is never overwritten.</p></div></section>';
         }
 
-        var VIEWS = { overview: viewOverview, runs: viewRuns, config: viewConfig, docs: viewDocs, updates: viewUpdates };
+        function projectSection(p, compact) {
+          if (p.unreadable) {
+            return '<article class="run"><header><h4>' + esc(p.name || p.path) + '</h4>' +
+              '<span class="pill c-warn"><span class="dot"></span><b>unreadable</b></span></header>' +
+              '<div class="meta"><span class="id">' + esc(p.path) + '</span><span>' + esc(p.unreadable) + '</span></div>' +
+              '<p class="muted" style="margin-bottom:0">Clear stale entries with <code>plumb projects prune</code>.</p></article>';
+          }
+          var att = p.runs.reduce(function (n, r) { return n + r.attention.length; }, 0);
+          var unfinished = p.runs.filter(function (r) { return r.state === 'active' || r.state === 'parked'; }).length;
+          var worst = p.runs.some(function (r) { return r.attention.some(function (a) { return a.level === 'A2'; }); });
+          var cls = worst ? 'c-stop' : att ? 'c-park' : unfinished ? 'c-warn' : 'c-ok';
+          var label = worst ? 'stopped, needs you' : att ? 'awaiting you' : unfinished ? 'in progress' : 'idle';
+
+          var head = '<div class="card" style="margin-bottom:12px"><header style="display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:baseline">' +
+            '<h4 style="margin:0;font-size:16px">' + esc(p.name || p.path) + (p.current ? ' <span class="muted">(this dashboard)</span>' : '') + '</h4>' +
+            '<span class="pill ' + cls + '"><span class="dot"></span><b>' + esc(label) + '</b></span></header>' +
+            '<div class="meta"><span class="id">' + esc(p.path) + '</span>' +
+            '<span>mode ' + esc(p.config.mode) + '</span><span>watchdog ' + esc(p.config.watchdog) + '</span>' +
+            '<span>' + p.config.rules.core + ' managed / ' + p.config.rules.project + ' project rules</span>' +
+            '<span>' + (p.config.gates.length ? p.config.gates.length + ' gate(s)' : 'no gates') + '</span>' +
+            '<span>$' + p.stats.spendUsd7d + ' in 7d</span></div>' +
+            (p.current ? '' : '<p class="muted" style="margin:10px 0 0">Its own dashboard: <code>cd ' + esc(p.path) + ' &amp;&amp; plumb dash</code></p>') +
+            '</div>';
+
+          var body = p.runs.length
+            ? p.runs.map(function (r) { return runCard(r, p.config.budgets); }).join('')
+            : '<div class="card"><p class="empty">No runs yet in this project.</p></div>';
+          return '<section>' + head + (compact && p.runs.length > 3 ? body : body) + '</section>';
+        }
+
+        function viewProjects() {
+          var list = state.projects || [];
+          var html = '<div class="head"><h2>All projects</h2><p>Every project Plumbline is installed in, from ' +
+            '<code>~/.plumbline/projects.json</code>, with each one\'s runs in full. Documents are read from the ' +
+            'project this dashboard was started in.</p></div>';
+          if (!list.length) {
+            return html + '<div class="card"><p class="empty">No projects registered. ' +
+              '<code>plumb init</code> records each one it installs into.</p></div>';
+          }
+          return html + list.map(function (p) { return projectSection(p, false); }).join('');
+        }
+
+        var VIEWS = { overview: viewOverview, runs: viewRuns, config: viewConfig, docs: viewDocs, projects: viewProjects, updates: viewUpdates };
 
         function route() { return (location.hash.replace('#/', '') || 'overview'); }
 
@@ -541,6 +616,10 @@
           host.innerHTML = '';
           host.appendChild(el(VIEWS[name]()));
           document.querySelector('[data-count="runs"]').textContent = state.runs.length || '';
+          var needy = (state.projects || []).filter(function (p) {
+            return !p.unreadable && p.runs.some(function (r) { return r.attention.length; });
+          }).length;
+          document.querySelector('[data-count="projects"]').textContent = needy || '';
           document.getElementById('ver').textContent = 'v' + state.version.current + (state.version.upgradeAvailable ? ' · update available' : '');
           host.querySelectorAll('[data-doc]').forEach(function (b) {
             b.addEventListener('click', function () { openDoc(b.dataset.doc); });

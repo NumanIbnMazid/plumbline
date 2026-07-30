@@ -713,6 +713,56 @@ describe('dashboard state', () => {
   });
 });
 
+describe('dashboard across projects', () => {
+  it('carries every registered project with its runs in full', () => {
+    const a = scratch();
+    const b = scratch();
+    install(a);
+    install(b);
+    const pathsA = projectPaths(a);
+    const { dir } = createRun(pathsA, { slug: 'here', goal: 'Local work' });
+    const runB = createRun(projectPaths(b), { slug: 'there', goal: 'Remote work' });
+    writeAttention(runB.dir, {
+      level: 'A2',
+      question: 'Stop and ask?',
+      why: 'probe',
+      needed: 'a decision',
+    });
+    assert.ok(existsSync(dir));
+
+    const state = buildState(pathsA, readConfig(pathsA.config));
+    const names = state.projects.map((p) => p.path);
+    assert.ok(names.includes(a), 'current project present');
+    assert.ok(names.includes(b), 'other project present');
+
+    const current = state.projects.find((p) => p.path === a);
+    assert.equal(current.current, true, 'current project is flagged');
+
+    const other = state.projects.find((p) => p.path === b);
+    // A run stopped on an A2 in another project is the single most important
+    // thing the dashboard can show, so it must arrive with full detail.
+    assert.equal(other.current, false);
+    assert.equal(other.runs.length, 1);
+    assert.equal(other.runs[0].state, 'stopped');
+    assert.equal(other.runs[0].attention[0].level, 'A2');
+    assert.ok(other.config.mode, 'config travels with it');
+    assert.ok(other.stats, 'stats travel with it');
+    assert.equal(other.runs[0].dir, undefined, 'absolute run paths are not exposed');
+  });
+
+  it('reports an unreadable project rather than hiding it', () => {
+    const gone = scratch();
+    install(gone);
+    execFileSync('rm', ['-rf', gone]);
+    const here = scratch();
+    install(here);
+    const state = buildState(projectPaths(here), readConfig(join(here, 'plumbline.config.json')));
+    const entry = state.projects.find((p) => p.path === gone);
+    assert.ok(entry, 'a deleted project still appears');
+    assert.match(entry.unreadable, /gone|installed/);
+  });
+});
+
 describe('cli', () => {
   const bin = join(PKG, 'bin', 'plumb.mjs');
   const run = (args, cwd) => execFileSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8' });

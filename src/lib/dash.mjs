@@ -1,7 +1,9 @@
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, watch as fsWatch } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { HOME_DIR, packageVersion, templatePaths } from './paths.mjs';
+import { HOME_DIR, packageVersion, projectPaths, templatePaths } from './paths.mjs';
+import { listProjects } from './registry.mjs';
+import { readConfig } from './config.mjs';
 import { listRuns, runStats } from './runs.mjs';
 import { readInstalledManifest } from './install.mjs';
 import { ruleSurface } from './rules.mjs';
@@ -106,7 +108,75 @@ export function buildState(paths, config) {
     runs: runs.map(({ dir, ...rest }) => rest),
     stats: runStats(runs),
     docs: docIndex(paths),
+    projects: allProjects(paths.root),
   };
+}
+
+/**
+ * Summarise every other registered project.
+ *
+ * The dashboard exists to surface what needs the owner, and a project-scoped
+ * view fails at exactly that: a run stopped on an A2 in another repository is
+ * invisible, which is the worst possible thing for it to hide. Reading a few
+ * small files per project is cheap, and a project that cannot be read is
+ * reported rather than skipped silently.
+ */
+export function allProjects(currentRoot) {
+  const { projects } = listProjects();
+  const seen = new Set();
+  const summaries = [];
+
+  const describe = (root, fallbackName, current) => {
+    const key = resolve(root);
+    if (seen.has(key)) return;
+    seen.add(key);
+    try {
+      const otherPaths = projectPaths(root);
+      const otherConfig = readConfig(otherPaths.config);
+      const otherRuns = listRuns(otherPaths);
+      const surface = ruleSurface(otherPaths);
+      summaries.push({
+        path: root,
+        name: otherConfig.projectName ?? fallbackName ?? null,
+        current,
+        config: {
+          mode: otherConfig.mode,
+          watchdog: otherConfig.watchdog,
+          budgets: otherConfig.budgets,
+          gates: otherConfig.gates,
+          rules: { core: surface.coreCount, project: surface.projectCount },
+          problems: otherConfig.problems ?? [],
+        },
+        // Full run objects, so a project section renders with the same detail
+        // as the one the dashboard was started in. Absolute paths are stripped.
+        runs: otherRuns.map(({ dir, ...rest }) => rest),
+        stats: runStats(otherRuns),
+      });
+    } catch (error) {
+      summaries.push({ path: root, name: fallbackName ?? null, current, unreadable: error.message });
+    }
+  };
+
+  // The current project first, even when the registry has not recorded it.
+  describe(currentRoot, null, true);
+
+  for (const entry of projects) {
+    const current = resolve(entry.path) === resolve(currentRoot);
+    if (entry.missing || !entry.installed) {
+      if (!seen.has(resolve(entry.path))) {
+        seen.add(resolve(entry.path));
+        summaries.push({
+          path: entry.path,
+          name: entry.name ?? null,
+          current,
+          unreadable: entry.missing ? 'directory is gone' : 'no longer installed',
+        });
+      }
+      continue;
+    }
+    describe(entry.path, entry.name, current);
+  }
+  return summaries;
 }
 
 function docIndex(paths) {
