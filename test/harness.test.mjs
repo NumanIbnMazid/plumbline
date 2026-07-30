@@ -1459,3 +1459,37 @@ describe('self update', () => {
     assert.equal(before, after, '--check must not move the clone');
   });
 });
+
+/**
+ * Linking this package must not make its own clone dirty.
+ *
+ * `npm link` sets the executable bit on every declared bin and writes a
+ * lockfile. If git does not already record both outcomes, the linked clone
+ * shows a permanent modification and an untracked file — and `plumb update`
+ * refuses to pull over a dirty clone, so the copy on PATH silently rots while
+ * looking installed. That is exactly the two-clone trap `plumb doctor` exists
+ * to surface, arriving through packaging rather than through user error.
+ */
+describe('packaging does not fight npm link', () => {
+  const repo = fileURLToPath(new URL('..', import.meta.url));
+  const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+
+  it('records every bin as executable', () => {
+    const bins = Object.values(JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).bin ?? {});
+    assert.ok(bins.length > 0, 'the package declares at least one bin');
+    for (const bin of [...new Set(bins)]) {
+      const mode = git(['ls-files', '-s', '--', bin]).split(/\s+/)[0];
+      assert.equal(mode, '100755', `${bin} must be mode 755 in git, or npm link dirties the clone`);
+    }
+  });
+
+  it('ignores the lockfile npm generates', () => {
+    assert.equal(
+      git(['check-ignore', '-q', 'package-lock.json']) === '' &&
+        execFileSync('git', ['check-ignore', 'package-lock.json'], { cwd: repo, encoding: 'utf8' }).trim(),
+      'package-lock.json',
+      'a generated lockfile must be ignored: this package has no dependencies',
+    );
+    assert.equal(git(['ls-files', '--', 'package-lock.json']), '', 'and it must not be tracked');
+  });
+});

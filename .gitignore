@@ -5,3 +5,8 @@ node_modules/
 # Run state is local evidence, never shared history. Keep it out of git even
 # in this repo, which dogfoods its own harness.
 .plumbline/runs/
+
+# npm generates this when the package is linked or installed. Plumbline has
+# zero dependencies by design, so a lockfile here is an artifact, not a record —
+# and an untracked one makes "plumb update" refuse to pull.
+package-lock.json
