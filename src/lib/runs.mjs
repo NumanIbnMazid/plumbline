@@ -9,6 +9,13 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { dayStamp, stamp } from './time.mjs';
+import { appendEvent, liveAgents, readEvents } from './events.mjs';
+
+// Re-exported so every existing caller keeps one import for run state, and so
+// the timestamp format cannot fork between the modules that write run files.
+export { dayStamp, stamp };
+export { appendEvent, liveAgents, readEvents };
 
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -19,19 +26,6 @@ function headCommit(root) {
   } catch {
     return null;
   }
-}
-
-export function stamp(date = new Date()) {
-  const pad = (n) => String(n).padStart(2, '0');
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
-    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-  );
-}
-
-export function dayStamp(date = new Date()) {
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
 }
 
 export function createRun(paths, { slug, ticket = '', goal = '', mode = 'M2', ceilings }) {
@@ -85,6 +79,8 @@ export function createRun(paths, { slug, ticket = '', goal = '', mode = 'M2', ce
       '## Not started',
       '- (fill in during planning)',
       '',
+      '## Findings',
+      '',
       '## Assumptions',
       '',
       '## Resume here',
@@ -95,7 +91,130 @@ export function createRun(paths, { slug, ticket = '', goal = '', mode = 'M2', ce
   writeFileSync(join(dir, 'journal.md'), `# Run journal — ${runId}\n${stamp()} run created (${mode})\n`);
   writeFileSync(join(dir, 'budget.jsonl'), '');
   writeFileSync(join(dir, 'verification.jsonl'), '');
+  // A worker writes here before it returns, so the parent's death cannot orphan
+  // an hour of research. Created up front because a directory an agent has to
+  // remember to create is a directory that stays empty.
+  mkdirSync(join(dir, 'findings'), { recursive: true });
+  appendEvent(dir, { verb: 'spawn', object: runId, detail: `run created (${mode})` });
   return { runId, dir, manifest };
+}
+
+/**
+ * What a worker found, written down before it answered.
+ *
+ * The name carries the role and the unit because that is what a reader wants to
+ * scan — "what did the security reviewer say about the export unit" — and
+ * because it makes a second write for the same work an obvious version rather
+ * than a silent overwrite.
+ */
+export function writeFinding(dir, { role, unit, body }) {
+  if (!SLUG.test(String(role ?? ''))) throw new Error('finding role must be lowercase kebab-case');
+  if (!SLUG.test(String(unit ?? ''))) throw new Error('finding unit must be lowercase kebab-case');
+  if (!String(body ?? '').trim()) throw new Error('a finding with no content is not a finding');
+  const folder = join(dir, 'findings');
+  mkdirSync(folder, { recursive: true });
+  let name = `${role}-${unit}.md`;
+  // Never overwrite: a second pass is a second finding, and losing the first
+  // one would defeat the reason findings are files at all.
+  for (let n = 2; existsSync(join(folder, name)); n += 1) name = `${role}-${unit}-${n}.md`;
+  writeFileSync(join(folder, name), `${String(body).trimEnd()}\n`);
+  appendEvent(dir, { verb: 'finding', actor: role, object: unit, detail: `findings/${name}` });
+  return { file: join(folder, name), name };
+}
+
+export function readFindings(dir) {
+  const folder = join(dir, 'findings');
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder)
+    .filter((name) => name.endsWith('.md'))
+    .sort()
+    .map((name) => {
+      const file = join(folder, name);
+      const text = readFileSync(file, 'utf8');
+      const [role = '', unit = ''] = name.replace(/\.md$/, '').split('-');
+      return {
+        name,
+        role,
+        unit,
+        bytes: text.length,
+        ts: stamp(statSync(file).mtime),
+        // Enough to recognise it in a list without opening it; the file is the
+        // artifact, this is only the label.
+        excerpt: (text.split(/\n\s*\n/)[0] ?? '').trim().slice(0, 280),
+      };
+    });
+}
+
+export const CONFIDENCE = ['high', 'medium', 'low'];
+export const REVERSIBILITY = ['trivial', 'cheap', 'expensive', 'irreversible'];
+
+/**
+ * A decision taken instead of escalated.
+ *
+ * Escalations were already recorded and decisions were not, which is backwards:
+ * the escalated ones are the ones the owner already knows about. An agent
+ * working overnight makes dozens of judgement calls, and without this they are
+ * invisible — the owner cannot review the reasoning, spot a bad pattern, or
+ * tell a researched decision from a guess.
+ *
+ * `reason` and `evidence` are required. A decision record without them looks
+ * like accountability while providing none, which is worse than no record.
+ */
+export function appendDecision(dir, entry = {}) {
+  const need = (key) => {
+    const value = String(entry[key] ?? '').trim();
+    if (!value) throw new Error(`a decision record needs ${key} — an unexplained decision is not a record`);
+    return value;
+  };
+  const optional = (key) => String(entry[key] ?? '').trim();
+  const oneOf = (key, allowed, fallback) => {
+    const value = optional(key);
+    if (!value) return fallback;
+    if (!allowed.includes(value)) throw new Error(`${key} must be one of: ${allowed.join(' ')}`);
+    return value;
+  };
+  const line = {
+    ts: stamp(),
+    question: need('question'),
+    choice: need('choice'),
+    reason: need('reason'),
+    evidence: need('evidence'),
+    options: optional('options'),
+    capability: optional('capability'),
+    confidence: oneOf('confidence', CONFIDENCE, 'medium'),
+    reversibility: oneOf('reversibility', REVERSIBILITY, 'cheap'),
+    actor: optional('actor') || 'orchestrator',
+  };
+  for (const key of ['costUsd', 'tokens']) {
+    const value = Number(entry[key]);
+    if (Number.isFinite(value) && value > 0) line[key] = value;
+  }
+  appendFileSync(join(dir, 'decisions.jsonl'), `${JSON.stringify(line)}\n`);
+  appendEvent(dir, { verb: 'decide', actor: line.actor, object: line.choice, detail: line.question });
+  return line;
+}
+
+export function readDecisions(dir) {
+  return readJsonl(join(dir, 'decisions.jsonl')).map((line, index) => ({
+    index,
+    ts: line.ts ?? '',
+    question: line.question ?? '',
+    choice: line.choice ?? '',
+    reason: line.reason ?? '',
+    evidence: line.evidence ?? '',
+    options: line.options ?? '',
+    capability: line.capability ?? '',
+    confidence: CONFIDENCE.includes(line.confidence) ? line.confidence : 'medium',
+    reversibility: REVERSIBILITY.includes(line.reversibility) ? line.reversibility : 'cheap',
+    actor: line.actor ?? 'orchestrator',
+    costUsd: Number(line.costUsd) || 0,
+    tokens: Number(line.tokens) || 0,
+    // Low confidence on something expensive to undo is the pairing that should
+    // have been an escalation. Flagged rather than judged, so the owner decides
+    // whether the call was right.
+    shouldHaveEscalated:
+      line.confidence === 'low' && ['expensive', 'irreversible'].includes(line.reversibility),
+  }));
 }
 
 export function appendJournal(dir, line) {
@@ -318,6 +437,9 @@ export function readRun(dir) {
     attention,
     lessons,
     gates,
+    findings: readFindings(dir),
+    decisions: readDecisions(dir),
+    agents: liveAgents(dir),
     resumes,
     attempts,
     supervisor,
@@ -347,7 +469,16 @@ export function runStats(runs, now = new Date()) {
     resumes7d: recent.reduce((sum, run) => sum + (run.resumes ?? 0), 0),
     spendUsd7d: Number(recent.reduce((sum, run) => sum + run.budget.spentUsd, 0).toFixed(2)),
     gatePassRate: gates.length ? Number((passed / gates.length).toFixed(2)) : null,
-    attentionOpen: runs.filter((run) => run.attention.length > 0).length,
+    // An A0 is a note that says keep working, so it is not something open.
+    attentionOpen: runs.filter((run) => run.attention.some((entry) => entry.level !== 'A0')).length,
+    // Decisions taken belong beside escalations raised: together they are the
+    // whole picture of what the tool did without the owner.
+    decisions7d: recent.reduce((sum, run) => sum + (run.decisions?.length ?? 0), 0),
+    decisionsToReview: runs.reduce(
+      (sum, run) => sum + (run.decisions ?? []).filter((entry) => entry.shouldHaveEscalated).length,
+      0,
+    ),
+    findings7d: recent.reduce((sum, run) => sum + (run.findings?.length ?? 0), 0),
   };
 }
 

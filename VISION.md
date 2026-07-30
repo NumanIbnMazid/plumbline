@@ -452,38 +452,41 @@ write a file the supervisor reads; they never take a command from the browser.
 
 ## 5. The capability map
 
-Every owner point, its decision, its layer, and its honest status as of
-2026-07-31. Status is one of **shipped** / **partial** / **missing**.
+Every owner point, its decision, its layer, its honest status, and the tickets
+that close it. Status is one of **shipped** / **partial** / **missing**.
 
-| # | Owner's point | Decision | Layer | Status |
-|---|---|---|---|---|
-| V1 | agents share context and findings | D1 | L1+L2+L3 | partial — rules say it, no `findings/`, no `events.jsonl` |
-| V2 | intelligent fan-out, parallelism, rotation | D2, D3 | L1 | partial — tiers and ceilings exist; rotation unwritten |
-| V3 | chain every instruction without loss, no reminders | D4 | L1+L2 | partial — digest ships; no obligation headers, no coverage check |
-| V4 | concise activity indication, icons, observatory | D5 | L2+L3 | missing |
-| V5 | orchestration follows the plan and hierarchy | D1, D2 | L1+L2 | partial — documented, unenforced |
-| V6 | owner visibility: progress, achieved, remaining | D16 | L3 | partial — counts only, no per-unit detail |
-| V7 | owner control over work and tool | D16 | L3 | partial — settings editable; no pause/stop/answer |
-| V8 | revive after any stop, no duplicate workers | D8 | L2 | partial — usage limits and crashes handled; no single-supervisor lock |
-| V9 | no conflicts or inconsistency in multi-agent work | D7 | L1+L2 | missing — worktree guidance only |
-| V10 | smart handoff across tools and sessions | D8 | L1+L2 | partial — checkpoint exists; no `plumb handoff` |
-| V11 | usable from every tool, every mode, auto-invoked | D9 | L2 | shipped for 4 tools; Kimi and web unproven |
-| V12 | decide what it can, escalate what it must, show both | D6 | L1+L2+L3 | partial — escalation ships; no decision record |
-| V13 | custom agents and skills auto-included | D13 | L2 | missing — catalog reads package templates only |
-| V14 | interview the owner when intent is unclear | D15 | L1+L2 | missing |
-| V15 | zero configuration | D9 | L2 | shipped |
-| V16 | automatic parallelization | D2 | L1 | partial |
-| V17 | persistent execution until verified complete | D9 | L2 | shipped — watchdog, completion, guard |
-| V18 | cost optimization by model routing | D10 | L1 | partial — policy ships; tiers unmapped by default |
-| V19 | learn from experience | D14 | L2+L3 | partial — lessons ship; skills do not exist |
-| V20 | real-time HUD status line | D5 | L3 | missing |
-| V21 | smart continuation with control levels | D9 | L2 | shipped |
-| V22 | full ledger detail in the dashboard | D16 | L2+L3 | partial — cost and tokens only |
-| V23 | cost limits that actually work | D10 | L2 | partial — enforced only under the watchdog |
-| V24 | periodic cleanup of old state | D11 | L2 | missing |
-| V25 | smart session summary | D16 | L3 | partial |
-| V26 | notifications to Telegram/Slack/Discord/WhatsApp | D12 | L2+L3 | missing |
-| V27 | a beautiful, capable dashboard with real control | D16 | L3 | partial |
+Every point has at least one ticket. A point with no ticket would be a point
+nobody is going to build.
+
+| # | Owner's point | Decision | Layer | Status | Tickets |
+|---|---|---|---|---|---|
+| V1 | agents share context and findings | D1 | L1+L2+L3 | partial — rules say it; `findings/` and `events.jsonl` landing | #8, #7 |
+| V2 | intelligent fan-out, parallelism, rotation | D2, D3 | L1+L2 | partial — rules written; no plan artifact, no rotation record | #30, #31 |
+| V3 | chain every instruction without loss, no reminders | D4 | L1+L2 | partial — digest ships; nothing re-injects after compaction | #39, #22 |
+| V4 | concise activity indication, icons, observatory | D5 | L2+L3 | partial — event log landing; no status line, no observatory | #7, #14, #15 |
+| V5 | orchestration follows the plan and hierarchy | D1, D2 | L1+L2 | partial — documented, unenforced, uncheckable | #33, #30 |
+| V6 | owner visibility: progress, achieved, remaining | D16 | L3 | partial — counts only, no per-unit detail | #15, #38 |
+| V7 | owner control over work and tool | D16 | L3 | partial — settings editable; no pause/stop/answer | #16 |
+| V8 | revive after any stop, no duplicate workers | D8 | L2 | partial — limits and crashes only; hangs and reboots blind | #34, #12 |
+| V9 | no conflicts or inconsistency in multi-agent work | D7 | L1+L2 | missing — worktree guidance only | #10, #30 |
+| V10 | smart handoff across tools and sessions | D8 | L1+L2 | partial — checkpoint exists; no `plumb handoff` | #23, #39 |
+| V11 | usable from every tool, every mode, auto-invoked | D9 | L2 | partial — 4 tools wired, none verified to fire | #35, #24 |
+| V12 | decide what it can, escalate what it must, show both | D6 | L1+L2+L3 | partial — decision record landing; no dashboard view | #9 |
+| V13 | custom agents and skills auto-included | D13 | L2 | missing — catalog reads package templates only | #18 |
+| V14 | interview the owner when intent is unclear | D15 | L1+L2 | partial — rule written; no command | #20 |
+| V15 | zero configuration | D9 | L2 | shipped, unproven — no test asserts it | #41 |
+| V16 | automatic parallelization | D2 | L1+L2 | missing — nothing knows which units are independent | #30 |
+| V17 | persistent execution until verified complete | D9 | L2 | partial — a hung agent looks alive forever | #34, #37 |
+| V18 | cost optimization by model routing | D10 | L1+L2 | partial — policy ships inert; tiers unmapped, saving unmeasured | #32 |
+| V19 | learn from experience | D14 | L2+L3 | partial — lessons need an agent to remember; no skills | #36, #19 |
+| V20 | real-time HUD status line | D5 | L3 | missing | #14 |
+| V21 | smart continuation with control levels | D9 | L2 | partial — one dial, two positions | #37 |
+| V22 | full ledger detail in the dashboard | D16 | L2+L3 | partial — cost and tokens only, no attribution | #13, #15 |
+| V23 | cost limits that actually work | D10 | L2 | partial — enforced only under the watchdog | #11 |
+| V24 | periodic cleanup of old state | D11 | L2 | missing | #21 |
+| V25 | smart session summary | D16 | L3 | missing — eight files, no page | #38 |
+| V26 | notifications to Telegram/Slack/Discord/WhatsApp | D12 | L2+L3 | missing | #17 |
+| V27 | a beautiful, capable dashboard with real control | D16 | L3 | partial | #40, #15, #16 |
 
 ---
 
@@ -492,21 +495,27 @@ Every owner point, its decision, its layer, and its honest status as of
 Order is chosen so each phase makes the next one cheap. **Nothing here is
 delivered until it exists at every layer it needs.**
 
-**Phase 1 — the spine (make agent work observable).**
+**Phase 1 — the spine (make agent work observable).** #7, #8, #9.
 `events.jsonl` and `plumb event`; the `findings/` contract; `plumb decide` and
 the decision record. Everything after this reads from these files.
 
-**Phase 2 — enforcement (make the promises cost something).**
-Claims and conflict refusal; wind-down enforced in every mode; the ledger
-written by agents; a single-supervisor lock so a run cannot be double-driven.
+**Phase 2 — enforcement (make the promises cost something).** #10–#13, #30–#34,
+#37. The staffing plan that says which units are independent; claims that refuse
+an overlap; rotation recorded with its trigger; routing measured rather than
+asserted; the hierarchy checked against what actually ran; revival from every
+stop reason, not just usage limits; loop safety with an owner-set persistence
+level; wind-down enforced in every mode; a ledger with attribution.
 
-**Phase 3 — surfaces (make it visible).**
-Status line / HUD; the dashboard observatory, decisions view, and full ledger;
-dashboard control actions; notifications.
+**Phase 3 — surfaces (make it visible).** #14–#17, #38, #40.
+Status line and HUD; the dashboard observatory, decisions view, and full ledger;
+the one-page session summary; dashboard control actions; notifications; and the
+craft pass that makes it worth leaving open.
 
-**Phase 4 — extension (make it the owner's).**
-Custom agent and skill discovery; skills as a first-class tier; the interview;
-retention and pruning; obligation headers and the coverage check.
+**Phase 4 — extension (make it the owner's).** #18–#24, #35, #36, #39, #41.
+Custom agent and skill discovery; skills as a first-class tier; automatic
+pattern extraction; the interview; retention and pruning; the handoff command;
+the context chain that survives compaction; the natural-language entry path; and
+the promises suite that proves §7 rather than asserting it.
 
 Phases are sequential in dependency, not in calendar. Work inside a phase is
 parallel where the units are disjoint (D2).

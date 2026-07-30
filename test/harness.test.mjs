@@ -14,15 +14,23 @@ import { assetIndex, buildState, startDashboard } from '../src/lib/dash.mjs';
 import { install, planInstall, upgrade } from '../src/lib/install.mjs';
 import { projectPaths } from '../src/lib/paths.mjs';
 import {
+  appendDecision,
+  appendEvent,
   appendLesson,
   appendVerification,
   createRun,
   listRuns,
+  liveAgents,
   parseAttention,
   parseCheckpoint,
+  readDecisions,
+  readEvents,
+  readFindings,
   readLessons,
   runStats,
+  stamp,
   writeAttention,
+  writeFinding,
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
 import { HOOK_MARKER, cliCommand, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
@@ -1508,5 +1516,135 @@ describe('packaging does not fight npm link', () => {
       'a generated lockfile must be ignored: this package has no dependencies',
     );
     assert.equal(git(['ls-files', '--', 'package-lock.json']), '', 'and it must not be tracked');
+  });
+});
+
+describe('the event log', () => {
+  it('refuses a verb no reader understands', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ev', goal: 'g' });
+    assert.throws(() => appendEvent(dir, { verb: 'vibing' }), /unknown event verb/);
+    // The message has to carry the vocabulary: a rejection that does not say
+    // what is allowed just gets worked around.
+    assert.throws(() => appendEvent(dir, { verb: 'vibing' }), /rotate/);
+  });
+
+  it('records creation without any agent involvement', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ev', goal: 'g' });
+    assert.deepEqual(readEvents(dir).map((e) => e.verb), ['spawn']);
+  });
+
+  it('normalises numbers and skips a torn line rather than failing', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ev', goal: 'g' });
+    appendEvent(dir, { verb: 'spend', tokens: '2500', costUsd: 'not-a-number', ms: -5 });
+    const [, spend] = readEvents(dir);
+    assert.equal(spend.tokens, 2500, 'a numeric string is a number');
+    assert.equal(spend.costUsd, undefined, 'garbage is dropped, not stored as NaN');
+    assert.equal(spend.ms, undefined, 'a negative duration is not a duration');
+
+    writeFileSync(join(dir, 'events.jsonl'), `${readFileSync(join(dir, 'events.jsonl'), 'utf8')}{"verb":"spa`);
+    assert.equal(readEvents(dir).length, 2, 'a half-written final line loses one event, not the log');
+  });
+
+  it('derives health from silence, cost, and elapsed time', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ev', goal: 'g' });
+    const at = (mins) => stamp(new Date(2026, 0, 1, 12, mins, 0));
+    const now = new Date(2026, 0, 1, 12, 30, 0).getTime();
+
+    appendEvent(dir, { verb: 'spawn', agentId: 'a', actor: 'implementer', ts: at(29) });
+    appendEvent(dir, { verb: 'spawn', agentId: 'b', actor: 'planner', ts: at(0) });
+    appendEvent(dir, { verb: 'spend', agentId: 'c', actor: 'explorer', ts: at(29), costUsd: 5 });
+    appendEvent(dir, { verb: 'done', agentId: 'd', actor: 'verifier', ts: at(0) });
+
+    const byId = Object.fromEntries(liveAgents(dir, { now }).map((agent) => [agent.agentId, agent]));
+    assert.equal(byId.a.health, 'healthy');
+    assert.equal(byId.b.health, 'critical', 'silence is the state no error will announce');
+    assert.equal(byId.c.health, 'warning', 'over the per-worker cost threshold');
+    assert.equal(byId.d.health, 'finished', 'a finished worker is not unhealthy');
+    assert.equal(byId.a.costRecorded, false, 'unrecorded cost is not zero cost');
+  });
+
+  it('names the tool costing an agent the most time per call', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'ev', goal: 'g' });
+    appendEvent(dir, { verb: 'skill', agentId: 'a', tool: 'Grep', ms: 2300 });
+    appendEvent(dir, { verb: 'skill', agentId: 'a', tool: 'Read', ms: 40 });
+    const [agent] = liveAgents(dir).filter((entry) => entry.agentId === 'a');
+    assert.equal(agent.bottleneck.tool, 'Grep');
+  });
+});
+
+describe('findings', () => {
+  it('creates the directory up front and never overwrites', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'f', goal: 'g' });
+    assert.ok(existsSync(join(dir, 'findings')), 'a directory an agent must remember to create stays empty');
+
+    writeFinding(dir, { role: 'explorer', unit: 'export', body: 'first pass' });
+    writeFinding(dir, { role: 'explorer', unit: 'export', body: 'second pass' });
+    const found = readFindings(dir);
+    assert.deepEqual(found.map((entry) => entry.name), ['explorer-export-2.md', 'explorer-export.md']);
+    assert.equal(found.find((e) => e.name === 'explorer-export.md').excerpt, 'first pass');
+  });
+
+  it('rejects an empty finding and a bad name', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'f', goal: 'g' });
+    assert.throws(() => writeFinding(dir, { role: 'explorer', unit: 'x', body: '  ' }), /not a finding/);
+    assert.throws(() => writeFinding(dir, { role: 'Explorer', unit: 'x', body: 'y' }), /kebab-case/);
+  });
+
+  it('reaches the run record and emits an event', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'f', goal: 'g' });
+    writeFinding(dir, { role: 'reviewer', unit: 'export', body: 'looks wrong' });
+    assert.equal(listRuns(paths)[0].findings.length, 1);
+    assert.ok(readEvents(dir).some((event) => event.verb === 'finding'));
+  });
+});
+
+describe('decisions taken instead of escalated', () => {
+  const good = {
+    question: 'Which serialiser?',
+    choice: 'the one already in the repo',
+    reason: 'a second serialiser would mean two formats to migrate later',
+    evidence: 'src/lib/runs.mjs already writes JSON lines everywhere',
+  };
+
+  it('refuses a record that explains nothing', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'd', goal: 'g' });
+    for (const missing of ['question', 'choice', 'reason', 'evidence']) {
+      assert.throws(() => appendDecision(dir, { ...good, [missing]: '' }), new RegExp(missing));
+    }
+    assert.throws(() => appendDecision(dir, { ...good, confidence: 'vibes' }), /must be one of/);
+  });
+
+  it('flags the pairing that should have been an escalation', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'd', goal: 'g' });
+    appendDecision(dir, { ...good, confidence: 'high', reversibility: 'trivial' });
+    appendDecision(dir, { ...good, confidence: 'low', reversibility: 'irreversible' });
+    const [safe, risky] = readDecisions(dir);
+    assert.equal(safe.shouldHaveEscalated, false);
+    assert.equal(risky.shouldHaveEscalated, true, 'low confidence plus irreversible is the owner\'s call');
+    assert.equal(runStats(listRuns(paths)).decisionsToReview, 1);
+    assert.ok(readEvents(dir).some((event) => event.verb === 'decide'));
   });
 });
