@@ -59,13 +59,31 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
   }, 250);
 
   const watchers = [];
-  for (const target of [paths.runs, paths.home]) {
-    if (!existsSync(target)) continue;
-    try {
-      watchers.push(fsWatch(target, { recursive: true }, notify));
-    } catch {
-      // Recursive watch is unavailable on some platforms; SSE simply stays
-      // quiet and the page falls back to polling.
+  // Windows is deliberately excluded. libuv's recursive watcher aborts the
+  // whole process with a native assertion (`src\win\fs-event.c`) when a
+  // watched directory is deleted underneath it — which happens routinely here,
+  // since runs are created and removed while the dashboard is open. A crash is
+  // a far worse outcome than losing live push, and the page already falls back
+  // to polling every few seconds, so the feature is simply not worth the risk
+  // there.
+  if (process.platform !== 'win32') {
+    for (const target of [paths.runs, paths.home]) {
+      if (!existsSync(target)) continue;
+      try {
+        const watcher = fsWatch(target, { recursive: true }, notify);
+        // A watcher that errors is closed rather than left half-alive.
+        watcher.on('error', () => {
+          try {
+            watcher.close();
+          } catch {
+            /* already gone */
+          }
+        });
+        watchers.push(watcher);
+      } catch {
+        // Recursive watch is unavailable on some platforms; SSE stays quiet
+        // and the page falls back to polling.
+      }
     }
   }
 
