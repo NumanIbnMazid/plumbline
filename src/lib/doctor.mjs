@@ -2,10 +2,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { HOOK_MARKER } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
-import { HOME_DIR, packageVersion } from './paths.mjs';
+import { HOME_DIR, PACKAGE_ROOT, packageVersion } from './paths.mjs';
 import { readInstalledManifest } from './install.mjs';
 import { listRuns } from './runs.mjs';
-import { commandNames } from './rules.mjs';
+import { agentNames, commandNames } from './rules.mjs';
 import { updateStatus } from './selfupdate.mjs';
 
 /**
@@ -21,6 +21,14 @@ export function doctor(paths, config) {
     lines: [
       `node ${process.version} (requires >= 20.11)`,
       `plumbline ${packageVersion()}`,
+      // Which copy is actually executing. Several clones of this repository on
+      // one machine is normal — a checkout to work in, plus whatever `plumb` on
+      // PATH points at — and an upgrade run from the older one silently
+      // installs the older rule surface and none of the newer files. That
+      // failure looks exactly like a bug in the tool, so the answer is printed
+      // rather than left to be deduced.
+      `running from ${PACKAGE_ROOT}`,
+      `${agentNames().length} agent role(s) available to install`,
       `project root ${paths.root}`,
       existsSync(join(paths.root, '.git')) ? 'git repository detected' : 'no .git here — runs still work, but PR/branch guidance will not apply',
     ],

@@ -202,16 +202,26 @@ export function commandNames() {
  */
 export function installAgents(root, config) {
   const shipped = new Map();
+  const spawnable = new Map();
   for (const name of listMarkdown(templatePaths.agents)) {
-    shipped.set(name, readTemplate(join(templatePaths.agents, name)));
+    const body = readTemplate(join(templatePaths.agents, name));
+    shipped.set(name, body);
+    // `surface: neutral` means "a role to adopt, never a worker to spawn".
+    // The orchestrator is the only one so far, and the distinction is
+    // structural rather than stylistic: it is the accountable parent of a run,
+    // so spawning one *underneath* the accountable parent creates a second
+    // orchestrator at depth three — the exact shape 30-orchestration.md
+    // forbids. Keeping it out of the subagent directories means a tool cannot
+    // offer it as a delegation target in the first place.
+    if (!/^surface:\s*neutral\s*$/m.test(body)) spawnable.set(name, body);
   }
   if (shipped.size === 0) return [];
 
   const actions = [];
-  const writeSet = (dir, transform, label) => {
+  const writeSet = (dir, set, transform, label) => {
     mkdirSync(dir, { recursive: true });
     let written = 0;
-    for (const [name, body] of shipped) {
+    for (const [name, body] of set) {
       const { filename, content } = transform(name, body);
       const file = join(dir, filename);
       const current = existsSync(file) ? readTemplate(file) : null;
@@ -220,27 +230,50 @@ export function installAgents(root, config) {
         written += 1;
       }
     }
-    actions.push({ item: `${label} (${shipped.size} agents)`, action: written === 0 ? 'unchanged' : 'wired' });
+    actions.push({ item: `${label} (${set.size} agents)`, action: written === 0 ? 'unchanged' : 'wired' });
   };
 
   const asIs = (name, body) => ({ filename: name, content: body });
 
   // Tool-neutral copy, named in AGENTS.md, so a tool with no subagent concept
   // (Kimi today) can still be told to read the file and adopt the role inline.
-  writeSet(join(root, '.plumbline', 'agents'), asIs, '.plumbline/agents/');
+  // This one gets every role, including the neutral ones.
+  writeSet(join(root, '.plumbline', 'agents'), shipped, asIs, '.plumbline/agents/');
 
-  // Claude, Cursor, and Gemini all read markdown with YAML frontmatter, so the
-  // canonical file is written verbatim. Fields beyond name/description/tools are
-  // deliberately omitted: they are not interchangeable between these tools.
-  if (config.tools.claude) writeSet(join(root, '.claude', 'agents'), asIs, '.claude/agents/');
-  if (config.tools.cursor) writeSet(join(root, '.cursor', 'agents'), asIs, '.cursor/agents/');
-  if (config.tools.gemini) writeSet(join(root, '.gemini', 'agents'), asIs, '.gemini/agents/');
+  // Claude and Gemini read markdown with YAML frontmatter and honour a `tools`
+  // allowlist, so the canonical file is written verbatim. Fields beyond
+  // name/description/tools are deliberately omitted: they are not
+  // interchangeable between these tools.
+  if (config.tools.claude) writeSet(join(root, '.claude', 'agents'), spawnable, asIs, '.claude/agents/');
+  if (config.tools.gemini) writeSet(join(root, '.gemini', 'agents'), spawnable, asIs, '.gemini/agents/');
+
+  // Cursor takes the same markdown but a different schema: there is no `tools`
+  // field at all — a subagent inherits every tool the parent has — and writes
+  // are restricted by `readonly: true` instead. Shipping the canonical file
+  // verbatim was a real safety hole rather than a cosmetic mismatch: Cursor
+  // ignored the allowlist, so every role documented as read-only could in fact
+  // edit the repository. The allowlist is translated to the field Cursor
+  // actually enforces.
+  if (config.tools.cursor) {
+    writeSet(
+      join(root, '.cursor', 'agents'),
+      spawnable,
+      (name, body) => ({
+        filename: name,
+        content: body.replace(/^tools:.*$/m, (line) =>
+          `${line}\nreadonly: ${/\b(Edit|Write)\b/.test(line) ? 'false' : 'true'}`,
+        ),
+      }),
+      '.cursor/agents/',
+    );
+  }
 
   // Codex uses TOML with the prompt in developer_instructions rather than a
   // markdown body, so this one is transformed.
   if (config.tools.codex) {
     writeSet(
       join(root, '.codex', 'agents'),
+      spawnable,
       (name, body) => {
         const slug = name.replace(/\.md$/, '');
         const description = (/^description:\s*(.*)$/m.exec(body)?.[1] ?? `Plumbline ${slug}`).trim();
@@ -275,6 +308,9 @@ export function agentCatalog() {
       description: field('description'),
       tools: tools ? tools.split(',').map((tool) => tool.trim()).filter(Boolean) : [],
       writes: /\b(Edit|Write)\b/.test(tools),
+      // A neutral role is adopted by the session that is already running it;
+      // it is never installed as something a tool can spawn.
+      spawnable: !/^surface:\s*neutral\s*$/m.test(body),
     };
   });
 }

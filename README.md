@@ -229,28 +229,35 @@ reason the feature does not depend on any of them.
 
 ## Agents that ship with it
 
-`plumb init` installs six roles, so a project has something to delegate to
-without inventing a reviewer per repository:
+`plumb init` installs the organizational model as files, so a project has
+something to delegate to without inventing a reviewer per repository:
 
 | Role | For |
 |---|---|
+| `orchestrator` | the accountable parent of a run — **the session you are in** |
+| `explorer` | answering "how does this work" and "where is this", with citations |
+| `planner` | decomposing a goal into ordered units with an explicit out-of-scope list |
+| `implementer` | building one unit — code plus its tests — and proving it against its gate |
 | `reviewer` | reviewing a change it did not write — correctness, clarity, risk |
 | `security-reviewer` | secrets, injection, unsafe defaults, dependency risk |
 | `verifier` | running the real build, tests, and gates, and reporting what happened |
-| `explorer` | answering "how does this work" and "where is this", with citations |
-| `planner` | decomposing a goal into ordered units with an explicit out-of-scope list |
 | `debugger` | reproducing, isolating, and root-causing a failure |
 
-Five of the six have **no write tools**. That is the design: the one property
-that justifies an independent review is that the reviewer did not write the
-code, and a shipped default that could edit would quietly erase it. `debugger`
-is the documented exception, since isolating a fault and fixing it is one
-motion.
+Every reviewing role has **no write tools**. That is the design: the one
+property that justifies an independent review is that the reviewer did not write
+the code, and a shipped default that could edit would quietly erase it.
 
-They install in each tool's own format — `.claude/agents/`, `.cursor/agents/`,
-`.gemini/agents/`, `.codex/agents/` as TOML — plus a neutral copy in
-`.plumbline/agents/` that `AGENTS.md` names, so a tool without subagents can be
-told to read the role file and adopt it inline.
+`orchestrator` is deliberately **not** installed as something you can spawn.
+Every tool's main session is already the accountable parent, so an orchestrator
+subagent would put a second one underneath the first — two accountable parents
+and a forked reporting chain. It ships as a role the session adopts.
+
+The rest install in each tool's own format — `.claude/agents/`,
+`.cursor/agents/`, `.gemini/agents/`, `.codex/agents/` as TOML — plus a neutral
+copy in `.plumbline/agents/` that `AGENTS.md` names, so a tool without subagents
+can be told to read the role file and adopt it inline. Cursor's copy carries
+`readonly` rather than a tool allowlist, because that is the field Cursor
+actually enforces.
 
 ## Keeping it up to date
 

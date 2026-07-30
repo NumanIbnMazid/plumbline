@@ -363,17 +363,26 @@ it explains itself.
 
 ## 11. The agents you already have
 
-`plumb init` put six roles in your project. You do not have to write a reviewer
-prompt to get a review:
+`plumb init` put eight roles in your project. You do not have to write a
+reviewer prompt to get a review:
 
 | Role | Ask for it when |
 |---|---|
+| `explorer` | you need to understand unfamiliar code before planning |
+| `planner` | the work spans several files and wants ordering |
+| `implementer` | you have a scoped unit and want it built and proven |
 | `reviewer` | a change is written and you want it read by something that did not write it |
 | `security-reviewer` | the change touches auth, input handling, config, or dependencies |
 | `verifier` | you are about to claim work is done |
-| `explorer` | you need to understand unfamiliar code before planning |
-| `planner` | the work spans several files and wants ordering |
 | `debugger` | something is broken and the cause is not obvious |
+
+The eighth is `orchestrator`, and it works differently: you never invoke it,
+because whatever session read your request already *is* it. It holds the
+operating loop — refine, plan, staff, integrate, verify, report, checkpoint —
+plus a table of which worker to hand what to, and what a brief must contain. It
+is the only role deliberately kept out of the subagent directories: your main
+session is already the accountable parent of the run, so spawning an
+orchestrator underneath it would create a second one.
 
 In a tool with subagents, name one:
 
@@ -385,11 +394,11 @@ directly:
 > *"Read `.plumbline/agents/verifier.md`, adopt that role, and tell me whether
 > this is actually done."*
 
-Two things are worth knowing. First, five of the six **cannot edit anything**.
-That is deliberate: a reviewer that can fix what it finds stops being a second
-opinion. Only `debugger` can, because isolating a fault and fixing it is one
-motion. Second, a delegate loads your project's rules the same way a fresh
-session does — but it does **not** inherit your conversation. Give it the
+Two things are worth knowing. First, every reviewing role **cannot edit
+anything**. That is deliberate: a reviewer that can fix what it finds stops
+being a second opinion. `implementer` and `debugger` can write, because that is
+what they are for. Second, a delegate loads your project's rules the same way a
+fresh session does — but it does **not** inherit your conversation. Give it the
 specifics, or you get a well-governed agent working on the wrong thing.
 
 ---

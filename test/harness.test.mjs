@@ -22,7 +22,7 @@ import {
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
 import { HOOK_MARKER, cliCommand, contextCommand, upsertBlock } from '../src/lib/bridges.mjs';
-import { agentNames, commandNames, readTemplate } from '../src/lib/rules.mjs';
+import { agentCatalog, commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
 
@@ -1037,18 +1037,23 @@ describe('editing documents from the dashboard', () => {
 });
 
 describe('built-in agents', () => {
-  it('installs every role to each tool that has a subagent format', () => {
+  it('installs every worker role to each tool that has a subagent format', () => {
     const root = scratch();
     writeFileSync(
       join(root, 'plumbline.config.json'),
       JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, codex: true, gemini: true } }),
     );
     install(root);
-    const names = agentNames();
-    assert.ok(names.includes('reviewer') && names.includes('verifier') && names.includes('explorer'));
+    const catalog = agentCatalog();
+    const workers = catalog.filter((agent) => agent.spawnable).map((agent) => agent.name);
+    assert.ok(workers.includes('reviewer') && workers.includes('verifier') && workers.includes('implementer'));
 
-    for (const dir of ['.plumbline/agents', '.claude/agents', '.cursor/agents', '.gemini/agents']) {
-      for (const name of names) assert.ok(existsSync(join(root, dir, `${name}.md`)), `${dir}/${name}.md`);
+    // The neutral copy carries every role, including the ones that are never spawned.
+    for (const agent of catalog) {
+      assert.ok(existsSync(join(root, '.plumbline', 'agents', `${agent.name}.md`)), agent.name);
+    }
+    for (const dir of ['.claude/agents', '.cursor/agents', '.gemini/agents']) {
+      for (const name of workers) assert.ok(existsSync(join(root, dir, `${name}.md`)), `${dir}/${name}.md`);
     }
     // Codex takes TOML with the prompt in developer_instructions, not a body.
     const toml = readFileSync(join(root, '.codex', 'agents', 'reviewer.toml'), 'utf8');
@@ -1057,21 +1062,61 @@ describe('built-in agents', () => {
     assert.doesNotMatch(toml, /^---$/m, 'frontmatter stripped, not left in the prompt');
   });
 
-  it('ships no agent that can author code', () => {
-    // The one property justifying an independent reviewer is that it did not
-    // write the code. A shipped default with write tools would erase it.
-    for (const name of agentNames()) {
-      const body = readTemplate(join(PKG, 'src', 'templates', 'agents', `${name}.md`));
-      const tools = /^tools:\s*(.*)$/m.exec(body)?.[1] ?? '';
-      if (name === 'debugger') continue; // documented exception: it fixes what it isolates
-      assert.doesNotMatch(tools, /\bEdit\b|\bWrite\b/, `${name} must not have write tools`);
+  it('never offers the orchestrator as something to spawn', () => {
+    // It is the accountable parent of a run. Spawning one underneath the
+    // accountable parent creates a second one at depth three, which is the
+    // shape 30-orchestration.md forbids — so the tools are never shown it.
+    const root = scratch();
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, codex: true, gemini: true } }),
+    );
+    install(root);
+    const neutral = agentCatalog().filter((agent) => !agent.spawnable).map((agent) => agent.name);
+    assert.deepEqual(neutral, ['orchestrator'], 'orchestrator is the neutral role');
+
+    assert.ok(existsSync(join(root, '.plumbline', 'agents', 'orchestrator.md')), 'the role file still ships');
+    for (const dir of ['.claude/agents', '.cursor/agents', '.gemini/agents']) {
+      assert.equal(existsSync(join(root, dir, 'orchestrator.md')), false, `${dir} must not offer it`);
+    }
+    assert.equal(existsSync(join(root, '.codex', 'agents', 'orchestrator.toml')), false);
+  });
+
+  it('keeps every reviewing role unable to write', () => {
+    // The property that makes an independent review worth anything is that the
+    // reviewer did not write the code, and a role that could edit would erase
+    // it. Authoring roles are named here so adding a write tool to a reviewer
+    // fails rather than passes quietly.
+    const AUTHORS = new Set(['implementer', 'debugger']);
+    for (const agent of agentCatalog()) {
+      if (AUTHORS.has(agent.name)) {
+        assert.equal(agent.writes, true, `${agent.name} exists to change code`);
+        continue;
+      }
+      assert.equal(agent.writes, false, `${agent.name} must not have write tools`);
+    }
+  });
+
+  it("translates the tool allowlist into Cursor's own schema", () => {
+    // Cursor has no `tools` field: a subagent inherits every tool the parent
+    // has, and writes are restricted by `readonly` instead. Shipping the
+    // canonical file verbatim meant every role documented as read-only could
+    // in fact edit the repository.
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'x', tools: { cursor: true } }));
+    install(root);
+    for (const agent of agentCatalog().filter((entry) => entry.spawnable)) {
+      const body = readFileSync(join(root, '.cursor', 'agents', `${agent.name}.md`), 'utf8');
+      assert.match(body, new RegExp(`^readonly: ${agent.writes ? 'false' : 'true'}$`, 'm'), agent.name);
     }
   });
 
   it('names the neutral copy in AGENTS.md for tools without subagents', () => {
     const root = scratch();
     install(root);
-    assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.plumbline\/agents\//);
+    const bridge = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+    assert.match(bridge, /\.plumbline\/agents\//);
+    assert.match(bridge, /orchestrator/, 'the session is told which role it holds');
   });
 });
 

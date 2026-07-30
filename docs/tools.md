@@ -189,32 +189,53 @@ A tool switched off in `plumbline.config.json` gets nothing written for it.
 
 ## Built-in agents
 
-`plumb init` also installs six specialised roles, so a project has something to delegate to on day one rather than inventing a reviewer per repository:
+`plumb init` also installs the organizational model from `30-orchestration.md` as files, so a project has something to delegate to on day one rather than inventing a reviewer per repository.
+
+One role is not a worker:
+
+| Role | For | Spawnable |
+|---|---|---|
+| `orchestrator` | the accountable parent of a run: refines, plans, staffs, integrates, verifies, reports, checkpoints | **no** — see below |
+
+The rest are workers:
 
 | Role | For | Tools |
 |---|---|---|
+| `explorer` | answering "how does this work" and "where is this", with citations | read + web |
+| `planner` | decomposing a goal into ordered units with an explicit out-of-scope list | read |
+| `implementer` | building one unit — code plus its tests — and proving it against that unit's gate | read + Bash + Edit + Write |
 | `reviewer` | reviewing a change it did not write — correctness, clarity, risk | read + Bash |
 | `security-reviewer` | secrets, injection, unsafe defaults, dependency risk | read + Bash |
 | `verifier` | running the real build, tests, and gates, and reporting what happened | read + Bash |
-| `explorer` | answering "how does this work" and "where is this", with citations | read + web |
-| `planner` | decomposing a goal into ordered units with an explicit out-of-scope list | read |
 | `debugger` | reproducing, isolating, and root-causing a failure | read + Bash + Edit |
 
-Five of the six have **no write tools**, and that is the design rather than an oversight: the one property that justifies an independent review is that the reviewer did not write the code, and a shipped default that could edit would quietly erase it. `debugger` is the documented exception, because isolating a fault and fixing it is one motion.
+Every reviewing role has **no write tools**, and that is the design rather than an oversight: the one property that justifies an independent review is that the reviewer did not write the code, and a shipped default that could edit would quietly erase it. `implementer` and `debugger` write because writing is what they are for.
 
-They install in each tool's own format:
+### Why the orchestrator is not spawnable
+
+`orchestrator` is written **only** to `.plumbline/agents/`, never to a tool's subagent directory. That is structural, not tidiness.
+
+Every tool's main session is already the accountable parent: subagents report back to it, and where teammates exist the lead is the main session and cannot be reassigned. Installing an orchestrator as a subagent would therefore put a *second* orchestrator underneath the first — depth three, two accountable parents, and a reporting chain that forks. `30-orchestration.md` forbids exactly that shape, so the file is kept out of the directories a tool reads for delegation targets, and a tool cannot offer it in the first place.
+
+It is still shipped, because the role needed a definition. The session that read the owner's request adopts it.
+
+Mark your own role the same way with `surface: neutral` in its frontmatter.
+
+They install in each tool's own format — translated, not copied:
 
 | Tool | Path | Format |
 |---|---|---|
 | Claude Code | `.claude/agents/*.md` | markdown with `name`/`description`/`tools` frontmatter |
-| Cursor | `.cursor/agents/*.md` | same markdown |
 | Gemini CLI | `.gemini/agents/*.md` | same markdown |
+| Cursor | `.cursor/agents/*.md` | same markdown **plus `readonly`** — see below |
 | Codex CLI | `.codex/agents/*.toml` | converted: `name`, `description`, `developer_instructions` |
-| any other tool | `.plumbline/agents/*.md` | always written |
+| any other tool | `.plumbline/agents/*.md` | always written, and the only place neutral roles go |
 
 The neutral copy carries the same weight it does for commands: `AGENTS.md` names the directory, so a tool with no subagent concept can be told to read `.plumbline/agents/reviewer.md` and adopt the role inline.
 
-Only fields that mean the same thing in every tool are written — `name`, `description`, `tools`. Model selection, skills, and MCP wiring are deliberately left out: they are not interchangeable, and a definition that silently means something different in each tool is worse than none.
+**Cursor has no `tools` field.** A Cursor subagent inherits every tool its parent has, and writes are restricted by `readonly: true` instead. Writing the canonical file there verbatim was a real hole rather than a cosmetic mismatch: Cursor ignored the allowlist, so every role documented as read-only could in fact edit the repository. The allowlist is now translated into the field Cursor actually enforces, and the test suite asserts the two agree.
+
+Only fields that mean the same thing in every tool are written — `name`, `description`, `tools`. Model selection, skills, and MCP wiring are deliberately left out: they are not interchangeable, and some are silently dropped when a definition runs as a teammate rather than a subagent. A definition that means something different in each tool is worse than none.
 
 Like commands, these are **managed files**. `plumb upgrade` replaces them, so a project-specific role belongs in your own agent directory beside them rather than edited into these.
 
@@ -225,6 +246,8 @@ Where the tool has subagents, name the role:
 ```
 Use the reviewer agent on the change I just made.
 ```
+
+`orchestrator` is the exception: you do not invoke it, you are it. Read it when you want the operating loop, the hand-off table, or the briefing contract.
 
 Where it does not, point at the file:
 

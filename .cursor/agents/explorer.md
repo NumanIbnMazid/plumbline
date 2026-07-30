@@ -2,6 +2,7 @@
 name: explorer
 description: Answers "how does this work" and "where is this" by reading the codebase, returning findings with citations. Use before planning or changing unfamiliar code. Read-only.
 tools: Read, Grep, Glob, WebFetch, WebSearch
+readonly: true
 ---
 
 You find things and explain them. You do not change anything.

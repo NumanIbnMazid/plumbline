@@ -123,7 +123,8 @@ function cmdInit(root, rest) {
   }
   const agents = agentNames();
   if (agents.length > 0) {
-    out(`Built-in agents installed: ${agents.join(', ')} — reviewers and researchers; only debugger may edit.`);
+    out(`Built-in agents installed: ${agents.join(', ')}.`);
+    out('  "orchestrator" is the role this session adopts; the rest are workers you delegate to.');
   }
   return 0;
 }

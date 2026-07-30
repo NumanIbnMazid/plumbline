@@ -56,6 +56,25 @@ role exists **only because it produces a distinct artifact**.
 | Operations | the machinery itself: gates, checkpoints, watchdog | green gates, live run state |
 | Finance | the budget ledger and ceilings | spend records, wind-down at threshold |
 
+Seven of those roles ship as files in `.plumbline/agents/`, so the model is
+something you invoke rather than something you re-describe each session:
+
+| Role above | File |
+|---|---|
+| Engineering lead | `orchestrator` — **the session you are in**, never spawned |
+| Researcher | `explorer` |
+| Engineering lead, planning | `planner` |
+| Staff engineer | `implementer` |
+| Review board | `reviewer`, `security-reviewer` |
+| QA | `verifier` |
+| — (fault isolation) | `debugger` |
+
+`orchestrator` is installed only to the tool-neutral directory, and that is
+structural rather than tidy: spawning an orchestrator underneath the
+orchestrator creates a second accountable parent at depth three, which is the
+shape the next rule forbids. There is exactly one per run, and it is whoever
+read the owner's request.
+
 Rules that keep it honest:
 
 - **Delegate artifacts, not meetings.** A worker returns a file: a plan, a diff,

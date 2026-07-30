@@ -69,6 +69,23 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
   project; an Agents tab lists the installed roles and what each may touch; and
   the view lives in the URL fragment, so a reload lands where you were and a
   link to one rule file can be shared.
+- **The orchestrator ships as a role.** `30-orchestration.md` described a small
+  company — CEO, engineering lead, researchers, staff engineers, review board,
+  QA — but only the workers had files. `orchestrator.md` is now the engineering
+  lead's: the operating loop, a table of which worker to hand what to, the
+  briefing contract, and what it cannot do (it cannot survive a usage limit;
+  that is the watchdog's job). It is installed **only** to `.plumbline/agents/`,
+  never to a tool's subagent directory, because every tool's main session is
+  already the accountable parent and a spawnable orchestrator would put a second
+  one underneath the first. Any role can opt into that placement with
+  `surface: neutral` in its frontmatter.
+- **`implementer`**, completing the staff-engineer role: builds one unit with
+  its tests, runs that unit's gate, and never reviews its own work.
+- **`plumb doctor` reports which copy of Plumbline is executing.** Several
+  clones on one machine is normal — one to work in, plus whatever `plumb` on
+  PATH resolves to — and an upgrade run from the older one installs the older
+  rule surface and none of the newer files, which looks exactly like a bug in
+  the tool.
 - **`/api/state` reports the shipped agent catalog**, parsed from the agent
   definitions themselves rather than a second list that could drift.
 - Managed rule `40-budget.md` gained a routing ladder: classify the work before
@@ -88,6 +105,12 @@ rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
 
 ### Fixed
 
+- **Cursor was given a tool allowlist it does not implement.** Cursor subagents
+  have no `tools` field — they inherit every tool the parent has — and restrict
+  writes with `readonly` instead. Plumbline wrote the canonical file verbatim,
+  so in Cursor every role documented as read-only could in fact edit the
+  repository. The allowlist is now translated into `readonly`, and the suite
+  asserts the two agree.
 - **The dashboard did not treat `.plumbline/WORKFLOW.md` as managed**, even
   though `plumb upgrade` rewrites it unconditionally. Editing the workflow
   manual from the browser saved without a word of warning and the next upgrade
