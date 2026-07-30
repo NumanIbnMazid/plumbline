@@ -34,7 +34,7 @@ channel. A perfect rule read once still decays.
 
 ## The stance
 
-Plumbline takes four positions.
+Plumbline takes five positions.
 
 **1. Read, don't remember.** Rules live in files and are read from disk at the
 start of every session, every resume, and every recovery from compaction. There
@@ -59,6 +59,19 @@ person should decide. It escalates with a recommendation and stops. An
 autonomous system that quietly makes irreversible calls is not autonomous; it is
 unsupervised. The mode switch, the budget ceilings, the project's own rules — all
 of them belong to the owner, and the agent may read them but never edit them.
+
+**5. Beside the tool, never in front of it.** The market is full of layers that
+sit between you and the coding agent — wrappers, runtimes, control planes. Most
+are well built. Almost all become a bottleneck, and the reason is not quality but
+speed: Claude Code, Cursor, Codex, Gemini and Grok are shipping real capability
+every few weeks and researching it far harder than any third party can. A layer
+in the middle has to model each new thing before you are allowed to use it, so
+you get it late, degraded, or not at all — and the day the tool ships natively
+what the layer approximated, the approximation becomes debt somebody has to keep
+alive. The wrapper ends up competing with the thing it wraps, and losing, on its
+own users' time. So Plumbline never proxies the tool, never owns the
+conversation, and never asks you to give up a capability in order to stay
+governed.
 
 ## What follows from that
 
@@ -85,13 +98,36 @@ theater that bills by the token. Depth is capped at two for the same reason
 middle management is suspicious: it adds cost and loses information without
 producing anything.
 
+**Rules as prose, not as code.** This is the quiet one, and it compounds. A
+stronger model follows a well-written rule *better* — the same sentence gets more
+faithful obedience every time the frontier moves. Logic that encodes the same
+judgement in an interceptor gets nothing from a better model; it has to be
+rewritten to keep up. Governance written as text is the only kind that improves
+for free.
+
+**Adopt, then delete.** When a tool ships natively what the harness has been
+approximating, the approximation goes and the native path is wired instead.
+Carrying both is how a harness becomes the bottleneck it was built to avoid, and
+it never happens in one decision — it happens as a dozen small, individually
+reasonable refusals to remove something that still works. The working test is
+simple: a coding tool released tomorrow should be usable with this the same day,
+at whatever tier its capabilities support, with no new release and no adapter.
+
+The cost of that stance is worth stating as plainly as the benefit. Plumbline
+will always trail on tool-specific polish. It will never have the slickest
+integration with any one tool, because what a slick single-tool integration
+requires is exactly the thing it refuses to do. The tools are where the frontier
+is; this is where the evidence, the continuity, and the accountability live — and
+those are the parts that have to survive changing tools, not the parts that make
+one tool feel nicer.
+
 ## What this is not
 
 Not a model provider. Not a hosted service. Not a swarm framework. Not a
-replacement for judgment. Plumbline does not make an agent smarter; it makes an
-agent's work *checkable*, and it keeps the expensive failures — the silent drift,
-the lost night, the confident wrong claim — from being possible in the first
-place.
+wrapper. Not a replacement for judgment. Plumbline does not make an agent
+smarter; it makes an agent's work *checkable*, and it keeps the expensive
+failures — the silent drift, the lost night, the confident wrong claim — from
+being possible in the first place.
 
 A trellis does not grow the vine. It decides which way the vine can go.
 

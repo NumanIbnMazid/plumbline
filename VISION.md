@@ -45,59 +45,12 @@ anything?* If the answer is yes, the feature is not finished.
   not where work is done.
 - **Not a replacement for the agent tool.** A tool missing a capability
   degrades to a lower orchestration tier — never to skipping gates.
-
-### Beside the tool, never between you and it
-
-The market is full of layers that sit *in front of* the coding agent — wrappers,
-runtimes, orchestrators, control planes. Most of them are well built. Almost all
-of them become a bottleneck, and the reason is not quality. It is speed.
-
-Claude Code, Cursor, Codex, Gemini, Grok and the rest are shipping real
-capability every few weeks, and they are researching it far harder than any
-third party can. Subagents, agent teams, hooks, skills, plan mode, effort dials,
-worktree support, native task lists — none of that existed in the form it has
-now a year ago, and next year's list will look just as different.
-
-A layer that sits in the middle has to model each of those before you can use
-them. So you get the new thing late, or degraded, or not at all — and the moment
-the tool ships natively what the wrapper approximated, the wrapper's version
-turns into debt that someone has to keep alive. The wrapper ends up competing
-with the thing it wraps, and losing, on the wrapper's own users' time.
-
-**So Plumbline sits beside the tool and takes its side.** It never proxies the
-tool, never owns the conversation, never re-implements what the tool already
-does, and never asks the owner to give up a capability to stay governed.
-
-That is a design constraint with teeth, and it is where most of this document's
-odd-looking decisions come from:
-
-- **Plain files, not a protocol.** A capability nobody has invented yet can
-  still read a directory of markdown and JSON lines. An API contract has to be
-  negotiated; a file does not.
-- **No runtime dependency on any tool.** Nothing here calls a model, wraps a
-  binary, or needs a vendor's SDK at the version it shipped against.
-- **Rules are prose the agent reads, not logic Plumbline executes.** This is the
-  part that compounds: a stronger model follows a well-written rule *better*,
-  while code that encodes the same judgement gets no benefit from a better model
-  at all. Governance written as text improves for free every time the frontier
-  moves. Governance written as an interceptor has to be rewritten.
-- **Adopt, then delete.** When a tool ships natively something Plumbline
-  approximates, the approximation goes and the native path is wired instead.
-  Carrying both is how a harness becomes the bottleneck it was built to avoid.
-- **Degrade, never gate.** A tool missing a capability drops to a lower
-  orchestration tier. It never has to wait for Plumbline to support it.
-
-The working test: **a coding tool released tomorrow should be usable with this
-the same day** — at whatever tier its capabilities support, with no Plumbline
-release, no adapter, and no permission from us.
-
-The honest cost of that stance: Plumbline will always trail on tool-specific
-polish. It will not have the slickest integration with any single tool, because
-the thing it refuses to do is exactly what a slick single-tool integration
-requires. That trade is deliberate. The tools are where the frontier is; this is
-where the evidence, the continuity, and the accountability live, and those are
-the parts that must survive switching tools, not the parts that make one tool
-feel nicer.
+- **Not a wrapper.** Plumbline sits beside the tool, never between the owner and
+  it: it never proxies, never owns the conversation, and never asks the owner to
+  give up a capability to stay governed. The reasoning — why a layer in front of
+  a fast-moving tool becomes a bottleneck regardless of how well it is built — is
+  in [`PHILOSOPHY.md`](PHILOSOPHY.md), and it is where several decisions below
+  come from.
 
 ---
 
@@ -141,10 +94,6 @@ view (L3) is a sentence, not a feature.
    never touches `project/`, config, or anything the owner authored.
 10. **Degrade, never bypass.** Missing capability lowers the tier. It never
     lowers the bar.
-11. **Ride the tools, do not wrap them.** The frontier moves faster than any
-    layer in front of it can track. Sit beside the tool, adopt what it ships,
-    delete what it makes redundant, and never make the owner choose between a
-    new capability and staying governed.
 
 ---
 
