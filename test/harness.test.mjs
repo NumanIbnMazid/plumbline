@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -3177,5 +3177,27 @@ describe('the merge queue', () => {
   it('refuses to queue a unit nobody planned', () => {
     const { dir } = repo();
     assert.throws(() => queueAdd(dir, 'ghost'), /not in the plan/);
+  });
+});
+
+describe('the watchdog spawns where the work is', () => {
+  it('runs the agent at the repository root, not inside the run directory', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'cwd', goal: 'g' });
+    // An agent spawned inside .plumbline/runs/<id>/ has no source in its
+    // working directory: it cannot read the code, run the gates, or commit.
+    // Unattended operation could not work at all, and the symptom was an agent
+    // that looked busy and changed nothing.
+    const probe = join(root, 'probe.mjs');
+    writeFileSync(probe, "console.log('CWD=' + process.cwd()); process.exit(0);\n");
+    await watch(paths, { ...readConfig(paths.config), watchdog: 'off' }, runId, ['node', probe], {
+      minWaitMs: 1, log: () => {},
+    });
+    const output = readFileSync(join(dir, 'agent-output.log'), 'utf8');
+    assert.match(output, /CWD=/);
+    assert.doesNotMatch(output, /\.plumbline[/\\]runs/, 'never the run directory');
+    assert.ok(output.includes(`CWD=${realpathSync(root)}`) || output.includes(`CWD=${root}`), 'the repository root');
   });
 });

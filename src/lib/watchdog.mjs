@@ -226,7 +226,12 @@ export async function watch(
     const result = await launch(
       command,
       resumePrompt(paths, run, '.plumbline', verdict),
-      run.dir,
+      // The repository root, never the run directory. Spawning inside
+      // `.plumbline/runs/<id>/` gave every supervised agent a working directory
+      // with no source in it, so it could not read the code, run the gates, or
+      // commit anything — unattended operation could not work at all, and the
+      // symptom was an agent that looked busy and changed nothing.
+      paths.root,
       outFile,
       { silenceMs: (config.autonomy?.silenceMinutes ?? 30) * 60_000 },
     );
