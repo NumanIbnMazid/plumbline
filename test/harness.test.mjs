@@ -48,6 +48,7 @@ import { installService } from '../src/lib/service.mjs';
 import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.mjs';
 import { closeRun, closingReport } from '../src/lib/close.mjs';
 import { ledgerReport } from '../src/lib/budget.mjs';
+import { orchestrationCheck } from '../src/lib/hierarchy.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2375,5 +2376,78 @@ describe('the ledger', () => {
     assert.equal(report.lines, 1);
     assert.equal(report.recorded, 0, 'a line without a cost is not a measurement');
     assert.equal(report.costUsd, 0);
+  });
+});
+
+describe('orchestration conformance', () => {
+  const setup = () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'shape', goal: 'g' });
+    return dir;
+  };
+  const kinds = (dir) => orchestrationCheck(dir).findings.map((f) => f.kind);
+
+  it('says nothing about a run that kept its shape', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'spawn', actor: 'implementer', agentId: 'w1', object: 'export', parent: 'main' });
+    appendEvent(dir, { verb: 'gate', actor: 'verifier', agentId: 'w2', object: 'export' });
+    writeFinding(dir, { role: 'reviewer', unit: 'export', body: 'looks right' });
+    assert.deepEqual(kinds(dir), []);
+  });
+
+  it('notices accountability forking', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'spawn', actor: 'orchestrator', agentId: 'main', object: 'a' });
+    appendEvent(dir, { verb: 'spawn', actor: 'orchestrator', agentId: 'other', object: 'b' });
+    assert.ok(kinds(dir).includes('two-orchestrators'));
+  });
+
+  it('notices a worker spawning a worker', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'spawn', actor: 'implementer', agentId: 'w1', object: 'a', parent: 'main' });
+    appendEvent(dir, { verb: 'spawn', actor: 'explorer', agentId: 'w2', object: 'b', parent: 'w1' });
+    const found = orchestrationCheck(dir).findings.find((f) => f.kind === 'depth');
+    assert.ok(found, 'depth beyond two is reported');
+    assert.match(found.what, /which is itself a worker/);
+  });
+
+  it('notices a unit reviewed by its own author', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'spawn', actor: 'implementer', agentId: 'w1', object: 'export' });
+    // The one property justifying a reviewer's existence is that it did not
+    // write the code, and this was previously undetectable after the fact.
+    appendEvent(dir, { verb: 'gate', actor: 'verifier', agentId: 'w1', object: 'export' });
+    assert.ok(kinds(dir).includes('self-review'));
+
+    const clean = setup();
+    appendEvent(clean, { verb: 'spawn', actor: 'implementer', agentId: 'w1', object: 'export' });
+    appendEvent(clean, { verb: 'gate', actor: 'verifier', agentId: 'w2', object: 'export' });
+    assert.equal(kinds(clean).includes('self-review'), false, 'a different agent is independent');
+  });
+
+  it('notices a handoff that left no artifact', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'handoff', agentId: 'w1', object: 'export', detail: 'told w2 about the bug' });
+    assert.ok(kinds(dir).includes('unrecorded-handoff'));
+    // Writing the finding settles it: the exchange now survives the session.
+    writeFinding(dir, { role: 'explorer', unit: 'export', body: 'the bug is in the encoder' });
+    assert.equal(kinds(dir).includes('unrecorded-handoff'), false);
+  });
+
+  it('does not mistake a mode change or a claim release for a handoff', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'handoff', object: 'mode M2', detail: 'was M1' });
+    appendEvent(dir, { verb: 'handoff', object: 'some-unit', detail: 'claim released' });
+    assert.equal(kinds(dir).includes('unrecorded-handoff'), false, 'housekeeping is not an exchange');
+  });
+
+  it('reports one finding per shape, not one per event', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'spawn', actor: 'implementer', agentId: 'w1', object: 'export' });
+    for (let i = 0; i < 5; i += 1) {
+      appendEvent(dir, { verb: 'gate', actor: 'verifier', agentId: 'w1', object: 'export' });
+    }
+    assert.equal(kinds(dir).filter((k) => k === 'self-review').length, 1, 'the same shape twice is noise');
   });
 });

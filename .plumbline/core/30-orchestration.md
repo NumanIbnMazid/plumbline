@@ -171,6 +171,14 @@ Rules that keep it honest:
 - **Review independence is structural.** The reviewer must not be the author.
   Self-review is not review.
 
+`plumb orchestration` checks the shape a run actually had against the four rules
+above, from the event log: more than one agent acting as orchestrator, a worker
+spawned by a worker, a unit reviewed by whoever wrote it, and a handoff that
+left no finding behind. It reports and never refuses — these are shapes, a flat
+team is a legitimate exception, and a check that blocks work gets silenced
+within a week. Findings also appear in `plumb doctor`, because an unread audit
+is not an audit.
+
 ## Delegating well
 
 A delegate loads this project's rule surface the same way a fresh session does —
