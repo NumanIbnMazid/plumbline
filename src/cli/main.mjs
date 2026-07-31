@@ -32,6 +32,7 @@ import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../lib/routing.mjs';
 import { PROMISE, loop, persistenceOf } from '../lib/loop.mjs';
 import { createWorktree, listWorktrees, removeWorktree, stashRisk } from '../lib/worktree.mjs';
+import { evictionCount, pending, queueAdd, queueRun, readQueue } from '../lib/queue.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
@@ -87,6 +88,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              record what a unit cost, from whoever knows
   plumb budget [--run ID]    where the money went: by model tier, role, phase
   plumb models [--run ID]    tier map, routing audit, and what routing saved
+  plumb queue add <unit> | run | status
+                             land parallel units through gates, or evict them
   plumb worktree new <unit> | list | remove <unit> [--force]
                              a worktree that is actually ready to work in
   plumb loop [--run ID] -- <command...>
@@ -167,6 +170,8 @@ export async function main(argv) {
       return cmdLoop(paths, config, rest);
     case 'worktree':
       return cmdWorktree(paths, config, rest);
+    case 'queue':
+      return cmdQueue(paths, config, rest);
     case 'orchestration':
       return cmdOrchestration(paths, rest);
     case 'rotate':
@@ -1034,6 +1039,50 @@ function cmdWorktree(paths, config, rest) {
     return 1;
   }
   return 0;
+}
+
+/**
+ * The merge queue: how parallel units become one branch.
+ *
+ * Without it, what happens instead is whatever the orchestrator improvises at
+ * 4am, and the failure modes are the expensive ones.
+ */
+async function cmdQueue(paths, config, rest) {
+  const [sub, ...args] = rest;
+  const run = resolveRun(paths, flag(rest, '--run'));
+
+  if (sub === 'add') {
+    const unit = args.find((arg) => !arg.startsWith('--'));
+    const entry = queueAdd(run.dir, unit, { branch: flag(args, '--branch') });
+    out(`Queued ${entry.unit} (${entry.branch})`);
+    return 0;
+  }
+
+  if (sub === 'status' || sub === undefined) {
+    const waiting = pending(run.dir);
+    const history = readQueue(run.dir);
+    out(`${run.runId} — ${waiting.length} waiting, ${history.filter((e) => e.event === 'landed').length} landed, ${history.filter((e) => e.event === 'evicted').length} evicted`);
+    for (const entry of waiting) out(`  waiting   ${entry.unit.padEnd(24)} ${entry.branch}`);
+    for (const entry of history.filter((e) => e.event === 'evicted').slice(-5)) {
+      out(`  evicted   ${entry.unit.padEnd(24)} ${entry.reason}${entry.paths?.length ? ` — ${entry.paths.join(' ')}` : ''}`);
+    }
+    return 0;
+  }
+
+  if (sub !== 'run') throw new Error('usage: plumb queue add <unit> | run | status');
+  const results = await queueRun(paths, config, run.dir, {
+    integration: flag(args, '--integration') ?? 'main',
+    runGatesFn: runGates,
+  });
+  if (results.length === 0) {
+    out('Nothing queued.');
+    return 0;
+  }
+  for (const result of results) {
+    out(`  ${result.outcome.padEnd(10)} ${result.unit}${result.why ? ` — ${result.why}` : ''}`);
+    if (result.stormed) out(`  ${' '.repeat(10)} evicted ${evictionCount(run.dir, result.unit)} times; A1 raised`);
+  }
+  return results.some((result) => result.outcome === 'evicted') ? 1 : 0;
 }
 
 function cmdEvent(paths, rest) {

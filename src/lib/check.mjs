@@ -138,6 +138,18 @@ export function checkInstall(paths, config) {
 
   // The symptom of this one appears in a different worktree from the one that
   // caused it, which makes it close to undebuggable.
+  // Run state tracked in git breaks anything that switches branches: `git add -A`
+  // on a unit branch sweeps it in, and the next checkout conflicts with the
+  // untracked copy. The queue hits this first, and the error blames the branch.
+  const ignoreFile = join(paths.root, '.gitignore');
+  if (existsSync(join(paths.root, '.git')) && (!existsSync(ignoreFile) || !readFileSync(ignoreFile, 'utf8').includes(`${HOME_DIR}/runs`))) {
+    findings.push({
+      level: 'warn',
+      what: `${HOME_DIR}/runs/ is not in .gitignore, so run state can be committed onto a branch`,
+      fix: `add "${HOME_DIR}/runs/" to .gitignore — run state is local evidence, not shared history`,
+    });
+  }
+
   const stash = stashRisk(paths.root);
   if (stash) findings.push({ level: 'warn', what: stash.what, fix: stash.fix });
 

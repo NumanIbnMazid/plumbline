@@ -57,6 +57,7 @@ import { taskCompletedGuard, teammateIdleGuard } from '../src/lib/hooks.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
 import { createWorktree, removeWorktree, stashRisk } from '../src/lib/worktree.mjs';
+import { pending, queueAdd, queueRun, readQueue } from '../src/lib/queue.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -3070,5 +3071,111 @@ describe('worktrees', () => {
     // one that caused it.
     assert.ok(risk);
     assert.match(risk.fix, /visible in all of them/);
+  });
+});
+
+describe('the merge queue', () => {
+  const repo = () => {
+    const root = scratch();
+    install(root);
+    const g = (args, cwd = root) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    g(['init', '-q', '-b', 'main']);
+    g(['config', 'user.email', 't@e.com']);
+    g(['config', 'user.name', 'T']);
+    // Run state must not be tracked, or `git add -A` on a unit branch sweeps it
+    // in and every later checkout conflicts with the untracked copy.
+    writeFileSync(join(root, '.gitignore'), '.plumbline/runs/\n');
+    writeFileSync(join(root, 'a.txt'), 'base\n');
+    writeFileSync(join(root, 'b.txt'), 'base\n');
+    g(['add', '-A']);
+    g(['commit', '-qm', 'base']);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'q', goal: 'g' });
+    addUnit(dir, { slug: 'alpha', files: ['a.txt'] });
+    addUnit(dir, { slug: 'beta', files: ['b.txt'] });
+    return { root, paths, dir, g };
+  };
+  const branch = (g, root, name, file, body) => {
+    g(['checkout', '-q', '-b', name]);
+    writeFileSync(join(root, file), body);
+    g(['add', '-A']);
+    g(['commit', '-qm', name]);
+    g(['checkout', '-q', 'main']);
+  };
+  const green = async () => [{ gate: 'tests', command: ['t'], ok: true }];
+  const red = async () => [{ gate: 'tests', command: ['t'], ok: false, tail: 'boom' }];
+
+  it('lands a clean unit and records it', async () => {
+    const { root, paths, dir, g } = repo();
+    branch(g, root, 'wt/alpha', 'a.txt', 'alpha\n');
+    queueAdd(dir, 'alpha');
+    const [result] = await queueRun(paths, {}, dir, { runGatesFn: green });
+    assert.equal(result.outcome, 'landed');
+    assert.equal(readFileSync(join(root, 'a.txt'), 'utf8'), 'alpha\n');
+    assert.equal(pending(dir).length, 0, 'a landed unit leaves the queue');
+  });
+
+  it('evicts on a red gate and records the gate, not just the failure', async () => {
+    const { root, paths, dir, g } = repo();
+    branch(g, root, 'wt/alpha', 'a.txt', 'alpha\n');
+    queueAdd(dir, 'alpha');
+    const [result] = await queueRun(paths, {}, dir, { runGatesFn: red });
+    assert.equal(result.outcome, 'evicted');
+    // An eviction that records nothing is a unit that fails the same way twice.
+    const record = readQueue(dir).find((e) => e.event === 'evicted');
+    assert.deepEqual(record.gates, ['tests']);
+    assert.match(record.output, /boom/);
+    assert.match(record.range, /main\.\.wt\/alpha/);
+  });
+
+  it('runs the gates after the rebase, not before', async () => {
+    const { root, paths, dir, g } = repo();
+    // main moves after the branch is cut, so a unit that passed on its own
+    // branch has not been tested against what landed underneath it.
+    branch(g, root, 'wt/alpha', 'a.txt', 'alpha\n');
+    writeFileSync(join(root, 'b.txt'), 'main moved\n');
+    g(['add', '-A']);
+    g(['commit', '-qm', 'main moves']);
+    queueAdd(dir, 'alpha');
+    let sawBoth = false;
+    await queueRun(paths, {}, dir, {
+      runGatesFn: async () => {
+        sawBoth = readFileSync(join(root, 'b.txt'), 'utf8') === 'main moved\n';
+        return green();
+      },
+    });
+    assert.equal(sawBoth, true, 'the gate saw the rebased tree, including what landed underneath');
+  });
+
+  it('never lands two overlapping units in one pass', async () => {
+    const { root, paths, dir, g } = repo();
+    addUnit(dir, { slug: 'wide', files: ['a.txt', 'b.txt'] });
+    branch(g, root, 'wt/alpha', 'a.txt', 'alpha\n');
+    branch(g, root, 'wt/wide', 'b.txt', 'wide\n');
+    queueAdd(dir, 'alpha');
+    queueAdd(dir, 'wide');
+    const results = await queueRun(paths, {}, dir, { runGatesFn: green });
+    assert.equal(results[0].outcome, 'landed');
+    assert.equal(results[1].outcome, 'deferred', 'the overlapping unit waits for the next pass');
+    assert.match(results[1].why, /overlaps alpha/);
+  });
+
+  it('raises an A1 rather than rebasing forever', async () => {
+    const { root, paths, dir, g } = repo();
+    branch(g, root, 'wt/alpha', 'a.txt', 'alpha\n');
+    queueAdd(dir, 'alpha');
+    for (let i = 0; i < 3; i += 1) {
+      await queueRun(paths, {}, dir, { runGatesFn: red });
+      queueAdd(dir, 'alpha');
+    }
+    const results = await queueRun(paths, {}, dir, { runGatesFn: red });
+    assert.equal(results[0].stormed, true);
+    const attention = readFileSync(join(dir, 'ATTENTION.md'), 'utf8');
+    assert.match(attention, /evicted/, 'the conflict history is in the entry, not lost');
+  });
+
+  it('refuses to queue a unit nobody planned', () => {
+    const { dir } = repo();
+    assert.throws(() => queueAdd(dir, 'ghost'), /not in the plan/);
   });
 });
