@@ -1,0 +1,107 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { listRuns } from './runs.mjs';
+import { listClaims } from './claims.mjs';
+import { readEvents } from './events.mjs';
+import { readFindings } from './runs.mjs';
+import { stopGuard } from './guard.mjs';
+
+/**
+ * The enforcement hooks beyond `Stop`.
+ *
+ * `VISION.md` §1 names enforcement as one of the four things Plumbline supplies
+ * that no tool will build for you, and two hooks were wired: `SessionStart`
+ * injects the digest, `Stop` runs the completion guard.
+ *
+ * The tools expose more, and the gaps sit exactly where the promises are
+ * weakest. Under agent teams a teammate marks its own task complete and goes
+ * idle with nobody checking — so the central promise, "a check passes only if
+ * its command ran here", degrades the moment work moves from one session to a
+ * team, which is precisely when unverified work is most likely because no
+ * single agent feels accountable for the whole.
+ *
+ * Every hook here obeys the guard's two rules: it reads files and never runs
+ * gates, so it is fast enough to fire constantly; and it blocks only on a
+ * contradiction the run itself recorded, never on taste.
+ */
+
+/**
+ * A task is being marked complete.
+ *
+ * Same contradiction the `Stop` guard blocks on, shared rather than
+ * reimplemented — two implementations of one judgement is two behaviours
+ * whenever someone changes only one of them.
+ */
+export function taskCompletedGuard(paths, config) {
+  return stopGuard(paths, config);
+}
+
+/**
+ * A teammate is about to go idle.
+ *
+ * The two ways work quietly evaporates when a worker stops: a claim it never
+ * released, so nobody else can touch those files and nothing says why; and a
+ * unit it started with no finding written, so whatever it learned dies with the
+ * session. Both are file checks.
+ */
+export function teammateIdleGuard(paths, config, { agent = '' } = {}) {
+  if (config.guard !== 'on') return { block: false, reason: 'guard is off' };
+
+  for (const run of listRuns(paths)) {
+    if (run.state === 'complete' || run.state === 'stopped') continue;
+
+    const held = listClaims(run.dir).filter((claim) => !agent || claim.agent === agent);
+    if (held.length > 0) {
+      return {
+        block: true,
+        runId: run.runId,
+        message:
+          `${held.map((claim) => claim.unit).join(', ')} still hold claims on ` +
+          `${held.flatMap((claim) => claim.files).join(', ')}.\n` +
+          'Release them before going idle — a claim nobody releases blocks those files until it expires, ' +
+          'and nothing says why.\n' +
+          `  plumb claim release <unit> --run ${run.runId}`,
+      };
+    }
+
+    const findings = new Set(readFindings(run.dir).map((entry) => entry.unit));
+    const events = readEvents(run.dir);
+    const started = events.filter(
+      (event) => event.verb === 'spawn' && event.object && (!agent || event.agentId === agent),
+    );
+    for (const event of started) {
+      const finished = events.some(
+        (other) => other.object === event.object && (other.verb === 'done' || other.verb === 'finding'),
+      );
+      if (!finished && !findings.has(event.object)) {
+        return {
+          block: true,
+          runId: run.runId,
+          message:
+            `${event.object} was started and has no finding written.\n` +
+            'Write down what you found before going idle — a finding that exists only in a reply dies ' +
+            'with the session, and the next attempt pays to learn it again.\n' +
+            `  plumb finding --run ${run.runId} --role ${event.actor} --unit ${event.object}`,
+        };
+      }
+    }
+  }
+  return { block: false, reason: 'nothing is being abandoned' };
+}
+
+/** What `doctor` reports: which hooks this project actually has wired. */
+export function wiredHooks(root) {
+  const file = join(root, '.claude', 'settings.json');
+  if (!existsSync(file)) return [];
+  try {
+    const settings = JSON.parse(readFileSync(file, 'utf8'));
+    return Object.entries(settings.hooks ?? {})
+      .filter(([, entries]) => Array.isArray(entries) && entries.length > 0)
+      .map(([name, entries]) => ({
+        name,
+        ours: JSON.stringify(entries).includes('plumb'),
+      }));
+  } catch {
+    return [];
+  }
+}

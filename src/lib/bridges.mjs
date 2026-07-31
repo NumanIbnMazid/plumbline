@@ -162,12 +162,25 @@ function isOurHook(entry) {
 }
 
 /** The Stop-hook command, resolved the same way the session hook is. */
-export function guardCommand(root) {
-  return contextCommand(root).split(' context')[0].concat(' guard stop');
+export function guardCommand(root, which = 'stop') {
+  return contextCommand(root).split(' context')[0].concat(` guard ${which}`);
 }
 
+/**
+ * Every hook the guard switch installs.
+ *
+ * Behind one switch on purpose: a hook that can refuse to finish is not
+ * something to turn on in someone's project piecemeal, and switching the guard
+ * off must remove all of them rather than leave some installed and inert.
+ */
+export const GUARD_HOOKS = [
+  { event: 'Stop', which: 'stop' },
+  { event: 'TaskCompleted', which: 'task-completed' },
+  { event: 'TeammateIdle', which: 'teammate-idle' },
+];
+
 function isOurGuard(entry) {
-  return JSON.stringify(entry ?? '').includes('guard stop');
+  return /guard (stop|task-completed|teammate-idle)/.test(JSON.stringify(entry ?? ''));
 }
 
 export function wireClaude(root, { guard = false } = {}) {
@@ -177,14 +190,16 @@ export function wireClaude(root, { guard = false } = {}) {
 
   // The guard can refuse to end a turn, so switching it off must actually
   // remove the hook rather than leave it installed and inert.
-  const stops = Array.isArray(settings.hooks.Stop) ? settings.hooks.Stop : [];
-  const foreignStops = stops.filter((entry) => !isOurGuard(entry));
-  if (guard) {
-    settings.hooks.Stop = [...foreignStops, { hooks: [{ type: 'command', command: guardCommand(root) }] }];
-  } else if (foreignStops.length > 0) {
-    settings.hooks.Stop = foreignStops;
-  } else {
-    delete settings.hooks.Stop;
+  for (const { event, which } of GUARD_HOOKS) {
+    const existingHooks = Array.isArray(settings.hooks[event]) ? settings.hooks[event] : [];
+    const foreign = existingHooks.filter((entry) => !isOurGuard(entry));
+    if (guard) {
+      settings.hooks[event] = [...foreign, { hooks: [{ type: 'command', command: guardCommand(root, which) }] }];
+    } else if (foreign.length > 0) {
+      settings.hooks[event] = foreign;
+    } else {
+      delete settings.hooks[event];
+    }
   }
   const existing = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
   const foreign = existing.filter((entry) => !isOurHook(entry));

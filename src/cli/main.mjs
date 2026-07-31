@@ -46,6 +46,7 @@ import { watch } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { stopGuard } from '../lib/guard.mjs';
+import { taskCompletedGuard, teammateIdleGuard } from '../lib/hooks.mjs';
 import { selfUpdate, updateStatus } from '../lib/selfupdate.mjs';
 import { forgetProject, listProjects, pruneProjects, registryPath } from '../lib/registry.mjs';
 
@@ -53,7 +54,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
 
   plumb init [--dry-run]     install or repair governance in this project
   plumb context              print the session digest (used by tool hooks)
-  plumb guard stop           refuse to end a turn on unproven completion (hook)
+  plumb guard stop|task-completed|teammate-idle
+                             refuse to finish on unproven or abandoned work (hooks)
   plumb check [--gates]      verify the governance surface; --gates also runs them
   plumb doctor               diagnose the environment and tool wiring
   plumb status               show runs, budgets, and anything awaiting the owner
@@ -234,10 +236,21 @@ function cmdContext(paths, config) {
  * bug look like a governance decision.
  */
 function cmdGuard(paths, config, rest) {
-  if (rest[0] !== 'stop') throw new Error('usage: plumb guard stop');
+  const which = rest[0];
+  const guards = {
+    stop: () => stopGuard(paths, config),
+    // A teammate marking its own task complete is the same contradiction the
+    // Stop guard blocks on, so it shares the implementation rather than
+    // reimplementing the judgement.
+    'task-completed': () => taskCompletedGuard(paths, config),
+    // The two ways work evaporates when a worker stops: an unreleased claim,
+    // and a started unit with nothing written down.
+    'teammate-idle': () => teammateIdleGuard(paths, config, { agent: flag(rest, '--agent') ?? '' }),
+  };
+  if (!guards[which]) throw new Error(`usage: plumb guard <${Object.keys(guards).join('|')}>`);
   let verdict;
   try {
-    verdict = stopGuard(paths, config);
+    verdict = guards[which]();
   } catch {
     return 0;
   }

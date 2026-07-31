@@ -53,6 +53,7 @@ import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.
 import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation.mjs';
 import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
+import { taskCompletedGuard, teammateIdleGuard } from '../src/lib/hooks.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2728,5 +2729,95 @@ describe('the owner\'s layer is untouchable', () => {
     const found = findings.find((f) => /looks like Plumbline wrote it/.test(f.what));
     assert.ok(found);
     assert.equal(found.level, 'error');
+  });
+});
+
+describe('quality-gate hooks', () => {
+  const guarded = (root) => ({
+    ...readConfig(join(root, 'plumbline.config.json')),
+    guard: 'on',
+    gates: [{ name: 'tests', command: ['npm', 'test'] }],
+  });
+
+  it('installs and removes every guard hook with the one switch', () => {
+    const root = scratch();
+    install(root);
+    const settingsFile = join(root, '.claude', 'settings.json');
+    const hooks = () => JSON.parse(readFileSync(settingsFile, 'utf8')).hooks;
+
+    // Default off: nothing that could refuse to finish.
+    for (const event of ['Stop', 'TaskCompleted', 'TeammateIdle']) {
+      assert.equal(hooks()[event], undefined, `${event} is not installed uninvited`);
+    }
+
+    const config = JSON.parse(readFileSync(join(root, 'plumbline.config.json'), 'utf8'));
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ ...config, guard: 'on' }));
+    upgrade(root);
+    for (const event of ['Stop', 'TaskCompleted', 'TeammateIdle']) {
+      assert.ok(hooks()[event], `${event} is wired`);
+    }
+
+    // Switching off must remove them, not leave them installed and inert.
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ ...config, guard: 'off' }));
+    upgrade(root);
+    for (const event of ['Stop', 'TaskCompleted', 'TeammateIdle']) {
+      assert.equal(hooks()[event], undefined, `${event} is removed with the switch`);
+    }
+  });
+
+  it('blocks a task completing on the same contradiction Stop blocks on', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'teamed', goal: 'g' });
+    writeFileSync(join(dir, 'completion.json'), JSON.stringify({ completedAt: stamp(), inferred: false }));
+
+    const config = guarded(root);
+    // One judgement, shared — two implementations would be two behaviours the
+    // first time somebody changed only one of them.
+    assert.deepEqual(taskCompletedGuard(paths, config), stopGuard(paths, config));
+    assert.equal(taskCompletedGuard(paths, config).block, true);
+  });
+
+  it('refuses to let a teammate go idle holding a claim', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'idling', goal: 'g' });
+    takeClaim(dir, { unit: 'export', files: ['src/export.js'], agent: 'w1' });
+
+    const verdict = teammateIdleGuard(paths, guarded(root), { agent: 'w1' });
+    assert.equal(verdict.block, true);
+    assert.match(verdict.message, /still hold claims/);
+    assert.match(verdict.message, /plumb claim release/, 'it says what to type');
+
+    releaseClaim(dir, 'export');
+    assert.equal(teammateIdleGuard(paths, guarded(root), { agent: 'w1' }).block, false);
+  });
+
+  it('refuses to let a teammate go idle having written nothing down', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'silent', goal: 'g' });
+    appendEvent(dir, { verb: 'spawn', actor: 'explorer', agentId: 'w1', object: 'export' });
+
+    const verdict = teammateIdleGuard(paths, guarded(root), { agent: 'w1' });
+    assert.equal(verdict.block, true);
+    // A finding that exists only in a reply dies with the session, and the next
+    // attempt pays to learn it again.
+    assert.match(verdict.message, /no finding written/);
+
+    writeFinding(dir, { role: 'explorer', unit: 'export', body: 'what I found' });
+    assert.equal(teammateIdleGuard(paths, guarded(root), { agent: 'w1' }).block, false);
+  });
+
+  it('does nothing at all while the guard is off', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'unguarded', goal: 'g' });
+    takeClaim(dir, { unit: 'export', files: ['src/export.js'], agent: 'w1' });
+    assert.equal(teammateIdleGuard(paths, readConfig(join(root, 'plumbline.config.json'))).block, false);
   });
 });
