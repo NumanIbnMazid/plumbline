@@ -4,9 +4,9 @@
   "mode": "agentic",
   "watchdog": "on",
   "budgets": {
-    "maxCostUsd": 1500,
-    "maxHours": 72,
-    "maxIterations": 40,
+    "maxCostUsd": 10000,
+    "maxHours": 250,
+    "maxIterations": 100,
     "windDownPct": 80
   },
   "gates": [
