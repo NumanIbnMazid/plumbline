@@ -15,6 +15,24 @@ import { updateStatus } from './selfupdate.mjs';
  * Answer the question an owner actually asks at 2am: is this thing set up
  * correctly, and if not, what do I type? Everything here is read-only.
  */
+/**
+ * Two states that look identical from outside and mean opposite things:
+ * a run being supervised that has gone quiet, and a run nobody is driving that
+ * still has work outstanding.
+ */
+function supervisionLine(run) {
+  const outstanding = (run.progress?.notStarted ?? 0) + (run.progress?.inflight ?? 0);
+  const lock = describeLock(run.dir);
+  if (lock?.live) {
+    const quiet = run.checkpoint?.stale;
+    return quiet ? ['  supervised but quiet: the supervisor is live and the checkpoint has not moved'] : [];
+  }
+  if (outstanding > 0) {
+    return [`  unsupervised with ${outstanding} unit(s) outstanding — nothing will resume this run`];
+  }
+  return [];
+}
+
 function orchestrationLine(run) {
   const { findings } = orchestrationCheck(run.dir);
   if (findings.length === 0) return [];
@@ -125,6 +143,7 @@ export function doctor(paths, config) {
                 // Who is driving, and whether that is still true. A stale lock
                 // and a live one look identical until something says so.
                 ...supervisorLine(run),
+                ...supervisionLine(run),
                 ...orchestrationLine(run),
               ]),
           ],

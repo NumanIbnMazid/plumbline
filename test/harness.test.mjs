@@ -49,6 +49,7 @@ import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.
 import { closeRun, closingReport } from '../src/lib/close.mjs';
 import { ledgerReport } from '../src/lib/budget.mjs';
 import { orchestrationCheck } from '../src/lib/hierarchy.mjs';
+import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2449,5 +2450,49 @@ describe('orchestration conformance', () => {
       appendEvent(dir, { verb: 'gate', actor: 'verifier', agentId: 'w1', object: 'export' });
     }
     assert.equal(kinds(dir).filter((k) => k === 'self-review').length, 1, 'the same shape twice is noise');
+  });
+});
+
+describe('stop reasons and progress', () => {
+  it('names every way a supervised run can stop', () => {
+    // "It stopped" is not a report: the owner's first question is which of
+    // these happened, and the answer changes what they do next.
+    for (const reason of ['complete', 'attention', 'ceiling', 'horizon', 'repeated-failure', 'hung', 'no-progress']) {
+      assert.ok(STOP_REASONS[reason], `${reason} is a named stop reason`);
+      assert.match(describeStop(reason), new RegExp(reason));
+    }
+    assert.match(describeStop('hung', 'no output for 30m'), /no output for 30m/);
+  });
+
+  it('counts a commit, an event, a checkpoint edit, or a finished unit as progress', () => {
+    const base = { head: 'abc', events: 3, checkpointMs: 1000, done: 1 };
+    assert.equal(madeProgress(base, { ...base }), false, 'nothing changed is nothing done');
+    assert.equal(madeProgress(base, { ...base, head: 'def' }), true);
+    assert.equal(madeProgress(base, { ...base, events: 4 }), true);
+    assert.equal(madeProgress(base, { ...base, checkpointMs: 2000 }), true);
+    assert.equal(madeProgress(base, { ...base, done: 2 }), true);
+  });
+
+  it('kills an attempt that goes silent, and keeps the run going', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'silent', goal: 'g', mode: 'M2' });
+    // An agent that prints nothing and never exits: alive by every process
+    // measure, working by none.
+    const script = join(root, 'hang.mjs');
+    writeFileSync(script, 'setInterval(() => {}, 1000);\n');
+
+    const config = { ...readConfig(paths.config), autonomy: { maxDays: 1, maxConsecutiveFailures: 2, silenceMinutes: 0.02 } };
+    const code = await watch(paths, config, runId, ['node', script], {
+      minWaitMs: 1,
+      crashBackoffMs: 1,
+      log: () => {},
+    });
+    assert.equal(code, 3, 'it stops rather than hanging forever');
+    const journal = readFileSync(join(dir, 'journal.md'), 'utf8');
+    assert.match(journal, /hung/, 'the reason is recorded, not just the stop');
+    const attention = readFileSync(join(dir, 'ATTENTION.md'), 'utf8');
+    assert.match(attention, /stopped producing output/);
   });
 });

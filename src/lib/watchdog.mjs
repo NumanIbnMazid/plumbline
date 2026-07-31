@@ -1,9 +1,11 @@
-import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
 import { classifyTree, recordTree, resumeAdvice } from './reconcile.mjs';
 import { releaseLock, takeLock, touchLock } from './lock.mjs';
+import { describeStop, madeProgress } from './stopreason.mjs';
+import { readEvents } from './events.mjs';
 
 /**
  * Pull usage figures out of an agent's own output when it prints them.
@@ -220,7 +222,14 @@ export async function watch(
 
     record(`attempt ${attempt}: ${command.join(' ')}`);
     const attemptStarted = now().getTime();
-    const result = await launch(command, resumePrompt(paths, run, '.plumbline', verdict), run.dir, outFile);
+    const before = snapshot(paths, run);
+    const result = await launch(
+      command,
+      resumePrompt(paths, run, '.plumbline', verdict),
+      run.dir,
+      outFile,
+      { silenceMs: (config.autonomy?.silenceMinutes ?? 30) * 60_000 },
+    );
     const attemptMs = now().getTime() - attemptStarted;
     // What this attempt is leaving behind, so the next cold start has a fact
     // instead of a guess.
@@ -258,7 +267,20 @@ export async function watch(
       return 2;
     }
 
-    if (result.code === 0) {
+    if (result.hung) {
+      // Killed for silence, not for failing: it counts toward the breaker
+      // because a run that keeps hanging is not going to finish.
+      consecutiveFailures += 1;
+      record(describeStop('hung', `no output for ${config.autonomy?.silenceMinutes ?? 30}m`));
+      appendJournal(after.dir, `watchdog: ${describeStop('hung')}`);
+      if (consecutiveFailures >= maxConsecutiveFailures) {
+        release();
+        stopRun(after, runId, 'hung', consecutiveFailures);
+        heartbeat(after.dir, { state: 'stopped', reason: 'hung', attempt, resumes, updated: stamp(now()) });
+        return 3;
+      }
+      await sleep(crashBackoffMs);
+    } else if (result.code === 0) {
       consecutiveFailures = 0;
       if (singleShot) {
         record('agent exited cleanly');
@@ -290,8 +312,26 @@ export async function watch(
         heartbeat(after.dir, { state: 'complete', attempt, resumes, updated: stamp(now()) });
         return 0;
       }
-      record('agent exited cleanly with work outstanding; continuing from the checkpoint');
-      await sleep(minWaitMs);
+      // Only meaningful once we know work remains: an attempt that emptied the
+      // backlog made the most progress there is. A tool that exits zero having
+      // done nothing would otherwise loop forever at full price — the breaker
+      // counted only non-zero exits, so the most expensive failure mode was the
+      // one it could not see.
+      if (!madeProgress(before, snapshot(paths, after))) {
+        consecutiveFailures += 1;
+        record(describeStop('no-progress', `attempt ${attempt} changed nothing`));
+        appendJournal(after.dir, `watchdog: ${describeStop('no-progress')}`);
+        if (consecutiveFailures >= maxConsecutiveFailures) {
+          release();
+          stopRun(after, runId, 'no-progress', consecutiveFailures);
+          heartbeat(after.dir, { state: 'stopped', reason: 'no-progress', attempt, resumes, updated: stamp(now()) });
+          return 3;
+        }
+        await sleep(minWaitMs);
+      } else {
+        record('agent exited cleanly with work outstanding; continuing from the checkpoint');
+        await sleep(minWaitMs);
+      }
     } else if (LIMIT_PATTERN.test(result.tail)) {
       if (singleShot) {
         record('usage limit hit and the watchdog is off; stopping');
@@ -397,6 +437,38 @@ export async function watch(
   }
 }
 
+/** Enough of the run's state to tell whether an attempt changed anything. */
+function snapshot(paths, run) {
+  let head = null;
+  try {
+    head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: paths.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    head = null;
+  }
+  let checkpointMs = 0;
+  try {
+    checkpointMs = statSync(join(run.dir, 'checkpoint.md')).mtimeMs;
+  } catch {
+    checkpointMs = 0;
+  }
+  return { head, checkpointMs, events: readEvents(run.dir).length, done: run.progress?.done ?? 0 };
+}
+
+/** Stop for a named reason, with the attention entry the owner will read. */
+function stopRun(run, runId, reason, count) {
+  writeAttention(run.dir, {
+    level: 'A2',
+    question: `Run ${runId} stopped — ${describeStop(reason, `${count} in a row`)}. What should change?`,
+    why: reason === 'hung'
+      ? 'An agent that stops producing output has stopped working, and repeating that unattended turns one bad hour into a bad night.'
+      : 'Attempts kept exiting cleanly while changing nothing, which costs full price for no product.',
+    recommendation: 'Read agent-output.log for the last attempt, fix the cause, then relaunch with "plumb watch".',
+    needed: 'A decision on the underlying cause.',
+    parked: 'This run.',
+    continuing: 'Nothing in this supervisor.',
+  });
+}
+
 function heartbeat(dir, payload) {
   try {
     writeFileSync(join(dir, 'heartbeat.json'), `${JSON.stringify(payload, null, 2)}\n`);
@@ -405,7 +477,7 @@ function heartbeat(dir, payload) {
   }
 }
 
-function launch(command, prompt, cwd, outFile) {
+function launch(command, prompt, cwd, outFile, { silenceMs = 0 } = {}) {
   return new Promise((resolve) => {
     const [program, ...args] = command;
     const child = spawn(program, args, {
@@ -415,21 +487,42 @@ function launch(command, prompt, cwd, outFile) {
       env: process.env,
     });
     let tailBuffer = '';
+    let hung = false;
+    // A process that has stopped producing output has stopped working, whatever
+    // its process state says. Without this a hung agent looks alive forever and
+    // the run stops progressing with nothing to announce it.
+    let silenceTimer = null;
+    const resetSilence = () => {
+      if (!silenceMs) return;
+      if (silenceTimer) clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => {
+        hung = true;
+        child.kill('SIGTERM');
+        setTimeout(() => child.kill('SIGKILL'), 5000).unref?.();
+      }, silenceMs);
+      silenceTimer.unref?.();
+    };
     const capture = (chunk) => {
       const text = chunk.toString();
       appendFileSync(outFile, text);
       tailBuffer = `${tailBuffer}${text}`.slice(-8000);
+      resetSilence();
     };
+    resetSilence();
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);
     child.on('error', (error) => {
       capture(Buffer.from(`\nwatchdog: could not start agent: ${error.message}\n`));
-      resolve({ code: 127, tail: tailBuffer });
+      if (silenceTimer) clearTimeout(silenceTimer);
+      resolve({ code: 127, tail: tailBuffer, hung });
     });
     // The prompt goes over stdin so it never appears in the process table.
     child.stdin.on('error', () => {});
     child.stdin.end(`${prompt}\n`);
-    child.on('close', (code) => resolve({ code: code ?? 1, tail: tailBuffer }));
+    child.on('close', (code) => {
+      if (silenceTimer) clearTimeout(silenceTimer);
+      resolve({ code: code ?? 1, tail: tailBuffer, hung });
+    });
   });
 }
 
