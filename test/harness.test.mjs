@@ -50,6 +50,7 @@ import { closeRun, closingReport } from '../src/lib/close.mjs';
 import { ledgerReport } from '../src/lib/budget.mjs';
 import { orchestrationCheck } from '../src/lib/hierarchy.mjs';
 import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.mjs';
+import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2494,5 +2495,75 @@ describe('stop reasons and progress', () => {
     assert.match(journal, /hung/, 'the reason is recorded, not just the stop');
     const attention = readFileSync(join(dir, 'ATTENTION.md'), 'utf8');
     assert.match(attention, /stopped producing output/);
+  });
+});
+
+describe('rotation', () => {
+  const setup = () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'rot', goal: 'g' });
+    return dir;
+  };
+
+  it('refuses a trigger outside the three legal ones', () => {
+    const dir = setup();
+    // "It felt stuck" is how a run ends up on the strongest model for
+    // everything, so the list is closed and the message says why.
+    assert.throws(
+      () => recordRotation(dir, { kind: 'model', to: 'strong', trigger: 'felt stuck' }),
+      /trigger must be one of/,
+    );
+    assert.throws(() => recordRotation(dir, { kind: 'vibes', to: 'x', trigger: 'phase' }), /kind must be/);
+    assert.throws(() => recordRotation(dir, { kind: 'model', to: '', trigger: 'phase' }), /rotate to/);
+  });
+
+  it('refuses to rotate a unit that is in flight unless it is abandoned out loud', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'spawn', object: 'export', actor: 'implementer' });
+    assert.equal(unitInFlight(dir, 'export'), true);
+    assert.throws(
+      () => recordRotation(dir, { kind: 'role', to: 'debugger', trigger: 'repeated-failure', unit: 'export' }),
+      /in flight/,
+    );
+    const entry = recordRotation(dir, {
+      kind: 'role', to: 'debugger', trigger: 'repeated-failure', unit: 'export', abandon: true,
+    });
+    assert.equal(entry.abandoned, true, 'abandonment is recorded, not implied');
+
+    // A unit whose gate passed is no longer in flight and rotates freely.
+    appendEvent(dir, { verb: 'gate', object: 'export', detail: 'pass' });
+    assert.equal(unitInFlight(dir, 'export'), false);
+  });
+
+  it('puts a tier escalation in the ledger, where the money is', () => {
+    const dir = setup();
+    recordRotation(dir, { kind: 'model', from: 'cheap', to: 'strong', trigger: 'gate-failure' });
+    const ledger = readLedger(dir);
+    assert.equal(ledger.length, 1, 'an unexplained escalation is how a budget disappears');
+    assert.equal(ledger[0].tier, 'strong');
+    // A role rotation is not a spend, so it does not touch the ledger.
+    recordRotation(dir, { kind: 'role', from: 'implementer', to: 'reviewer', trigger: 'phase' });
+    assert.equal(readLedger(dir).length, 1);
+  });
+
+  it('flags an escalation that bought nothing', () => {
+    const dir = setup();
+    recordRotation(dir, { kind: 'model', from: 'cheap', to: 'strong', trigger: 'gate-failure' });
+    let audit = rotationAudit(dir);
+    assert.ok(audit.findings.some((f) => f.kind === 'escalation-without-result'));
+
+    // A passing gate after the rotation settles it.
+    appendEvent(dir, { verb: 'gate', detail: 'pass', object: 'tests' });
+    audit = rotationAudit(dir);
+    assert.equal(audit.findings.some((f) => f.kind === 'escalation-without-result'), false);
+  });
+
+  it('flags churn, because the unit is usually wrong rather than the worker', () => {
+    const dir = setup();
+    for (const to of ['debugger', 'explorer', 'implementer']) {
+      recordRotation(dir, { kind: 'role', to, trigger: 'repeated-failure', unit: 'stubborn', abandon: true });
+    }
+    assert.ok(rotationAudit(dir).findings.some((f) => f.kind === 'churn'));
   });
 });

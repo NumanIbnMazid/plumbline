@@ -31,6 +31,7 @@ import { describeLock } from '../lib/lock.mjs';
 import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
+import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
 import {
   addUnit,
   planCheck,
@@ -81,6 +82,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb budget [--run ID]    where the money went: by model tier, role, phase
   plumb orchestration [--run ID]
                              did the run have the shape it promised?
+  plumb rotate --kind role|skill|model --to X --trigger T [--unit U]
+  plumb rotate list|audit    changing role, skill, or model, on the record
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> [--takeover] -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -144,6 +147,8 @@ export async function main(argv) {
       return cmdBudget(paths, config, rest);
     case 'orchestration':
       return cmdOrchestration(paths, rest);
+    case 'rotate':
+      return cmdRotate(paths, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -741,6 +746,68 @@ function cmdOrchestration(paths, rest) {
   }
   // Non-zero so a pipeline can notice, without ever refusing the work itself.
   return 1;
+}
+
+/**
+ * Rotation: at a boundary, never mid-unit, always recorded.
+ *
+ * The most expensive kind is a tier escalation, and it used to leave no trace,
+ * so "why did this run cost four times the estimate" had no answer.
+ */
+function cmdRotate(paths, rest) {
+  const [sub, ...args] = rest;
+  const run = resolveRun(paths, flag(rest, '--run'));
+
+  if (sub === 'list') {
+    const rotations = readRotations(run.dir);
+    if (rotations.length === 0) {
+      out(`${run.runId} — nothing rotated.`);
+      return 0;
+    }
+    for (const entry of rotations) {
+      out(`  ${entry.ts}  ${entry.kind.padEnd(6)} ${entry.from} -> ${entry.to}  (${entry.trigger})${entry.unit ? `  ${entry.unit}${entry.abandoned ? ' [abandoned]' : ''}` : ''}`);
+    }
+    return 0;
+  }
+
+  if (sub === 'audit') {
+    const { rotations, findings } = rotationAudit(run.dir);
+    out(`${run.runId} — ${rotations.length} rotation(s)`);
+    if (findings.length === 0) {
+      out('Nothing worth flagging.');
+      return 0;
+    }
+    out('');
+    for (const finding of findings) {
+      out(`  ${finding.kind.padEnd(26)} ${finding.what}`);
+      out(`  ${' '.repeat(26)} ${finding.why}`);
+    }
+    return 1;
+  }
+
+  try {
+    const entry = recordRotation(run.dir, {
+      kind: flag(rest, '--kind'),
+      from: flag(rest, '--from'),
+      to: flag(rest, '--to'),
+      trigger: flag(rest, '--trigger'),
+      unit: flag(rest, '--unit') ?? '',
+      abandon: rest.includes('--abandon'),
+      actor: flag(rest, '--actor') ?? 'orchestrator',
+    });
+    out(`Recorded ${entry.kind} rotation ${entry.from} -> ${entry.to} (${entry.trigger})`);
+    if (entry.kind === 'model') out('  Also a ledger line, because a tier escalation is where budgets disappear.');
+    if (entry.abandoned) out(`  ${entry.unit} recorded as abandoned rather than silently redone.`);
+    return 0;
+  } catch (error) {
+    err(error.message);
+    if (/trigger must be/.test(error.message)) {
+      out('');
+      for (const [name, meaning] of Object.entries(TRIGGERS)) out(`  ${name.padEnd(18)} ${meaning}`);
+    }
+    if (/kind must be/.test(error.message)) out(`  kinds: ${KINDS.join(' ')}`);
+    return 1;
+  }
 }
 
 function cmdEvent(paths, rest) {

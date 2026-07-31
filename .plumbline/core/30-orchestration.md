@@ -226,8 +226,13 @@ Three legal triggers, and no others:
 that you did. A half-finished unit handed to a different role or model is how
 work gets silently redone — the new worker cannot tell which half it inherited.
 
-Record every rotation where the work is tracked: what rotated, from what to
-what, which trigger fired. A tier escalation also gets a line in `budget.jsonl`,
+Record every rotation with `plumb rotate --kind role|skill|model --to <x>
+--trigger <phase|repeated-failure|gate-failure>`. The trigger list is closed on
+purpose: "it felt stuck" is how a run ends up on the strongest model for
+everything. Rotating a unit that is in flight is refused unless you say
+`--abandon` out loud, and `plumb rotate audit` reports the escalation that was
+never followed by a passing gate — the one worth learning from, because it cost
+more and bought nothing. A tier escalation also gets a line in `budget.jsonl`,
 because an unexplained escalation is how a budget disappears without anyone
 being able to say when.
 
