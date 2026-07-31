@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { templatePaths } from './paths.mjs';
+import { guardedWrite } from './protected.mjs';
 
 /**
  * Read a template with normalised line endings.
@@ -51,7 +52,7 @@ export function installCore(paths) {
     const next = body;
     const previous = existsSync(target) ? readTemplate(target) : null;
     if (previous !== next) {
-      writeFileSync(target, next);
+      guardedWrite(paths.root, target, next);
       written.push({ name, action: previous === null ? 'added' : 'updated' });
     }
   }
@@ -62,7 +63,7 @@ export function installCore(paths) {
   for (const name of listMarkdown(paths.core)) {
     if (!shipped.has(name)) removed.push(name);
   }
-  writeFileSync(paths.workflow, readTemplate(templatePaths.workflow));
+  guardedWrite(paths.root, paths.workflow, readTemplate(templatePaths.workflow));
   return { written, removed };
 }
 
@@ -72,7 +73,7 @@ export function installProject(paths) {
   for (const [name, body] of readTemplateSet('project')) {
     const target = join(paths.project, name);
     if (existsSync(target)) continue;
-    writeFileSync(target, body);
+    guardedWrite(paths.root, target, body);
     created.push(name);
   }
   return created;
@@ -133,7 +134,7 @@ export function installCommands(root, config) {
       const file = join(dir, filename);
       const current = existsSync(file) ? readTemplate(file) : null;
       if (current !== content) {
-        writeFileSync(file, content);
+        guardedWrite(root, file, content);
         written += 1;
       }
     }
@@ -226,7 +227,7 @@ export function installAgents(root, config) {
       const file = join(dir, filename);
       const current = existsSync(file) ? readTemplate(file) : null;
       if (current !== content) {
-        writeFileSync(file, content);
+        guardedWrite(root, file, content);
         written += 1;
       }
     }

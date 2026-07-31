@@ -6,6 +6,7 @@ import { BEGIN, HOOK_MARKER } from './bridges.mjs';
 import { coreDrift, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
+import { OWNED, looksManaged } from './protected.mjs';
 import { HOME_DIR } from './paths.mjs';
 
 const run = promisify(execFile);
@@ -117,6 +118,21 @@ export function checkInstall(paths, config) {
     }
     const gap = supervisionGap(run, config);
     if (gap) findings.push({ level: 'warn', what: gap.what, fix: gap.fix });
+  }
+
+  // Backstop for a future code path that bypasses the write guard: if a file
+  // the owner owns carries Plumbline's provenance line, something wrote it that
+  // should not have.
+  for (const owned of OWNED) {
+    if (owned.endsWith('/')) continue;
+    const file = join(paths.root, owned);
+    if (looksManaged(file)) {
+      findings.push({
+        level: 'error',
+        what: `${owned} looks like Plumbline wrote it, and that file belongs to you`,
+        fix: 'restore it from git — an upgrade must never have touched it',
+      });
+    }
   }
 
   if (config.gates.length === 0) {
