@@ -98,6 +98,12 @@ what persistence changes is what counts as recoverable.
 A worktree is a fresh checkout, not a fresh machine, and the difference is where
 parallel runs actually break:
 
+`plumb worktree new <unit>` handles all of this: it creates the worktree for a
+planned unit, copies the untracked files you declare, varies every fixed-number
+resource so two units cannot collide, runs the project's setup command, and
+reports a failed setup rather than leaving it to look like a code fault.
+`plumb check` reports a stash while worktrees are live. The detail behind each:
+
 - **A worktree is not ready to work in.** Dependencies, caches, build output, and
   local databases are not shared with the main checkout, so a unit that skips
   setup fails in ways that look like code faults. Give the project a documented

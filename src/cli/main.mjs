@@ -31,6 +31,7 @@ import { describeLock } from '../lib/lock.mjs';
 import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../lib/routing.mjs';
 import { PROMISE, loop, persistenceOf } from '../lib/loop.mjs';
+import { createWorktree, listWorktrees, removeWorktree, stashRisk } from '../lib/worktree.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
@@ -86,6 +87,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              record what a unit cost, from whoever knows
   plumb budget [--run ID]    where the money went: by model tier, role, phase
   plumb models [--run ID]    tier map, routing audit, and what routing saved
+  plumb worktree new <unit> | list | remove <unit> [--force]
+                             a worktree that is actually ready to work in
   plumb loop [--run ID] -- <command...>
                              a governed loop: completion promise, ceilings,
                              circuit breaker, context bridge, per-iteration gates
@@ -162,6 +165,8 @@ export async function main(argv) {
       return cmdModels(paths, config, rest);
     case 'loop':
       return cmdLoop(paths, config, rest);
+    case 'worktree':
+      return cmdWorktree(paths, config, rest);
     case 'orchestration':
       return cmdOrchestration(paths, rest);
     case 'rotate':
@@ -972,6 +977,63 @@ async function cmdLoop(paths, config, rest) {
   out('');
   out(`Stopped: ${result.stopped} after ${result.iterations} iteration(s)`);
   return result.stopped === 'complete' ? 0 : result.stopped === 'ceiling' ? 2 : 1;
+}
+
+/**
+ * Worktrees for T3.
+ *
+ * An unprovisioned worktree is worse than no worktree: it looks ready, and the
+ * failures it produces get attributed to the code rather than to the setup that
+ * never ran.
+ */
+function cmdWorktree(paths, config, rest) {
+  const [sub, ...args] = rest;
+
+  if (sub === 'list') {
+    const trees = listWorktrees(paths.root);
+    if (trees.length === 0) {
+      out('No unit worktrees.');
+      return 0;
+    }
+    for (const tree of trees) out(`  ${(tree.branch ?? 'detached').padEnd(24)} ${tree.path}`);
+    const risk = stashRisk(paths.root);
+    if (risk) {
+      out('');
+      out(`  ⚠ ${risk.what}`);
+      out(`    ${risk.fix}`);
+    }
+    return 0;
+  }
+
+  if (sub === 'remove') {
+    const unit = args.find((arg) => !arg.startsWith('--'));
+    if (!unit) throw new Error('usage: plumb worktree remove <unit> [--force]');
+    const result = removeWorktree(paths, config, unit, { force: args.includes('--force') });
+    if (!result.removed) {
+      err(result.why);
+      return 1;
+    }
+    out(`Removed ${unit}`);
+    return 0;
+  }
+
+  if (sub !== 'new') throw new Error('usage: plumb worktree new <unit> | list | remove <unit>');
+  const unit = args.find((arg) => !arg.startsWith('--'));
+  if (!unit) throw new Error('usage: plumb worktree new <unit>');
+  const run = resolveRun(paths, flag(rest, '--run'));
+  const existing = listWorktrees(paths.root).length;
+  const created = createWorktree(paths, config, run.dir, unit, { index: existing });
+  out(`${created.unit} -> ${created.path} (${created.branch})`);
+  out(`  copied      ${created.copied.length ? created.copied.join(' ') : 'nothing (no .env to copy)'}`);
+  out(`  varied      ${created.env.length ? created.env.join(' ') : 'nothing declared under worktrees.vary'}`);
+  out(`  setup       ${created.setup}`);
+  if (String(created.setup).startsWith('failed')) {
+    out('');
+    out('  Setup failed. Fix that before blaming the code — an unprovisioned worktree');
+    out('  fails in ways that look exactly like code faults.');
+    return 1;
+  }
+  return 0;
 }
 
 function cmdEvent(paths, rest) {
