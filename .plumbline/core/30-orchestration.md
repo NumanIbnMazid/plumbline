@@ -63,6 +63,14 @@ the ones that surprise you.
 
 ## Loop safety (T2) — all five, every time
 
+`plumb loop -- <command>` supplies all five by construction, which matters
+because anyone implementing them by hand gets four: the one people skip is the
+circuit breaker, and it is the one that stops a bad night costing a fortune.
+`autonomy.persistence` chooses how hard it pushes — `cautious` stops at the
+first red gate or A1, `steady` works through a bounded number of failures,
+`relentless` continues through anything recoverable. No level removes a ceiling:
+what persistence changes is what counts as recoverable.
+
 1. **Completion promise.** A fixed string the agent emits only when the backlog
    is genuinely finished. Exit after at least two consecutive promises: one
    premature promise must not end the run.

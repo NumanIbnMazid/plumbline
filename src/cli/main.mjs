@@ -30,6 +30,7 @@ import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
 import { describeLock } from '../lib/lock.mjs';
 import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../lib/routing.mjs';
+import { PROMISE, loop, persistenceOf } from '../lib/loop.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
@@ -85,6 +86,9 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              record what a unit cost, from whoever knows
   plumb budget [--run ID]    where the money went: by model tier, role, phase
   plumb models [--run ID]    tier map, routing audit, and what routing saved
+  plumb loop [--run ID] -- <command...>
+                             a governed loop: completion promise, ceilings,
+                             circuit breaker, context bridge, per-iteration gates
   plumb orchestration [--run ID]
                              did the run have the shape it promised?
   plumb rotate --kind role|skill|model --to X --trigger T [--unit U]
@@ -156,6 +160,8 @@ export async function main(argv) {
       return cmdBudget(paths, config, rest);
     case 'models':
       return cmdModels(paths, config, rest);
+    case 'loop':
+      return cmdLoop(paths, config, rest);
     case 'orchestration':
       return cmdOrchestration(paths, rest);
     case 'rotate':
@@ -313,7 +319,7 @@ function cmdDoctor(paths, config) {
 function cmdStatus(paths, config) {
   const runs = listRuns(paths);
   const stats = runStats(runs);
-  out(`${config.projectName} — mode ${config.mode}, watchdog ${config.watchdog}`);
+  out(`${config.projectName} — mode ${config.mode}, watchdog ${config.watchdog}, persistence ${persistenceOf(config).name}`);
   out(
     `Last 7 days: ${stats.runs7d} run(s), $${stats.spendUsd7d} recorded, gate pass rate ${
       stats.gatePassRate === null ? 'n/a' : `${Math.round(stats.gatePassRate * 100)}%`
@@ -945,6 +951,27 @@ function cmdModels(paths, config, rest) {
     out(`  Computed from this run's own rates across ${saving.tiers.join(', ')} — not a vendor price list.`);
   }
   return findings.length > 0 ? 1 : 0;
+}
+
+/**
+ * A governed loop, with the five safeties by construction.
+ *
+ * Anyone following the rule by hand would implement four of them, and the one
+ * they would skip is the circuit breaker — which is the one that stops a bad
+ * night costing a fortune.
+ */
+async function cmdLoop(paths, config, rest) {
+  const separator = rest.indexOf('--');
+  if (separator === -1) throw new Error('usage: plumb loop [--run ID] -- <command...>');
+  const run = resolveRun(paths, flag(rest.slice(0, separator), '--run'));
+  const persistence = persistenceOf(config);
+  out(`${run.runId} — persistence ${persistence.name}: ${persistence.why}`);
+  out(`Emit ${PROMISE} twice in a row when the backlog is genuinely finished.`);
+  out('');
+  const result = await loop(paths, config, run.runId, rest.slice(separator + 1), { runGatesFn: runGates });
+  out('');
+  out(`Stopped: ${result.stopped} after ${result.iterations} iteration(s)`);
+  return result.stopped === 'complete' ? 0 : result.stopped === 'ceiling' ? 2 : 1;
 }
 
 function cmdEvent(paths, rest) {

@@ -55,6 +55,7 @@ import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard } from '../src/lib/hooks.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
+import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2899,5 +2900,93 @@ describe('model routing', () => {
     // Both units at the dearest observed rate would have been $2.
     assert.equal(saving.allStrongUsd, 2);
     assert.equal(saving.savedPct, 45);
+  });
+});
+
+describe('the governed loop', () => {
+  const setup = (mode = 'M1') => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'looping', goal: 'g', mode });
+    return { paths, runId, dir, root };
+  };
+  const agent = (root, body) => {
+    const file = join(root, 'agent.mjs');
+    writeFileSync(file, body);
+    return ['node', file];
+  };
+  const green = async () => [{ gate: 'tests', command: ['npm', 'test'], ok: true, ms: 1 }];
+  const red = async () => [{ gate: 'tests', command: ['npm', 'test'], ok: false, ms: 1 }];
+
+  it('names each persistence level rather than taking a number', () => {
+    // "relentless" must never quietly come to mean "no ceilings".
+    assert.equal(persistenceOf({}).name, 'steady', 'the default is the middle one');
+    assert.equal(persistenceOf({ autonomy: { persistence: 'relentless' } }).name, 'relentless');
+    assert.equal(persistenceOf({ autonomy: { persistence: 'nonsense' } }).name, 'steady');
+    assert.equal(PERSISTENCE.cautious.stopOnFailedGate, true);
+    assert.equal(PERSISTENCE.relentless.stopOnFailedGate, false);
+  });
+
+  it('exits only after two consecutive promises', () => {
+    assert.equal(promiseCount('nothing here'), 0);
+    assert.equal(promiseCount(`I will emit ${PROMISE} when done`), 1);
+  });
+
+  it('needs the promise twice, so one premature one does not end the run', async () => {
+    const { paths, runId, root } = setup();
+    // Emits the promise on every iteration; two in a row ends it, and the test
+    // asserts it took two rather than one.
+    const command = agent(root, `console.log('${PROMISE}');\n`);
+    const result = await loop(paths, readConfig(join(root, 'plumbline.config.json')), runId, command, {
+      runGatesFn: green, pauseMs: 1, log: () => {},
+    });
+    assert.equal(result.stopped, 'complete');
+    assert.equal(result.iterations, 2, 'one promise is never enough');
+  });
+
+  it('stops at the first red gate when cautious, and continues when steady', async () => {
+    const { paths, runId, root } = setup();
+    const command = agent(root, 'process.exit(0);\n');
+    const base = readConfig(join(root, 'plumbline.config.json'));
+
+    const cautious = await loop(paths, { ...base, autonomy: { ...base.autonomy, persistence: 'cautious' } }, runId, command, {
+      runGatesFn: red, pauseMs: 1, maxIterations: 5, log: () => {},
+    });
+    assert.equal(cautious.stopped, 'gate');
+    assert.equal(cautious.iterations, 1, 'cautious asks early');
+
+    const steady = await loop(paths, { ...base, autonomy: { ...base.autonomy, persistence: 'steady' } }, runId, command, {
+      runGatesFn: red, pauseMs: 1, maxIterations: 5, log: () => {},
+    });
+    assert.equal(steady.stopped, 'breaker', 'steady works through it until the breaker trips');
+  });
+
+  it('trips the breaker on a repeating failure and raises an A1', async () => {
+    const { paths, runId, dir, root } = setup();
+    const command = agent(root, 'process.exit(1);\n');
+    const result = await loop(paths, readConfig(join(root, 'plumbline.config.json')), runId, command, {
+      runGatesFn: green, pauseMs: 1, maxIterations: 10, log: () => {},
+    });
+    assert.equal(result.stopped, 'breaker');
+    // Never retry an identical failure blindly: the A1 carries the repeating one.
+    const attention = readFileSync(join(dir, 'ATTENTION.md'), 'utf8');
+    assert.match(attention, /no new passing state/);
+  });
+
+  it('stops on a ceiling at every level, because a loop without one is a defect', async () => {
+    const { paths, runId, dir, root } = setup('M2');
+    appendSpend(dir, { unit: 'expensive', costUsd: 9999 });
+    const command = agent(root, `console.log('${PROMISE}');\n`);
+    const base = readConfig(join(root, 'plumbline.config.json'));
+    const result = await loop(
+      paths,
+      { ...base, autonomy: { ...base.autonomy, persistence: 'relentless' }, budgets: { ...base.budgets, maxCostUsd: 10 } },
+      runId,
+      command,
+      { runGatesFn: green, pauseMs: 1, log: () => {} },
+    );
+    assert.equal(result.stopped, 'ceiling', 'relentless changes what counts as recoverable, never the limits');
+    assert.equal(result.iterations, 0, 'it never even started an iteration past the ceiling');
   });
 });

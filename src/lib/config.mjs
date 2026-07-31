@@ -43,6 +43,9 @@ export function defaultConfig(projectName) {
       // forever and the run silently stops progressing.
       silenceMinutes: 30,
     },
+    // How hard a run pushes. Not a number: a named set of behaviours, so
+    // "relentless" cannot quietly come to mean "no ceilings".
+    persistence: 'steady',
     tools: { claude: true, cursor: true, codex: true, gemini: false },
     // Empty means "inherit whatever the session is using", which is the only
     // safe default: Plumbline cannot know which models this owner has access
@@ -141,6 +144,11 @@ export function normalizeConfig(input) {
   }
 
   const autonomy = { ...base.autonomy };
+  const wantedPersistence = input?.autonomy?.persistence ?? input?.persistence;
+  if (wantedPersistence !== undefined) {
+    if (['cautious', 'steady', 'relentless'].includes(wantedPersistence)) autonomy.persistence = wantedPersistence;
+    else problems.push(`persistence must be cautious, steady, or relentless; using ${base.persistence}`);
+  }
   for (const key of Object.keys(base.autonomy)) {
     const value = input?.autonomy?.[key];
     if (value === undefined || value === null) continue;
@@ -190,7 +198,8 @@ export function normalizeConfig(input) {
     guard,
     budgets,
     gates,
-    autonomy,
+    autonomy: { ...autonomy, persistence: autonomy.persistence ?? base.persistence },
+    persistence: autonomy.persistence ?? base.persistence,
     tools,
     models,
     tracker,
