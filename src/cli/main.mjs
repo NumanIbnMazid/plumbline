@@ -29,6 +29,7 @@ import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } 
 import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
 import { describeLock } from '../lib/lock.mjs';
 import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
+import { routingAudit, routingSaving, tierStatus, validateModels } from '../lib/routing.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
@@ -83,6 +84,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb spend --unit U [--cost N] [--tokens N] [--model M] [--role R]
                              record what a unit cost, from whoever knows
   plumb budget [--run ID]    where the money went: by model tier, role, phase
+  plumb models [--run ID]    tier map, routing audit, and what routing saved
   plumb orchestration [--run ID]
                              did the run have the shape it promised?
   plumb rotate --kind role|skill|model --to X --trigger T [--unit U]
@@ -152,6 +154,8 @@ export async function main(argv) {
       return cmdSpend(paths, rest);
     case 'budget':
       return cmdBudget(paths, config, rest);
+    case 'models':
+      return cmdModels(paths, config, rest);
     case 'orchestration':
       return cmdOrchestration(paths, rest);
     case 'rotate':
@@ -884,6 +888,63 @@ function cmdAuthority(paths, rest) {
     out(`      "${entry.answer}" — ${entry.by} via ${entry.via}, ${entry.at}`);
   }
   return 0;
+}
+
+/**
+ * Routing: is the rule in force, was it followed, and did it save anything?
+ *
+ * `models` ships empty, so the tiers agent roles declare resolve to nothing and
+ * every delegate inherits the session model. The rule is inert in a fresh
+ * install, and nothing said so.
+ */
+function cmdModels(paths, config, rest) {
+  const status = tierStatus(config);
+  out(`Model tiers — ${status.why}`);
+  for (const tier of ['cheap', 'standard', 'strong']) {
+    const value = String(config.models?.[tier] ?? '').trim();
+    out(`  ${tier.padEnd(10)} ${value || '(unmapped — delegates inherit the session model)'}`);
+  }
+  for (const problem of validateModels(config)) out(`  warn: ${problem}`);
+  if (status.inert) {
+    out('');
+    out('  Nothing is mapped, so the routing rule in 40-budget.md does not apply to');
+    out('  delegates at all. Plumbline never guesses an identifier — a stale one does');
+    out('  not degrade, it stops the agent from starting — so this is yours to fill in.');
+  }
+
+  let run;
+  try {
+    run = resolveRun(paths, flag(rest, '--run'));
+  } catch {
+    return 0;
+  }
+
+  const findings = routingAudit(run.dir);
+  out('');
+  if (findings.length === 0) {
+    out(`${run.runId} — nothing ran on the wrong tier.`);
+  } else {
+    out(`${run.runId} — ${findings.length} routing finding(s):`);
+    for (const finding of findings) {
+      out(`  ${finding.kind.padEnd(24)} ${finding.what}`);
+      out(`  ${' '.repeat(24)} ${finding.why}`);
+    }
+  }
+
+  const saving = routingSaving(run.dir);
+  out('');
+  if (!saving.measurable) {
+    // A flattering number beats no number only for marketing. Say what is
+    // missing instead.
+    out(`  Saving: not measurable — ${saving.why}`);
+  } else {
+    out(
+      `  Saving: $${saving.actualUsd.toFixed(2)} spent against $${saving.allStrongUsd.toFixed(2)} ` +
+        `if everything had run on the dearest tier used (${saving.savedPct}% saved)`,
+    );
+    out(`  Computed from this run's own rates across ${saving.tiers.join(', ')} — not a vendor price list.`);
+  }
+  return findings.length > 0 ? 1 : 0;
 }
 
 function cmdEvent(paths, rest) {

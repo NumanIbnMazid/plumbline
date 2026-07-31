@@ -54,6 +54,7 @@ import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation
 import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard } from '../src/lib/hooks.mjs';
+import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2819,5 +2820,84 @@ describe('quality-gate hooks', () => {
     const { dir } = createRun(paths, { slug: 'unguarded', goal: 'g' });
     takeClaim(dir, { unit: 'export', files: ['src/export.js'], agent: 'w1' });
     assert.equal(teammateIdleGuard(paths, readConfig(join(root, 'plumbline.config.json'))).block, false);
+  });
+});
+
+describe('model routing', () => {
+  const setup = () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'route', goal: 'g' });
+    return dir;
+  };
+
+  it('says plainly when the routing rule is inert', () => {
+    // models ships empty, so every delegate inherits the session model and the
+    // rule applies to nothing. Silence about that is how it stays inert forever.
+    const empty = tierStatus({ models: { cheap: '', standard: '', strong: '' } });
+    assert.equal(empty.inert, true);
+    assert.match(empty.why, /inherit the session model/);
+
+    const full = tierStatus({ models: { cheap: 'small-1', standard: 'mid-1', strong: 'big-1' } });
+    assert.equal(full.inert, false);
+    assert.deepEqual(full.unmapped, []);
+    assert.deepEqual(tierStatus({ models: { strong: 'big-1' } }).unmapped, ['cheap', 'standard']);
+  });
+
+  it('rejects a value that is obviously not an identifier, and still never guesses', () => {
+    assert.deepEqual(validateModels({ models: { strong: 'claude-opus-5' } }), []);
+    assert.match(validateModels({ models: { strong: 'the big one' } })[0], /whitespace/);
+    assert.match(validateModels({ models: { cheap: 'x' } })[0], /too short/);
+    // An unmapped tier is not a problem to report here — it is the default.
+    assert.deepEqual(validateModels({ models: {} }), []);
+  });
+
+  it('reports both directions of mis-routing', () => {
+    const dir = setup();
+    addUnit(dir, { slug: 'sweep', files: ['docs/'], workClass: 'mechanical' });
+    addUnit(dir, { slug: 'design', files: ['src/arch.md'], workClass: 'design' });
+    appendSpend(dir, { unit: 'sweep', costUsd: 2, tier: 'strong' });
+    appendSpend(dir, { unit: 'design', costUsd: 0.1, tier: 'cheap' });
+
+    const kinds = routingAudit(dir).map((f) => f.kind);
+    // The two most common budget mistakes are opposites, so both are reported.
+    assert.ok(kinds.includes('over-tier'), 'mechanical work on the strongest model');
+    assert.ok(kinds.includes('under-tier'), 'design decisions on the cheapest');
+  });
+
+  it('flags a model spent on work the plan called deterministic', () => {
+    const dir = setup();
+    addUnit(dir, { slug: 'codemod', files: ['src/gen.js'], workClass: 'deterministic' });
+    appendSpend(dir, { unit: 'codemod', costUsd: 0.5, tier: 'cheap' });
+    const findings = routingAudit(dir);
+    assert.equal(findings[0].kind, 'model-on-deterministic');
+    // The cheapest mistake to make and the easiest to miss: a script would have
+    // done it for nothing.
+    assert.match(findings[0].why, /no model at all/);
+  });
+
+  it('refuses to report a saving it cannot measure', () => {
+    const dir = setup();
+    assert.equal(routingSaving(dir).measurable, false);
+
+    // One tier is not a comparison, and claiming a percentage from it would be
+    // a flattering number rather than a measurement.
+    appendSpend(dir, { unit: 'a', costUsd: 1, tokens: 1000, tier: 'strong' });
+    const single = routingSaving(dir);
+    assert.equal(single.measurable, false);
+    assert.match(single.why, /only one tier/);
+  });
+
+  it('measures the saving against this run\'s own rates', () => {
+    const dir = setup();
+    // strong: $1 per 1000 tokens. cheap: $0.10 per 1000.
+    appendSpend(dir, { unit: 'a', costUsd: 1, tokens: 1000, tier: 'strong' });
+    appendSpend(dir, { unit: 'b', costUsd: 0.1, tokens: 1000, tier: 'cheap' });
+    const saving = routingSaving(dir);
+    assert.equal(saving.measurable, true);
+    assert.equal(saving.actualUsd, 1.1);
+    // Both units at the dearest observed rate would have been $2.
+    assert.equal(saving.allStrongUsd, 2);
+    assert.equal(saving.savedPct, 45);
   });
 });

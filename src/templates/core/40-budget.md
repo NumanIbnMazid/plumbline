@@ -33,6 +33,14 @@ The same ladder applies to reasoning effort where the tool exposes one. Effort
 is a dial, not a personality: raise it for the decision, lower it for the
 typing.
 
+`plumb models` shows which tiers are mapped, audits what actually ran against
+what the plan said each unit was, and measures the saving against this run's own
+rates — what it would have cost with everything on the dearest tier it used. It
+reports "not measurable" rather than a flattering number when the ledger cannot
+support one, because a cost optimisation nobody can measure is a cost
+optimisation nobody can trust. The audit runs both directions: mechanical work
+on the strongest model, and design decisions on the cheapest.
+
 Delegates route by **tier**, not by model name. Each role in `.plumbline/agents/`
 declares `cheap`, `standard`, or `strong`, and `models` in
 `plumbline.config.json` maps those to identifiers this owner actually has. A
