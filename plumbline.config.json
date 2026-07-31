@@ -4,8 +4,8 @@
   "mode": "agentic",
   "watchdog": "on",
   "budgets": {
-    "maxCostUsd": 25,
-    "maxHours": 8,
+    "maxCostUsd": 1500,
+    "maxHours": 72,
     "maxIterations": 40,
     "windDownPct": 80
   },

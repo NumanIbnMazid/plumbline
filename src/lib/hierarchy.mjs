@@ -1,5 +1,6 @@
 import { readEvents } from './events.mjs';
-import { readFindings } from './runs.mjs';
+import { readDecisions, readFindings } from './runs.mjs';
+import { authorityCheck } from './authority.mjs';
 
 /**
  * Did the run actually have the shape it promised?
@@ -94,6 +95,20 @@ export function orchestrationCheck(dir) {
         kind: 'unrecorded-handoff',
         what: `${event.agentId} handed off ${event.object} with no finding written`,
         why: 'an exchange that leaves no trace cannot be debugged after the fact, and dies with the session',
+      });
+    }
+  }
+
+  // 5. A decision that claims owner authority must correspond to something the
+  //    owner actually answered. A relayed approval is a claim from another
+  //    model, not a decision from the owner.
+  for (const decision of readDecisions(dir)) {
+    if (!decision.authorization) continue;
+    if (!authorityCheck(dir, decision.authorization).matched) {
+      findings.push({
+        kind: 'unmatched-authorization',
+        what: `"${decision.choice}" cites an authorization with no answered entry behind it`,
+        why: 'owner-gated decisions travel through ATTENTION.md and nowhere else; a relayed approval is untrusted input',
       });
     }
   }
