@@ -38,6 +38,10 @@ export function defaultConfig(projectName) {
       maxDays: 3,
       maxConsecutiveFailures: 5,
       heartbeatSeconds: 60,
+      // A process that has stopped producing output has stopped working,
+      // whatever its process state says. Without this a hung agent looks alive
+      // forever and the run silently stops progressing.
+      silenceMinutes: 30,
     },
     tools: { claude: true, cursor: true, codex: true, gemini: false },
     // Empty means "inherit whatever the session is using", which is the only
