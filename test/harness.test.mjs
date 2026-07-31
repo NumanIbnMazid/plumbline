@@ -56,6 +56,7 @@ import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard } from '../src/lib/hooks.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
+import { createWorktree, removeWorktree, stashRisk } from '../src/lib/worktree.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2988,5 +2989,86 @@ describe('the governed loop', () => {
     );
     assert.equal(result.stopped, 'ceiling', 'relentless changes what counts as recoverable, never the limits');
     assert.equal(result.iterations, 0, 'it never even started an iteration past the ceiling');
+  });
+});
+
+describe('worktrees', () => {
+  const repo = () => {
+    const root = scratch();
+    install(root);
+    const g = (args, cwd = root) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    g(['init', '-q']);
+    g(['config', 'user.email', 'test@example.com']);
+    g(['config', 'user.name', 'Test']);
+    writeFileSync(join(root, 'app.js'), 'console.log(1);\n');
+    writeFileSync(join(root, '.env'), 'SECRET=local-only\n');
+    writeFileSync(join(root, '.gitignore'), '.env\n.plumbline/runs/\n');
+    g(['add', '-A']);
+    g(['commit', '-qm', 'first']);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'wt', goal: 'g' });
+    addUnit(dir, { slug: 'alpha', files: ['src/alpha.js'] });
+    addUnit(dir, { slug: 'beta', files: ['src/beta.js'] });
+    return { root, paths, dir, g };
+  };
+  const config = { worktrees: { root: '.worktrees', copy: ['.env'], vary: { PORT: 3000 }, setup: [] } };
+
+  it('copies the untracked env a new worktree would otherwise not have', () => {
+    const { root, paths, dir } = repo();
+    const created = createWorktree(paths, config, dir, 'alpha');
+    assert.deepEqual(created.copied, ['.env']);
+    assert.equal(readFileSync(join(created.path, '.env'), 'utf8'), 'SECRET=local-only\n');
+    // And it must stay ignored inside the worktree, or the run commits a secret.
+    // Neither the copied secret nor the file Plumbline generates may be swept
+    // up by a `git add -A` — a per-worktree port in shared history is a bug
+    // that only shows up on someone else's machine.
+    const status = execFileSync('git', ['status', '--porcelain'], { cwd: created.path, encoding: 'utf8' });
+    assert.equal(status.trim(), '', 'the worktree is clean: nothing generated is committable');
+  });
+
+  it('gives each worktree a distinct value for every declared resource', () => {
+    const { paths, dir } = repo();
+    const alpha = createWorktree(paths, config, dir, 'alpha', { index: 0 });
+    const beta = createWorktree(paths, config, dir, 'beta', { index: 1 });
+    // Two units running the same suite fight over one port, and the failure
+    // looks like flakiness rather than collision.
+    assert.deepEqual(alpha.env, ['PORT=3001']);
+    assert.deepEqual(beta.env, ['PORT=3002']);
+    assert.notEqual(alpha.env[0], beta.env[0]);
+  });
+
+  it('refuses a worktree for a unit nobody planned', () => {
+    const { paths, dir } = repo();
+    assert.throws(() => createWorktree(paths, config, dir, 'ghost'), /not in the plan/);
+  });
+
+  it('reports a failed setup instead of leaving it to look like a code fault', () => {
+    const { paths, dir } = repo();
+    const failing = { worktrees: { ...config.worktrees, setup: ['node', '-e', 'process.exit(3)'] } };
+    const created = createWorktree(paths, failing, dir, 'alpha');
+    assert.match(created.setup, /^failed/, 'hours go into debugging the wrong thing otherwise');
+  });
+
+  it('refuses to discard uncommitted work in a worktree', () => {
+    const { paths, dir } = repo();
+    const created = createWorktree(paths, config, dir, 'alpha');
+    writeFileSync(join(created.path, 'app.js'), 'console.log(2);\n');
+    const refused = removeWorktree(paths, config, 'alpha');
+    assert.equal(refused.removed, false);
+    assert.match(refused.why, /uncommitted changes/, 'preserving what you did not create applies here too');
+  });
+
+  it('notices a stash while worktrees are live', () => {
+    const { root, paths, dir, g } = repo();
+    createWorktree(paths, config, dir, 'alpha');
+    assert.equal(stashRisk(root), null, 'no stash, no risk');
+
+    writeFileSync(join(root, 'app.js'), 'console.log(3);\n');
+    g(['stash']);
+    const risk = stashRisk(root);
+    // .git is shared, so the symptom appears in a different worktree from the
+    // one that caused it.
+    assert.ok(risk);
+    assert.match(risk.fix, /visible in all of them/);
   });
 });

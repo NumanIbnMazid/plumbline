@@ -7,6 +7,7 @@ import { coreDrift, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
 import { OWNED, looksManaged } from './protected.mjs';
+import { stashRisk } from './worktree.mjs';
 import { HOME_DIR } from './paths.mjs';
 
 const run = promisify(execFile);
@@ -134,6 +135,11 @@ export function checkInstall(paths, config) {
       });
     }
   }
+
+  // The symptom of this one appears in a different worktree from the one that
+  // caused it, which makes it close to undebuggable.
+  const stash = stashRisk(paths.root);
+  if (stash) findings.push({ level: 'warn', what: stash.what, fix: stash.fix });
 
   if (config.gates.length === 0) {
     findings.push({
