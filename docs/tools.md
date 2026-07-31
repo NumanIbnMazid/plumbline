@@ -256,3 +256,28 @@ Read .plumbline/agents/reviewer.md, adopt that role, and review this diff.
 ```
 
 The rules still apply to the delegate. A subagent loads the project's `CLAUDE.md`/`AGENTS.md` the same way a fresh session does — which is exactly why the rule surface lives on disk and not in a prompt. What it does **not** inherit is the conversation, so a delegation that omits the task's specifics gets a well-governed agent working on the wrong thing.
+
+
+## Hook inventory
+
+`VISION.md` §1 names enforcement as one of the four things Plumbline supplies.
+These are the hooks each tool exposes, which Plumbline wires, and — where it
+does not — why. An unused hook should be a decision, not an oversight.
+
+| Hook | Tool | Wired | Why |
+|---|---|---|---|
+| `SessionStart` | Claude Code, Gemini | always | injects the digest, so no session begins unaware of the rules |
+| `Stop` | Claude Code | with `guard: "on"` | refuses a turn that ends with completion claimed and no passing gate |
+| `TaskCompleted` | Claude Code (agent teams) | with `guard: "on"` | a teammate marking its own task complete is the same contradiction; shares the `Stop` implementation |
+| `TeammateIdle` | Claude Code (agent teams) | with `guard: "on"` | refuses idling while holding a claim, or having started a unit with nothing written down |
+| `PreCompact` | Claude Code | **not yet** | re-injecting after compaction is #39 |
+| `PostToolUse` | Claude Code | **not yet, and off by default when it lands** | per-tool telemetry is #48; a hook on every tool call is a real cost the owner should choose |
+| `SessionEnd` | Claude Code | **not yet** | recording a session's end so a disappearance is distinguishable from a crash |
+| — | Cursor, Codex, Kimi | n/a | no hook system; these degrade to the entrypoint files and manual `plumb context` |
+
+Every guard hook obeys the same two rules: it reads files and never runs gates,
+so it is fast enough to fire constantly; and it blocks only on a contradiction
+the run itself recorded, never on taste. All of them are behind the single
+`guard` switch, which is **off by default** — a hook that can refuse to finish
+is not something to turn on in someone's project uninvited — and switching it
+off removes them rather than leaving them installed and inert.

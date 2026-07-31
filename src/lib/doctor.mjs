@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describeMode } from './modes.mjs';
 import { describeLock } from './lock.mjs';
 import { orchestrationCheck } from './hierarchy.mjs';
+import { wiredHooks } from './hooks.mjs';
 import { HOOK_MARKER } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
@@ -106,6 +107,12 @@ export function doctor(paths, config) {
     );
   }
   toolLines.push('codex / kimi: read AGENTS.md natively, no extra wiring needed');
+  const hooks = wiredHooks(paths.root);
+  toolLines.push(
+    hooks.length === 0
+      ? 'hooks: none wired'
+      : `hooks: ${hooks.map((hook) => `${hook.name}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
+  );
   sections.push({ title: 'Tool wiring', lines: toolLines });
 
   sections.push({
