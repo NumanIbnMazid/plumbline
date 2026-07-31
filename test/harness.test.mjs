@@ -52,6 +52,7 @@ import { orchestrationCheck } from '../src/lib/hierarchy.mjs';
 import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.mjs';
 import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation.mjs';
 import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
+import { guardedWrite } from '../src/lib/protected.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2643,5 +2644,89 @@ describe('owner authority', () => {
       orchestrationCheck(dir).findings.some((f) => f.kind === 'unmatched-authorization'),
       false,
     );
+  });
+});
+
+describe('the owner\'s layer is untouchable', () => {
+  it('refuses a write to anything the owner owns that already exists', () => {
+    const root = scratch();
+    install(root);
+    // Seeding an absent starter is how project/ gets its files; replacing one
+    // that exists is the thing that must never happen.
+    const starter = join(root, '.plumbline', 'project', 'brand-new.md');
+    assert.equal(guardedWrite(root, starter, 'seeded\n'), 'seeded');
+    assert.throws(() => guardedWrite(root, starter, 'overwritten\n'), /belongs to the owner/);
+    assert.equal(readFileSync(starter, 'utf8'), 'seeded\n');
+
+    for (const owned of ['plumbline.config.json', 'VISION.md']) {
+      writeFileSync(join(root, owned), 'mine\n');
+      assert.throws(() => guardedWrite(root, join(root, owned), 'theirs\n'), /belongs to the owner/);
+    }
+  });
+
+  it('refuses anything resolving outside the project', () => {
+    const root = scratch();
+    install(root);
+    // A user-level tool directory belongs to the owner across every project.
+    assert.throws(
+      () => guardedWrite(root, join(root, '..', 'escaped.md'), 'x'),
+      /outside the project/,
+    );
+  });
+
+  /**
+   * The hostile fixture: owner content in every protected surface, then ten
+   * upgrades. This is the test that would have caught the failure before it
+   * ended trust in the tool, and #18 is about to put owner-authored roles into
+   * the very directory upgrade fans out to.
+   */
+  it('survives ten upgrades with every owner file byte-identical', () => {
+    const root = scratch();
+    install(root);
+
+    const owned = {
+      'plumbline.config.json': null,
+      '.plumbline/project/10-stack-and-commands.md': '# Mine\n\nEdited by the owner.\n',
+      '.plumbline/project/99-house-rules.md': '# House rules\n\nNever on a Friday.\n',
+      'VISION.md': '# My vision\n\nOnly I edit this.\n',
+    };
+    // Config keeps a field Plumbline does not manage, to prove unknown keys survive.
+    const config = JSON.parse(readFileSync(join(root, 'plumbline.config.json'), 'utf8'));
+    config.somethingOnlyIUse = { keep: true };
+    owned['plumbline.config.json'] = `${JSON.stringify(config, null, 2)}\n`;
+
+    for (const [rel, body] of Object.entries(owned)) {
+      mkdirSync(join(root, rel, '..'), { recursive: true });
+      writeFileSync(join(root, rel), body);
+    }
+    // Prose around the managed block in a bridge file the owner also writes in.
+    const agents = join(root, 'AGENTS.md');
+    const withProse = `# My own notes\n\nKeep these.\n\n${readFileSync(agents, 'utf8')}\n\nTrailing notes.\n`;
+    writeFileSync(agents, withProse);
+
+    for (let i = 0; i < 10; i += 1) upgrade(root);
+
+    for (const [rel, body] of Object.entries(owned)) {
+      assert.equal(readFileSync(join(root, rel), 'utf8'), body, `${rel} survived ten upgrades unchanged`);
+    }
+    const after = readFileSync(agents, 'utf8');
+    assert.match(after, /# My own notes/, 'prose before the managed block survives');
+    assert.match(after, /Trailing notes\./, 'prose after it survives too');
+    assert.equal(
+      JSON.parse(readFileSync(join(root, 'plumbline.config.json'), 'utf8')).somethingOnlyIUse.keep,
+      true,
+      'a config key Plumbline does not manage is not dropped',
+    );
+  });
+
+  it('reports an owner file that looks Plumbline-authored', () => {
+    const root = scratch();
+    install(root);
+    // The backstop for a future code path that bypasses the guard entirely.
+    writeFileSync(join(root, 'VISION.md'), '# Vision\n\nManaged by Plumbline. Do not edit.\n');
+    const { findings } = checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json')));
+    const found = findings.find((f) => /looks like Plumbline wrote it/.test(f.what));
+    assert.ok(found);
+    assert.equal(found.level, 'error');
   });
 });
