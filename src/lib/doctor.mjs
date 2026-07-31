@@ -3,6 +3,7 @@ import { describeMode } from './modes.mjs';
 import { describeLock } from './lock.mjs';
 import { orchestrationCheck } from './hierarchy.mjs';
 import { wiredHooks } from './hooks.mjs';
+import { tierStatus } from './routing.mjs';
 import { HOOK_MARKER } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
@@ -114,6 +115,15 @@ export function doctor(paths, config) {
       : `hooks: ${hooks.map((hook) => `${hook.name}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
   );
   sections.push({ title: 'Tool wiring', lines: toolLines });
+
+  const tiers = tierStatus(config);
+  if (tiers.unmapped.length > 0) {
+    findings.push({
+      level: 'warn',
+      what: `model tiers unmapped (${tiers.unmapped.join(', ')}), so the routing rule does not apply to delegates`,
+      fix: 'map them in plumbline.config.json under "models" — Plumbline never guesses an identifier',
+    });
+  }
 
   sections.push({
     title: 'Governance switches',
