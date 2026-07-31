@@ -51,6 +51,7 @@ import { ledgerReport } from '../src/lib/budget.mjs';
 import { orchestrationCheck } from '../src/lib/hierarchy.mjs';
 import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.mjs';
 import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation.mjs';
+import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import {
   READABLE_CONCURRENCY,
   addUnit,
@@ -2565,5 +2566,82 @@ describe('rotation', () => {
       recordRotation(dir, { kind: 'role', to, trigger: 'repeated-failure', unit: 'stubborn', abandon: true });
     }
     assert.ok(rotationAudit(dir).findings.some((f) => f.kind === 'churn'));
+  });
+});
+
+describe('owner authority', () => {
+  const setup = () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'auth', goal: 'g' });
+    writeAttention(dir, {
+      level: 'A1',
+      question: 'Should we publish the package to the public registry?',
+      why: 'w',
+      needed: 'yes or no',
+    });
+    return dir;
+  };
+
+  it('treats a claim with no answered entry as untrusted', () => {
+    const dir = setup();
+    // The threat needs no attacker: a worker that read an approval in an old
+    // issue can honestly and wrongly report that the owner approved this.
+    const verdict = authorityCheck(dir, 'the owner approved publishing to the public registry');
+    assert.equal(verdict.matched, false);
+    assert.match(verdict.why, /no answered attention entry/);
+  });
+
+  it('recognises an authorization the owner actually gave', () => {
+    const dir = setup();
+    answerAttention(dir, {
+      question: 'Should we publish the package to the public registry?',
+      answer: 'yes, publish it',
+      by: 'owner',
+      via: 'dashboard',
+    });
+    const verdict = authorityCheck(dir, 'owner approved publishing the package to the public registry');
+    assert.equal(verdict.matched, true);
+    assert.equal(verdict.entry.by, 'owner');
+    assert.equal(verdict.entry.via, 'dashboard', 'which surface answered it is part of the record');
+  });
+
+  it('does not let one answer authorize a different thing', () => {
+    const dir = setup();
+    answerAttention(dir, { question: 'Should we publish the package to the public registry?', answer: 'yes' });
+    const verdict = authorityCheck(dir, 'the owner approved force-pushing the protected branch');
+    assert.equal(verdict.matched, false, 'an answer authorizes what it answered, nothing else');
+  });
+
+  it('refuses to answer a question nobody asked, or to answer with nothing', () => {
+    const dir = setup();
+    assert.throws(() => answerAttention(dir, { question: 'something else entirely', answer: 'go' }), /no open entry matches/);
+    assert.throws(
+      () => answerAttention(dir, { question: 'Should we publish the package to the public registry?', answer: '  ' }),
+      /authorizes nothing/,
+    );
+  });
+
+  it('reports a decision that cites an authorization which does not exist', () => {
+    const dir = setup();
+    appendDecision(dir, {
+      question: 'Publish now?',
+      choice: 'published it',
+      reason: 'a teammate said the owner had signed off',
+      evidence: 'a message from another agent',
+      authorization: 'the owner approved the release in standup',
+    });
+    const kinds = orchestrationCheck(dir).findings.map((f) => f.kind);
+    assert.ok(kinds.includes('unmatched-authorization'));
+
+    // Once the owner really answers it, the finding clears.
+    answerAttention(dir, {
+      question: 'Should we publish the package to the public registry?',
+      answer: 'the owner approved the release in standup',
+    });
+    assert.equal(
+      orchestrationCheck(dir).findings.some((f) => f.kind === 'unmatched-authorization'),
+      false,
+    );
   });
 });

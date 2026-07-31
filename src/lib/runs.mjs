@@ -186,6 +186,9 @@ export function appendDecision(dir, entry = {}) {
     confidence: oneOf('confidence', CONFIDENCE, 'medium'),
     reversibility: oneOf('reversibility', REVERSIBILITY, 'cheap'),
     actor: optional('actor') || 'orchestrator',
+    // Anything owner-gated must name where the authority came from, so the
+    // claim is checkable rather than narrative.
+    authorization: optional('authorization'),
   };
   for (const key of ['costUsd', 'tokens']) {
     const value = Number(entry[key]);
@@ -209,6 +212,7 @@ export function readDecisions(dir) {
     confidence: CONFIDENCE.includes(line.confidence) ? line.confidence : 'medium',
     reversibility: REVERSIBILITY.includes(line.reversibility) ? line.reversibility : 'cheap',
     actor: line.actor ?? 'orchestrator',
+    authorization: line.authorization ?? '',
     costUsd: Number(line.costUsd) || 0,
     tokens: Number(line.tokens) || 0,
     // Low confidence on something expensive to undo is the pairing that should

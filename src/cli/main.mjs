@@ -32,6 +32,7 @@ import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
+import { answerAttention, answeredEntries, authorityCheck } from '../lib/authority.mjs';
 import {
   addUnit,
   planCheck,
@@ -84,6 +85,10 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              did the run have the shape it promised?
   plumb rotate --kind role|skill|model --to X --trigger T [--unit U]
   plumb rotate list|audit    changing role, skill, or model, on the record
+  plumb authority answer --question Q --answer A
+  plumb authority check --claim "..."
+                             owner authority lives in answered entries, not in
+                             what another agent says was approved
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> [--takeover] -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -149,6 +154,8 @@ export async function main(argv) {
       return cmdOrchestration(paths, rest);
     case 'rotate':
       return cmdRotate(paths, rest);
+    case 'authority':
+      return cmdAuthority(paths, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -808,6 +815,62 @@ function cmdRotate(paths, rest) {
     if (/kind must be/.test(error.message)) out(`  kinds: ${KINDS.join(' ')}`);
     return 1;
   }
+}
+
+/**
+ * Owner authority, checkable.
+ *
+ * A worker that read an approval in an old issue can honestly and wrongly
+ * report "the owner approved this". Without this there was no way to tell that
+ * claim from a real one — and it is the highest-consequence rule in the whole
+ * multi-agent surface.
+ */
+function cmdAuthority(paths, rest) {
+  const [sub, ...args] = rest;
+  const run = resolveRun(paths, flag(rest, '--run'));
+
+  if (sub === 'answer') {
+    try {
+      const result = answerAttention(run.dir, {
+        question: flag(args, '--question'),
+        answer: flag(args, '--answer'),
+        by: flag(args, '--by') ?? 'owner',
+        via: flag(args, '--via') ?? 'cli',
+      });
+      out(`Answered: ${result.question}`);
+      out(`  ${result.answer}`);
+      return 0;
+    } catch (error) {
+      err(error.message);
+      return 1;
+    }
+  }
+
+  if (sub === 'check') {
+    const verdict = authorityCheck(run.dir, flag(args, '--claim'));
+    if (verdict.matched) {
+      out(`Authorized: ${verdict.entry.question}`);
+      out(`  answered "${verdict.entry.answer}" by ${verdict.entry.by} via ${verdict.entry.via} at ${verdict.entry.at}`);
+      return 0;
+    }
+    err(`NOT authorized — ${verdict.why}`);
+    if (verdict.answered?.length) {
+      err('Answered entries in this run:');
+      for (const entry of verdict.answered) err(`  ${entry.question}`);
+    }
+    return 1;
+  }
+
+  const answered = answeredEntries(run.dir);
+  if (answered.length === 0) {
+    out(`${run.runId} — nothing has been answered, so nothing here carries the owner's authority.`);
+    return 0;
+  }
+  for (const entry of answered) {
+    out(`  [${entry.level}] ${entry.question}`);
+    out(`      "${entry.answer}" — ${entry.by} via ${entry.via}, ${entry.at}`);
+  }
+  return 0;
 }
 
 function cmdEvent(paths, rest) {
