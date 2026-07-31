@@ -30,6 +30,7 @@ import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
 import { describeLock } from '../lib/lock.mjs';
 import { budgetState, describeBudget, ledgerReport } from '../lib/budget.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
+import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import {
   addUnit,
   planCheck,
@@ -78,6 +79,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb spend --unit U [--cost N] [--tokens N] [--model M] [--role R]
                              record what a unit cost, from whoever knows
   plumb budget [--run ID]    where the money went: by model tier, role, phase
+  plumb orchestration [--run ID]
+                             did the run have the shape it promised?
   plumb hud [--line]         what the agents on this run are doing right now
   plumb watch <runId> [--takeover] -- <agent command...>
                              keep working while scope remains: waits out usage
@@ -139,6 +142,8 @@ export async function main(argv) {
       return cmdSpend(paths, rest);
     case 'budget':
       return cmdBudget(paths, config, rest);
+    case 'orchestration':
+      return cmdOrchestration(paths, rest);
     case 'event':
       return cmdEvent(paths, rest);
     case 'finding':
@@ -714,6 +719,30 @@ function cmdBudget(paths, config, rest) {
   return 0;
 }
 
+/**
+ * Did the run have the shape it promised?
+ *
+ * Advisory on purpose. These are shapes, a legitimate exception exists, and a
+ * check that refuses work would be silenced within a week. It reports; the
+ * owner judges.
+ */
+function cmdOrchestration(paths, rest) {
+  const run = resolveRun(paths, flag(rest, '--run'));
+  const { findings, orchestrators, agents } = orchestrationCheck(run.dir);
+  out(`${run.runId} — ${agents} agent(s), ${orchestrators.length} acting as orchestrator`);
+  if (findings.length === 0) {
+    out('Orchestration matches what the rules promise.');
+    return 0;
+  }
+  out('');
+  for (const finding of findings) {
+    out(`  ${finding.kind.padEnd(20)} ${finding.what}`);
+    out(`  ${' '.repeat(20)} ${finding.why}`);
+  }
+  // Non-zero so a pipeline can notice, without ever refusing the work itself.
+  return 1;
+}
+
 function cmdEvent(paths, rest) {
   const verb = rest.find((arg) => !arg.startsWith('--'));
   if (!verb) throw new Error(`usage: plumb event <verb>   (verbs: ${VERBS.join(' ')})`);
@@ -722,6 +751,7 @@ function cmdEvent(paths, rest) {
     verb,
     actor: flag(rest, '--actor'),
     agentId: flag(rest, '--agent'),
+    parent: flag(rest, '--parent'),
     object: flag(rest, '--object'),
     detail: flag(rest, '--detail'),
     tokens: flag(rest, '--tokens'),

@@ -98,6 +98,11 @@ export function appendEvent(dir, entry = {}) {
     object: text(entry.object),
     detail: text(entry.detail),
   };
+  // Who spawned this agent. Optional, because most tools do not tell us — but
+  // where it is known, it is the only way the log records the *shape* of the
+  // run rather than just its activity.
+  const parent = text(entry.parent);
+  if (parent) line.parent = parent;
   for (const key of ['tokens', 'costUsd', 'ms']) {
     const value = number(entry[key]);
     if (value !== null) line[key] = value;

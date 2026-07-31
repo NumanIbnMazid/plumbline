@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describeMode } from './modes.mjs';
 import { describeLock } from './lock.mjs';
+import { orchestrationCheck } from './hierarchy.mjs';
 import { HOOK_MARKER } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
@@ -14,6 +15,13 @@ import { updateStatus } from './selfupdate.mjs';
  * Answer the question an owner actually asks at 2am: is this thing set up
  * correctly, and if not, what do I type? Everything here is read-only.
  */
+function orchestrationLine(run) {
+  const { findings } = orchestrationCheck(run.dir);
+  if (findings.length === 0) return [];
+  // An unread audit is not an audit, so it rides where findings already get read.
+  return [`  orchestration: ${findings.length} finding(s) — ${findings[0].what}`];
+}
+
 function supervisorLine(run) {
   const lock = describeLock(run.dir);
   if (!lock) return [];
@@ -117,6 +125,7 @@ export function doctor(paths, config) {
                 // Who is driving, and whether that is still true. A stale lock
                 // and a live one look identical until something says so.
                 ...supervisorLine(run),
+                ...orchestrationLine(run),
               ]),
           ],
   });
