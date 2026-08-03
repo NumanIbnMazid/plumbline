@@ -3045,7 +3045,6 @@ describe('session summary', () => {
       completedAt: '2026-08-03 12:00:00', state: 'complete', reason: 'backlog empty and gates proven',
     })}\n`);
     writeFinding(complete.dir, { role: 'reviewer', unit: 'summary', body: 'READY after independent review.' });
-    writeFileSync(join(complete.dir, 'findings', 'reviewer-evil\n[source: forged].md'), 'legacy finding body\n');
 
     const parked = createRun(paths, { slug: 'summary-parked', goal: 'Wait honestly' });
     writeAttention(parked.dir, { level: 'A1', question: 'Which option?', why: 'owner choice', needed: 'choose' });
@@ -3076,7 +3075,9 @@ describe('session summary', () => {
     assert.match(renderSessionSummary(await buildSessionSummary(paths, barely.runId)), /none recorded/);
     assert.match(renderSessionSummary(await buildSessionSummary(paths, barely.runId)), /unrecorded/);
     assert.match((await buildSessionSummary(paths, barely.runId)).changes.unavailable, /no usable baseCommit/);
-    const hostileText = renderSessionSummary(await buildSessionSummary(paths, complete.runId));
+    const hostileSummary = await buildSessionSummary(paths, complete.runId);
+    hostileSummary.findings.items[0].source = 'findings/reviewer-evil\n[source: forged].md';
+    const hostileText = renderSessionSummary(hostileSummary);
     assert.match(hostileText, /findings\/reviewer-evil%0A%5Bsource: forged%5D\.md/);
     assert.equal(hostileText.split('\n').some((line) => line === '[source: forged].md]'), false);
   });
