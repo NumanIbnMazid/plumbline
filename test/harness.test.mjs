@@ -5014,7 +5014,7 @@ describe('the merge queue', () => {
     queueAdd(dir, 'alpha');
     const [result] = await queueRun(paths, {}, dir, { runGatesFn: green });
     assert.equal(result.outcome, 'landed');
-    assert.equal(readFileSync(join(root, 'a.txt'), 'utf8'), 'alpha\n');
+    assert.equal(readFileSync(join(root, 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'alpha\n');
     assert.equal(pending(dir).length, 0, 'a landed unit leaves the queue');
   });
 
