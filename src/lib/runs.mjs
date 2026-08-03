@@ -319,7 +319,7 @@ export function parseCheckpoint(text) {
       current = heading[1].trim();
       continue;
     }
-    if (current && current in sections && /^\s*(?:[-*]|\d+\.)\s+\S/.test(line)) {
+    if (current && current in sections && /^(?:[-*]|\d+\.)\s+\S/.test(line)) {
       if (/\(fill in during planning\)|\(nothing yet\)/.test(line)) continue;
       sections[current] += 1;
     }
@@ -331,39 +331,72 @@ export function parseCheckpoint(text) {
   };
 }
 
+const RESERVED_ATTENTION_FIELD = /^(?:##|WHY IT MATTERS:|RECOMMENDATION:|ALTERNATIVES:|NEEDED FROM YOU:|PARKED:|CONTINUING:|ANSWERED(?: BY| AT| VIA)?:)/i;
+const INERT_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+/** A value safe to interpolate into the line-oriented attention record. */
+export function inertAttentionField(value, label, { required = false } = {}) {
+  const raw = String(value ?? '');
+  if (INERT_CONTROL.test(raw)) throw new Error(`${label} must be inert single-line text`);
+  const result = raw.trim();
+  if (required && !result) throw new Error(`${label} must not be empty`);
+  if (RESERVED_ATTENTION_FIELD.test(result)) {
+    throw new Error(`${label} must not begin with a reserved attention field`);
+  }
+  return result;
+}
+
 export function parseAttention(text) {
   const entries = [];
-  const blocks = text.split(/^##\s+/m).slice(1);
-  for (const block of blocks) {
-    const header = /^\[(A[012])\]\s*(.*?)\s*(?:\s{2,}|\n)/.exec(block) ?? [];
-    const level = header[1];
-    if (!level) continue;
+  const headings = [...text.matchAll(/^##\s+\[(A[012])\]\s*(.*?)\s*(?:\s{2,}|\r?\n)/gm)];
+  for (const [index, heading] of headings.entries()) {
+    const start = heading.index;
+    const end = headings[index + 1]?.index ?? text.length;
+    const block = text.slice(start, end);
+    const level = heading[1];
     const field = (label) => {
       const match = new RegExp(`^${label}:\\s*(.*)$`, 'm').exec(block);
       return match ? match[1].trim() : '';
     };
     const tsMatch = /(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(block);
+    const answerRecord = /^ANSWERED: ([^\r\n]+)\r?\nANSWERED BY: ([^\r\n]+)\r?\nANSWERED AT: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\r?\nANSWERED VIA: ([^\r\n]+)$/m.exec(block);
     entries.push({
       level,
-      question: (header[2] ?? '').trim(),
+      question: (heading[2] ?? '').trim(),
       why: field('WHY IT MATTERS'),
       recommendation: field('RECOMMENDATION'),
       needed: field('NEEDED FROM YOU'),
       ts: tsMatch ? tsMatch[1] : '',
+      answered: Boolean(answerRecord),
+      answer: answerRecord?.[1].trim() ?? '',
+      answeredBy: answerRecord?.[2].trim() ?? '',
+      answeredAt: answerRecord?.[3] ?? '',
+      answeredVia: answerRecord?.[4].trim() ?? '',
+      sourceStart: start,
+      sourceEnd: end,
     });
   }
   return entries;
 }
 
 export function writeAttention(dir, entry) {
+  const level = String(entry.level ?? '');
+  if (!['A0', 'A1', 'A2'].includes(level)) throw new Error('attention level must be A0, A1, or A2');
+  const question = inertAttentionField(entry.question, 'attention question', { required: true });
+  const why = inertAttentionField(entry.why, 'WHY IT MATTERS', { required: true });
+  const recommendation = inertAttentionField(entry.recommendation, 'RECOMMENDATION');
+  const alternatives = inertAttentionField(entry.alternatives, 'ALTERNATIVES');
+  const needed = inertAttentionField(entry.needed, 'NEEDED FROM YOU', { required: true });
+  const parked = inertAttentionField(entry.parked, 'PARKED');
+  const continuing = inertAttentionField(entry.continuing, 'CONTINUING');
   const body = [
-    `## [${entry.level}] ${entry.question}   ${stamp()}`,
-    `WHY IT MATTERS: ${entry.why}`,
-    `RECOMMENDATION: ${entry.recommendation ?? ''}`,
-    `ALTERNATIVES: ${entry.alternatives ?? ''}`,
-    `NEEDED FROM YOU: ${entry.needed}`,
-    `PARKED: ${entry.parked ?? ''}`,
-    `CONTINUING: ${entry.continuing ?? ''}`,
+    `## [${level}] ${question}   ${stamp()}`,
+    `WHY IT MATTERS: ${why}`,
+    `RECOMMENDATION: ${recommendation}`,
+    `ALTERNATIVES: ${alternatives}`,
+    `NEEDED FROM YOU: ${needed}`,
+    `PARKED: ${parked}`,
+    `CONTINUING: ${continuing}`,
     '',
   ].join('\n');
   appendFileSync(join(dir, 'ATTENTION.md'), `\n${body}`);
@@ -435,7 +468,7 @@ export function readRun(dir) {
 
   const attentionFile = join(dir, 'ATTENTION.md');
   const attention = existsSync(attentionFile)
-    ? parseAttention(readFileSync(attentionFile, 'utf8'))
+    ? parseAttention(readFileSync(attentionFile, 'utf8')).filter((entry) => !entry.answered)
     : [];
 
   const gates = readJsonl(join(dir, 'verification.jsonl')).map((line) => ({
@@ -471,12 +504,15 @@ export function readRun(dir) {
   // Only A1 parks. An A0 is a note that says "keep working" — treating it as
   // attention labelled a resolved decision as though it were still blocking,
   // which teaches the owner to skim the queue that exists to be read.
-  const state = complete
-    ? 'complete'
-    : attention.some((entry) => entry.level === 'A2')
-      ? 'stopped'
-      : attention.some((entry) => entry.level === 'A1')
-        ? 'parked'
+  // Open owner attention outranks a contradictory completion record. Hiding an
+  // unresolved A2 because completion.json exists would make the least safe
+  // state look finished on every surface that consumes this reader.
+  const state = attention.some((entry) => entry.level === 'A2')
+    ? 'stopped'
+    : attention.some((entry) => entry.level === 'A1')
+      ? 'parked'
+      : complete
+        ? 'complete'
         : 'active';
 
   let lastActivity = manifest.started ?? '';

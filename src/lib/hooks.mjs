@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { automaticWiringHealth } from './bridges.mjs';
 import { listRuns } from './runs.mjs';
 import { listClaims } from './claims.mjs';
 import { readEvents } from './events.mjs';
@@ -91,15 +92,16 @@ export function teammateIdleGuard(paths, config, { agent = '' } = {}) {
 
 /** What `doctor` reports: which hooks this project actually has wired. */
 export function wiredHooks(root) {
-  const file = join(root, '.claude', 'settings.json');
+  const file = join(root, '.claude', 'settings.local.json');
   if (!existsSync(file)) return [];
   try {
     const settings = JSON.parse(readFileSync(file, 'utf8'));
+    const health = automaticWiringHealth(root);
     return Object.entries(settings.hooks ?? {})
       .filter(([, entries]) => Array.isArray(entries) && entries.length > 0)
       .map(([name, entries]) => ({
         name,
-        ours: JSON.stringify(entries).includes('plumb'),
+        ours: name === 'SessionStart' ? health.claude.healthy : JSON.stringify(entries).includes('PLUMBLINE_RUNTIME_SHA256'),
       }));
   } catch {
     return [];

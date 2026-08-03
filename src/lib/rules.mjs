@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { templatePaths } from './paths.mjs';
 import { guardedWrite } from './protected.mjs';
+import { safeEnsureDirectory } from './safe-fs.mjs';
 
 /**
  * Read a template with normalised line endings.
@@ -45,7 +46,7 @@ export function readTemplateSet(kind) {
  * safe to run without reading a diff first.
  */
 export function installCore(paths) {
-  mkdirSync(paths.core, { recursive: true });
+  safeEnsureDirectory(paths.root, paths.core);
   const written = [];
   for (const [name, body] of readTemplateSet('core')) {
     const target = join(paths.core, name);
@@ -68,7 +69,7 @@ export function installCore(paths) {
 }
 
 export function installProject(paths) {
-  mkdirSync(paths.project, { recursive: true });
+  safeEnsureDirectory(paths.root, paths.project);
   const created = [];
   for (const [name, body] of readTemplateSet('project')) {
     const target = join(paths.project, name);
@@ -127,7 +128,7 @@ export function installCommands(root, config) {
 
   const actions = [];
   const writeSet = (dir, transform, label) => {
-    mkdirSync(dir, { recursive: true });
+    safeEnsureDirectory(root, dir);
     let written = 0;
     for (const [name, body] of shipped) {
       const { filename, content } = transform(name, body);
@@ -220,7 +221,7 @@ export function installAgents(root, config) {
 
   const actions = [];
   const writeSet = (dir, set, transform, label) => {
-    mkdirSync(dir, { recursive: true });
+    safeEnsureDirectory(root, dir);
     let written = 0;
     for (const [name, body] of set) {
       const { filename, content } = transform(name, body);
@@ -338,4 +339,37 @@ export function agentCatalog() {
 
 export function agentNames() {
   return listMarkdown(templatePaths.agents).map((name) => name.replace(/\.md$/, ''));
+}
+
+/** Every template destination selected by config, for install preflight. */
+export function installOutputPaths(root, config) {
+  const files = [
+    ...listMarkdown(templatePaths.core).map((name) => join(root, '.plumbline', 'core', name)),
+    ...listMarkdown(templatePaths.project).map((name) => join(root, '.plumbline', 'project', name)),
+    join(root, '.plumbline', 'WORKFLOW.md'),
+  ];
+  const commands = listMarkdown(templatePaths.commands);
+  const commandTargets = [
+    ['.plumbline/commands', true, (name) => name],
+    ['.claude/commands', config.tools.claude, (name) => name],
+    ['.cursor/commands', config.tools.cursor, (name) => name],
+    ['.codex/prompts', config.tools.codex, (name) => name],
+    ['.gemini/commands', config.tools.gemini, (name) => name.replace(/\.md$/, '.toml')],
+  ];
+  for (const [directory, enabled, nameOf] of commandTargets) {
+    if (enabled) for (const name of commands) files.push(join(root, directory, nameOf(name)));
+  }
+  const agents = listMarkdown(templatePaths.agents);
+  const spawnable = agents.filter((name) => !/^surface:\s*neutral\s*$/m.test(readTemplate(join(templatePaths.agents, name))));
+  for (const name of agents) files.push(join(root, '.plumbline', 'agents', name));
+  for (const [directory, enabled, extension] of [
+    ['.claude/agents', config.tools.claude, '.md'],
+    ['.gemini/agents', config.tools.gemini, '.md'],
+    ['.cursor/agents', config.tools.cursor, '.md'],
+    ['.codex/agents', config.tools.codex, '.toml'],
+  ]) {
+    if (!enabled) continue;
+    for (const name of spawnable) files.push(join(root, directory, name.replace(/\.md$/, extension)));
+  }
+  return files;
 }

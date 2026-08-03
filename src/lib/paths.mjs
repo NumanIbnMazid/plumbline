@@ -1,8 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PACKAGE_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const verifiedOrigin = globalThis.__PLUMBLINE_VERIFIED_ORIGIN__;
+export const PACKAGE_ROOT = resolve(
+  typeof verifiedOrigin === 'string' ? verifiedOrigin : fileURLToPath(new URL('../..', import.meta.url)),
+);
 export const CONFIG_FILE = 'plumbline.config.json';
 export const HOME_DIR = '.plumbline';
 
@@ -28,11 +31,12 @@ export function findProjectRoot(from = process.cwd()) {
 }
 
 export function projectPaths(root) {
-  const home = join(root, HOME_DIR);
+  const canonicalRoot = existsSync(root) ? realpathSync(root) : resolve(root);
+  const home = join(canonicalRoot, HOME_DIR);
   return {
-    root,
+    root: canonicalRoot,
     home,
-    config: join(root, CONFIG_FILE),
+    config: join(canonicalRoot, CONFIG_FILE),
     core: join(home, 'core'),
     project: join(home, 'project'),
     runs: join(home, 'runs'),

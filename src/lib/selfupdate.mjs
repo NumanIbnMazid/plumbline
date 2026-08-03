@@ -16,7 +16,7 @@ function git(args, { cwd = PACKAGE_ROOT } = {}) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-export function updateStatus() {
+export function updateStatus({ fetch = true } = {}) {
   if (!existsSync(join(PACKAGE_ROOT, '.git'))) {
     return {
       kind: 'not-a-clone',
@@ -36,10 +36,14 @@ export function updateStatus() {
   let behind = 0;
   let ahead = 0;
   let fetched = true;
-  try {
-    git(['fetch', '--quiet']);
-  } catch {
-    // Offline is not an error worth failing on; report what is known locally.
+  if (fetch) {
+    try {
+      git(['fetch', '--quiet']);
+    } catch {
+      // Offline is not an error worth failing on; report what is known locally.
+      fetched = false;
+    }
+  } else {
     fetched = false;
   }
   try {

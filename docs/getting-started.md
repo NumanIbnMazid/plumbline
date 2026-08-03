@@ -28,7 +28,7 @@ If your repository already has an `AGENTS.md`, a `CLAUDE.md`, or tool settings f
 <!-- plumbline:end -->
 ```
 
-The first run appends this block (creating the file if it doesn't exist); later runs replace only the text between the markers, leaving everything else in the file exactly as it was. JSON settings files (`.claude/settings.json`, `.gemini/settings.json`) are merged structurally instead: Plumbline reads the existing JSON, adds its `SessionStart` hook entry only if one isn't already there, and writes the rest of the file back untouched. If one of those JSON files exists but isn't valid JSON, `plumb init` refuses to touch it rather than guess — it reports the file as unmergeable and asks you to fix or move it first.
+The first run appends this block (creating the file if it doesn't exist); later runs replace only the text between the markers, leaving everything else in the file exactly as it was. JSON settings use a narrower lifecycle: Plumbline creates a complete `.claude/settings.local.json` or `.gemini/settings.json` only when that path is missing and Git confirms it is untracked. Every existing settings file is byte-preserved, including malformed JSON, unusual hook shapes, empty containers, foreign entries, and old Plumbline commands. The action and health output report a manual refresh instead of claiming a migration or removal.
 
 Re-running `plumb init` on an already-installed project is a repair operation: `plumbline.config.json` is left alone (reported as `kept (yours)`), and anything already correctly wired reports `unchanged`. Pass `--force` to reset `plumbline.config.json` back to its defaults.
 
@@ -40,7 +40,13 @@ Re-running `plumb init` on an already-installed project is a repair operation: `
 plumb init --dry-run
 ```
 
-It reports every path it would create, update, or leave alone, distinguishes a fresh install from a refresh, and says explicitly when it would *append* a managed block to an existing file rather than replace the block it already owns. It also prints the exact session-hook command it would write, which depends on how Plumbline itself is installed. Nothing is written.
+It reports every path it would create, update, or leave alone, including the exact
+Git-common or non-Git private root, runtime create/reuse/quarantine disposition,
+per-worktree manifest disposition, Claude local settings and exclude action,
+read-only shared-settings state, and Gemini create-or-manual-refresh decision. The plan
+contains the same resolved decisions apply consumes. Computing it creates no
+directory or temporary file, changes no exclude/settings/manifest, and leaves
+all mtimes alone.
 
 ## What each created path is
 
@@ -51,13 +57,19 @@ plumbline.config.json        the switches — yours, never edited by Plumbline i
   project/                   starter rule files — created once, yours forever
   WORKFLOW.md                the workflow manual, managed like core/
   runs/                      one directory per run (created empty)
-  installed.json             manifest: version, rule lists, tool config at last install/upgrade
+  private/                   non-Git-only private runtime/state fallback
 AGENTS.md                    bridge block for any tool that reads AGENTS.md
 CLAUDE.md                    bridge block for Claude Code (if tools.claude)
-.claude/settings.json        SessionStart hook that runs the local plumb context (if tools.claude)
+.claude/settings.local.json  local SessionStart + status-line commands (if tools.claude)
 .cursor/rules/plumbline.mdc  alwaysApply rule bridge for Cursor (if tools.cursor)
-.gemini/settings.json        AGENTS.md pointer + SessionStart hook (if tools.gemini)
+.gemini/settings.json        local AGENTS.md pointer + hook, or tracked/degraded (if tools.gemini)
 ```
+
+In Git repositories, the automatic runtime is outside the worktree at
+`<git-common-dir>/plumbline/runtime/<sha256>/`; fresh invocation copies use
+`<git-common-dir>/plumbline/exec/`, and exact ownership is recorded per
+canonical worktree under `installs/<worktree-hash>/installed.json`. Linked
+worktrees share content objects without sharing ownership records.
 
 See [configuration](configuration.md) for what each `tools.*` switch controls, and [tool integration](tools.md) for what each tool actually does with its file.
 
@@ -115,13 +127,18 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 
 ## Verifying the hook fired
 
-The mechanism, not the bridge file, is what matters. `plumb context` prints a session digest, and for Claude Code and Gemini CLI, `plumb init` wires a `SessionStart` hook that runs it automatically at session start, on resume, and after compaction. The hook deliberately doesn't call `npx` — it tries the locally installed binary first and falls back to whatever `plumb` resolves to on PATH, so a hook that fires on every session start never depends on the network or on resolving a bare package name (see [tool integration](tools.md) for why that matters). To confirm the hook is actually wired rather than just present in a file somewhere:
+The mechanism, not the bridge file, is what matters. `plumb context` prints a session digest, and Claude Code—and Gemini when local workspace wiring is safe—gets a `SessionStart` hook. The automatic bootstrap pins canonical Node, source-origin, private-store, stable-object, digest, and entry identities. It hashes the exact stable bytes while copying them to an unpredictable private execution directory, then imports and awaits only that fresh copy. Missing, extra, changed, symlinked, or non-regular content fails closed before package code runs. The stable object is never the import namespace, and there is no project alias, registry lookup, `npx`, or PATH fallback. See [tool integration](tools.md) for the placeholder shape.
 
 ```bash
 plumb context
 ```
 
-This prints exactly what the hook injects — a `PLUMBLINE GOVERNANCE` banner naming the project, mode, and watchdog state, the list of core and project rule files, and any unfinished runs. Run it on its own to see the digest without starting a tool session.
+This prints the same digest Claude receives as plain text — a `PLUMBLINE GOVERNANCE` banner naming the project, mode, and watchdog state, the list of core and project rule files, and any unfinished runs. Gemini's installed hook instead runs `context --format gemini-hook`, whose stdout is JSON only; the digest is in `hookSpecificOutput.additionalContext`, as Gemini's SessionStart protocol requires. Run plain `plumb context` on its own to inspect the digest without starting a tool session.
+
+The persisted hook is machine-specific. Every teammate must run `plumb init` or
+`plumb upgrade` on each machine, and rerun it after moving or upgrading Node or
+the Plumbline package. If a settings file already exists, refresh its commands
+manually; init and upgrade deliberately preserve it byte-for-byte.
 
 To check the hook wiring itself rather than its output:
 
@@ -129,17 +146,26 @@ To check the hook wiring itself rather than its output:
 plumb doctor
 ```
 
-Under "Tool wiring" this reports, per tool, whether the bridge file is present and whether the `SessionStart` hook is wired — for Claude Code specifically it distinguishes `CLAUDE.md bridged` from `SessionStart hook wired`, so a bridge file with no working hook behind it is visible rather than silently assumed. `plumb check` also flags a missing Claude Code hook as a warning (`Claude Code SessionStart hook is not wired, so the digest is not injected automatically`), with `plumb init` as the fix.
+Under "Tool wiring" this reports, per tool, whether the bridge file is present
+and whether the exact parsed `hooks.SessionStart` entry matches the validated
+private manifest and runtime. A status line or guard containing the same marker
+cannot make a missing hook healthy. Claude's shared settings must also contain
+no authenticated stale hook. Gemini reports the analogous local health or an
+explicit tracked-settings degraded state.
 
 The most direct check: open a fresh Claude Code (or Gemini CLI) session in the repository and confirm the `PLUMBLINE GOVERNANCE` banner appears before you've typed anything. Cursor and any AGENTS.md-only tool (Codex CLI, Kimi) have no hook to verify this way — see [tool integration](tools.md) for what "governed" means for those.
 
 ## Troubleshooting
 
-- **`<file> is not valid JSON, so it cannot be merged safely.`** — `plumb init` found an existing `.claude/settings.json` or `.gemini/settings.json` it couldn't parse. Fix or move the file, then rerun; nothing else was skipped because of it.
+- **`existing settings preserved; manual refresh required`** — the Claude or Gemini settings path already exists. Plumbline left its exact bytes alone; update or remove it yourself if you want the current automatic command published on the next run.
 - **`no governance installed here yet — run "plumb init" first`** — `plumb dash` (or `plumb upgrade`) couldn't find `plumbline.config.json` at the resolved project root. Confirm you're inside the same repository `plumb init` was run in.
 - **`plumb check` reports a warning instead of `OK`** — every warning it prints comes with a `fix:` line naming the exact command to run next; there's no need to guess.
 - **Nothing was created where you expected** — `plumb init` installs at the repository root it finds by walking up from the current directory, not necessarily the directory you ran it from. See [What each created path is](#what-each-created-path-is) above.
-- **`plumb: command not found`** — the `plumb` binary is only on `PATH` if it's installed globally or as a project dependency with `node_modules/.bin` on `PATH`. Use `plumb <command>` until then.
+- **`plumb: command not found`** — this affects interactive/manual commands;
+  automatic hooks never resolve `plumb` from PATH. Repair the link/PATH entry,
+  or invoke the installed script explicitly as `node /absolute/path/to/plumbline/bin/plumb.mjs <command>`,
+  then rerun `plumb init` (or that same absolute script with `init`) to refresh
+  the automatic paths.
 
 ## Confirming what you have installed
 
@@ -147,11 +173,24 @@ The most direct check: open a fresh Claude Code (or Gemini CLI) session in the r
 plumb version
 ```
 
-prints the installed CLI's own version — the same value that lands in a fresh `plumbline.config.json`'s `plumbline` field and in `.plumbline/installed.json` after `plumb init`. Useful for confirming which version a later `git diff` on `.plumbline/core/` actually corresponds to.
+prints the installed CLI's own version — the same value that lands in a fresh `plumbline.config.json` and the private per-worktree manifest after `plumb init`. Useful for confirming which version a later `git diff` on `.plumbline/core/` actually corresponds to.
 
 ## Committing what's installed
 
-`.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`, `.plumbline/installed.json`, and `plumbline.config.json` are ordinary files — commit them along with everything else `plumb init` wrote. The one exception is `.plumbline/runs/`, which `.gitignore` excludes by default: run state is local evidence, not shared history, even in a repository that governs itself with Plumbline.
+Commit `.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`,
+`plumbline.config.json`, and the shared bridge files. Do not commit
+`.claude/settings.local.json` or an untracked locally wired
+`.gemini/settings.json`; `init` adds them to Git's local `info/exclude` without
+changing `.gitignore` or the index. The Git private runtime/manifest is already
+outside the worktree. Any pre-existing local settings file is preserved and
+reported for manual refresh; a tracked missing path also receives no machine
+command. Outside Git, `.plumbline/private/` is local state.
+
+An older `.plumbline/installed.json` is legacy state. A coherent **untracked**
+one can authenticate the first migration, after which it is left inert. A
+tracked legacy file is never read as authority—even if coherent—and is not
+rewritten, removed, or untracked automatically. Review and remove/untrack it on
+your own schedule; the new private manifest does not depend on it.
 
 ## Next
 

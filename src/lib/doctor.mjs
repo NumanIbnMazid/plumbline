@@ -1,14 +1,14 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { describeMode } from './modes.mjs';
 import { describeLock } from './lock.mjs';
 import { orchestrationCheck } from './hierarchy.mjs';
 import { wiredHooks } from './hooks.mjs';
 import { tierStatus } from './routing.mjs';
-import { HOOK_MARKER } from './bridges.mjs';
+import { automaticWiringHealth } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
 import { HOME_DIR, PACKAGE_ROOT, packageVersion } from './paths.mjs';
-import { readInstalledManifest } from './install.mjs';
+import { readInstallDisposition, readInstalledManifest } from './install.mjs';
 import { listRuns } from './runs.mjs';
 import { agentNames, commandNames } from './rules.mjs';
 import { updateStatus } from './selfupdate.mjs';
@@ -50,7 +50,7 @@ function supervisorLine(run) {
   ];
 }
 
-export function doctor(paths, config) {
+export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
   const sections = [];
   const { findings, surface } = checkInstall(paths, config);
 
@@ -73,6 +73,8 @@ export function doctor(paths, config) {
   });
 
   const installed = readInstalledManifest(paths);
+  const installState = readInstallDisposition(paths);
+  const wiring = automaticWiringHealth(paths.root, { ownershipState: installState });
   sections.push({
     title: 'Installation',
     lines: [
@@ -83,8 +85,14 @@ export function doctor(paths, config) {
         ? installed.plumbline === packageVersion()
           ? `installed layer matches this CLI (${installed.plumbline})`
           : `installed layer is ${installed.plumbline}, CLI is ${packageVersion()} — run "plumb upgrade"`
-        : 'no install manifest — run "plumb init"',
-      updateLine(),
+        : installState.status === 'tracked-legacy'
+          ? 'tracked legacy manifest ignored — run "plumb init" to create private ownership state'
+          : installState.status === 'invalid'
+            ? `private install state invalid (${installState.reason}) — run "plumb init"`
+            : installState.status === 'unknown'
+              ? `private install state unavailable (${installState.reason}) — repair Git access before init`
+            : 'no private install manifest — run "plumb init"',
+      updateLine(readUpdate),
     ],
   });
 
@@ -94,7 +102,7 @@ export function doctor(paths, config) {
       toolLines.push(`${tool}: disabled in config`);
       continue;
     }
-    toolLines.push(`${tool}: ${toolStatus(paths.root, tool)}`);
+    toolLines.push(`${tool}: ${toolStatus(paths.root, tool, wiring)}`);
   }
   const commands = commandNames();
   if (commands.length > 0) {
@@ -182,19 +190,17 @@ export function doctor(paths, config) {
   };
 }
 
-function updateLine() {
-  const status = updateStatus();
+function updateLine(readUpdate) {
+  const status = readUpdate();
   if (status.kind !== 'clone') return 'self-update: not a git clone, so "plumb update" does not apply here';
   if (status.behind > 0) return `self-update: ${status.behind} update(s) available — run "plumb update"`;
   return `self-update: current (${status.branch})${status.dirty ? ', but the clone has uncommitted changes' : ''}`;
 }
 
-function toolStatus(root, tool) {
+function toolStatus(root, tool, wiring) {
   if (tool === 'claude') {
-    const settings = join(root, '.claude', 'settings.json');
     const bridged = existsSync(join(root, 'CLAUDE.md'));
-    const hooked = existsSync(settings) && readFileSync(settings, 'utf8').includes(HOOK_MARKER);
-    return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${hooked ? 'SessionStart hook wired' : 'hook NOT wired (run "plumb init")'}`;
+    return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${wiring.claude.state}`;
   }
   if (tool === 'cursor') {
     return existsSync(join(root, '.cursor', 'rules', 'plumbline.mdc'))
@@ -202,9 +208,7 @@ function toolStatus(root, tool) {
       : 'rule missing (run "plumb init")';
   }
   if (tool === 'gemini') {
-    return existsSync(join(root, '.gemini', 'settings.json'))
-      ? 'settings point at AGENTS.md'
-      : 'settings missing (run "plumb init")';
+    return wiring.gemini.state;
   }
   return existsSync(join(root, 'AGENTS.md')) ? 'AGENTS.md present' : 'AGENTS.md missing';
 }

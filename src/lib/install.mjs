@@ -1,189 +1,455 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { BEGIN, bridgeBlock, contextCommand, upsertBlock, wireClaude, wireCursor, wireGemini } from './bridges.mjs';
+import {
+  BEGIN,
+  automaticCommands,
+  bridgeBlock,
+  claudeWiringDisposition,
+  geminiWiringDisposition,
+  upsertBlock,
+  wireCursor,
+} from './bridges.mjs';
 import { defaultConfig, readConfig, writeConfig } from './config.mjs';
 import { HOME_DIR, packageVersion, projectPaths } from './paths.mjs';
+import {
+  buildPrivateManifest,
+  appendLocalExcludes,
+  gitTrackingState,
+  planLocalExcludes,
+  privateLayout,
+  readOwnershipState,
+  writePrivateManifest,
+} from './private-state.mjs';
 import { recordProject } from './registry.mjs';
-import { agentNames, commandNames, coreDrift, installAgents, installCommands, installCore, installProject, listMarkdown, readTemplate, readTemplateSet, ruleSurface } from './rules.mjs';
+import { runtimeDisposition } from './runtime-integrity.mjs';
+import {
+  inspectSafePath,
+  preflightSafePaths,
+  publicationConflict,
+  restoreFileSnapshot,
+  safeExclusiveCreate,
+  safeEnsureDirectory,
+  safeReadFile,
+} from './safe-fs.mjs';
+import {
+  agentNames,
+  commandNames,
+  coreDrift,
+  installAgents,
+  installCommands,
+  installCore,
+  installOutputPaths,
+  installProject,
+  listMarkdown,
+  readTemplate,
+  readTemplateSet,
+  ruleSurface,
+} from './rules.mjs';
 
-/**
- * Report what `install` would do, touching nothing.
- *
- * `init` writes to files the owner may care about — root bridges and tool
- * settings. It is merge-safe and tested, but "trust me" is a poor answer for
- * someone about to run it against a repository they maintain, so the same
- * decisions are reported without side effects.
- */
-export function planInstall(root, { force = false } = {}) {
+function rootFile(root, name) {
+  return join(root, ...name.split('/'));
+}
+
+function preflight(root, config, layout, identity) {
+  const projectFiles = [
+    rootFile(root, 'plumbline.config.json'),
+    rootFile(root, '.plumbline/installed.json'),
+    rootFile(root, 'AGENTS.md'),
+    ...(config.tools.claude ? [
+      rootFile(root, 'CLAUDE.md'),
+      rootFile(root, '.claude/settings.local.json'),
+      rootFile(root, '.claude/settings.json'),
+    ] : []),
+    ...(config.tools.cursor ? [rootFile(root, '.cursor/rules/plumbline.mdc')] : []),
+    ...(config.tools.gemini ? [rootFile(root, '.gemini/settings.json')] : []),
+    ...installOutputPaths(root, config),
+  ];
+  preflightSafePaths(root, projectFiles.map((path) => ({ path, final: 'file' })));
+  preflightSafePaths(layout.privateAnchor, [
+    { path: layout.storeRoot, final: 'directory' },
+    { path: layout.runtimeRoot, final: 'directory' },
+    { path: layout.execRoot, final: 'directory' },
+    { path: layout.installsRoot, final: 'directory' },
+    { path: layout.manifestPath, final: 'file' },
+    { path: identity.packageRoot, final: 'directory' },
+    ...(layout.excludePath ? [{ path: layout.excludePath, final: 'file' }] : []),
+  ]);
+}
+
+function configForPlan(root, force) {
   const paths = projectPaths(root);
-  const fresh = !existsSync(paths.config);
-  const actions = [];
+  const inspected = inspectSafePath(root, paths.config, { final: 'file' });
+  const fresh = !inspected.exists;
+  const config = fresh || force ? defaultConfig(basename(root)) : readConfig(paths.config);
+  return { paths, fresh, config };
+}
 
-  actions.push({
-    item: 'plumbline.config.json',
-    action: fresh ? 'would create' : force ? 'would reset' : 'would keep (yours)',
+function prospectiveSurface(paths) {
+  const core = [...readTemplateSet('core').keys()];
+  const project = [...new Set([...listMarkdown(paths.project), ...readTemplateSet('project').keys()])].sort();
+  return { core, project, coreCount: core.length, projectCount: project.length };
+}
+
+function manifestDisposition(ownership, manifest) {
+  if (ownership.status !== 'valid' || ownership.source !== 'private') {
+    return ownership.source === 'private' ? 'updated' : 'created';
+  }
+  return JSON.stringify(ownership.manifest) === JSON.stringify(manifest) ? 'unchanged' : 'updated';
+}
+
+function planAutomaticWiring(root, { config, ownership, commandOptions = {}, layout = privateLayout(root) }) {
+  const wiring = {
+    claude: config.tools.claude
+      ? claudeWiringDisposition(root, { guard: config.guard === 'on', commandOptions, ownership })
+      : null,
+    gemini: config.tools.gemini ? geminiWiringDisposition(root, { commandOptions, ownership }) : null,
+  };
+  const excludePaths = [
+    ...(wiring.claude?.local.publish ? ['.claude/settings.local.json'] : []),
+    ...(wiring.gemini?.publish ? ['.gemini/settings.json'] : []),
+  ];
+  return { wiring, excludes: planLocalExcludes(root, excludePaths), layout };
+}
+
+function automaticActionEntries(layout, wiring, excludes) {
+  const actions = [];
+  if (wiring.claude) {
+    const exclude = excludes.entries.find((entry) => entry.path === '.claude/settings.local.json');
+    actions.push({
+      item: layout.excludePath ?? '.claude/settings.local.json',
+      action: exclude
+        ? `${exclude.action} Claude local exclude`
+        : wiring.claude.workspace.tracked
+        ? 'not-applicable (tracked Claude local settings)'
+        : 'not-applicable (existing Claude settings preserved)',
+    });
+    actions.push(...wiring.claude.actions);
+  }
+  if (wiring.gemini) {
+    const exclude = excludes.entries.find((entry) => entry.path === '.gemini/settings.json');
+    actions.push({
+      item: layout.excludePath ?? '.gemini/settings.json',
+      action: exclude
+        ? `${exclude.action} Gemini local exclude`
+        : wiring.gemini.workspace.tracked
+        ? 'not-applicable (tracked Gemini settings)'
+        : 'not-applicable (existing Gemini settings preserved)',
+    });
+    actions.push({
+      item: '.gemini/settings.json',
+      action: wiring.gemini.action,
+    });
+  }
+  return actions;
+}
+
+function terminalTrackingError(file, state, compensationError) {
+  const detail = compensationError
+    ? 'Exact worktree compensation was unsafe, so concurrent bytes were preserved.'
+    : 'The exclusively created worktree file was removed by exact compensation.';
+  const error = new Error(
+    `Git tracking became ${state} after Plumbline published ${file}. ${detail} `
+    + 'The Git index was not changed; inspect both the worktree and Git index before retrying. No private manifest was published.',
+  );
+  error.code = 'PLUMBLINE_TRACKING_CHANGED';
+  error.path = file;
+  if (compensationError) error.cause = compensationError;
+  return error;
+}
+
+function prePublicationTrackingError(file, reason) {
+  const error = new Error(
+    `${reason ?? `Git tracking state is unknown for ${file}; refusing machine-local mutation.`} `
+    + 'No settings were published and no private manifest was published.',
+  );
+  error.code = 'PLUMBLINE_GIT_TRACKING_UNKNOWN';
+  error.path = file;
+  return error;
+}
+
+function assertExactExcludes(plan) {
+  if (!plan.layout.excludePath || plan.paths.length === 0) return;
+  const current = safeReadFile(plan.layout.privateAnchor, plan.layout.excludePath, { encoding: 'utf8' });
+  const lines = current.split(/\r?\n/);
+  const missing = plan.paths.filter((path) => !lines.includes(path));
+  if (missing.length > 0) {
+    throw publicationConflict(
+      plan.layout.excludePath,
+      `exact local exclude missing before settings publication (${missing.join(', ')})`,
+    );
+  }
+}
+
+function publishSettings(root, disposition, workspace, relativeTarget, { attempt, barrier }) {
+  barrier?.('before-publication', { attempt, relativeTarget });
+  const beforeTracking = gitTrackingState(root, workspace.path, { layout: workspace.layout });
+  if (beforeTracking.state === 'unknown') {
+    throw prePublicationTrackingError(workspace.path, beforeTracking.reason);
+  }
+  if (beforeTracking.state === 'tracked') {
+    throw Object.assign(new Error(`Git tracking became ${beforeTracking.state} before publication: ${workspace.path}`), {
+      code: 'PLUMBLINE_PUBLICATION_CONFLICT', path: workspace.path,
+    });
+  }
+  const result = safeExclusiveCreate(
+    root,
+    disposition.file,
+    `${JSON.stringify(disposition.next, null, 2)}\n`,
+    { beforePublish: () => barrier?.('at-exclusive-publication', { attempt, relativeTarget }) },
+  );
+  barrier?.('after-settings-publication-before-tracking-postcheck', { attempt, relativeTarget });
+  const afterTracking = gitTrackingState(root, workspace.path, { layout: workspace.layout });
+  if (afterTracking.state === 'untracked') return result;
+  let compensationError;
+  try {
+    restoreFileSnapshot(root, disposition.file, result.snapshot, disposition.snapshot);
+  } catch (error) {
+    compensationError = error;
+  }
+  throw terminalTrackingError(disposition.file, afterTracking.state, compensationError);
+}
+
+function mergeExcludeEntries(previous, current) {
+  const merged = new Map(previous.map((entry) => [entry.path, entry]));
+  for (const entry of current) merged.set(entry.path, entry);
+  return [...merged.values()];
+}
+
+/** Append exclusions, then exclusively publish only settings paths still missing. */
+export function applyAutomaticWiring(root, specification, { maxAttempts = 2, barrier } = {}) {
+  let excludeEntries = [];
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const planned = planAutomaticWiring(root, specification);
+    barrier?.('after-plan-before-publication', { attempt, relativeTarget: '*', planned });
+    try {
+      const excludes = appendLocalExcludes(planned.excludes, {
+        beforeAppend: () => barrier?.('before-exclude-append', {
+          attempt, relativeTarget: '.git/info/exclude',
+        }),
+        beforePublish: () => barrier?.('before-exclude-publication', {
+          attempt, relativeTarget: '.git/info/exclude',
+        }),
+      });
+      excludeEntries = mergeExcludeEntries(excludeEntries, excludes.entries);
+      assertExactExcludes(planned.excludes);
+
+      if (planned.wiring.claude?.local.publish) {
+        publishSettings(
+          root,
+          planned.wiring.claude.local,
+          planned.wiring.claude.workspace,
+          '.claude/settings.local.json',
+          { attempt, barrier },
+        );
+      }
+      if (planned.wiring.gemini?.publish) {
+        publishSettings(
+          root,
+          planned.wiring.gemini,
+          planned.wiring.gemini.workspace,
+          '.gemini/settings.json',
+          { attempt, barrier },
+        );
+      }
+      const actualExcludes = { ...planned.excludes, entries: excludeEntries };
+      return {
+        ...planned,
+        excludes: actualExcludes,
+        actions: automaticActionEntries(planned.layout, planned.wiring, actualExcludes),
+        attempt,
+      };
+    } catch (error) {
+      if (error?.code !== 'PLUMBLINE_PUBLICATION_CONFLICT') throw error;
+      if (attempt === maxAttempts) {
+        const exhausted = new Error(
+          `automatic settings publication did not converge after ${attempt} attempt(s); no private manifest was published`,
+        );
+        exhausted.code = 'PLUMBLINE_CONCURRENT_CHANGE';
+        exhausted.cause = error;
+        throw exhausted;
+      }
+    }
+  }
+  throw new Error('automatic settings publication retry loop ended unexpectedly');
+}
+
+/** The one read-only decision model consumed by dry-run and apply. */
+export function planInstall(root, { force = false, sourceRoot } = {}) {
+  const canonicalRoot = privateLayout(root).projectRoot;
+  const { paths, fresh, config } = configForPlan(canonicalRoot, force);
+  const layout = privateLayout(canonicalRoot);
+  const ownership = readOwnershipState(canonicalRoot);
+  if (ownership.status === 'unknown') throw new Error(ownership.reason ?? 'installation ownership is unknown; refusing mutation');
+  const commands = automaticCommands(canonicalRoot, { layout, sourceRoot });
+  preflight(canonicalRoot, config, layout, commands.identity);
+  const commandSet = {
+    claudeContext: commands.claudeContext,
+    geminiContext: commands.geminiContext,
+    statusLine: commands.statusLine,
+    guards: commands.guards,
+  };
+  const installedAt = ownership.status === 'valid' && ownership.source === 'private'
+    ? ownership.manifest.installedAt
+    : new Date().toISOString();
+  const manifest = buildPrivateManifest(canonicalRoot, {
+    config,
+    surface: prospectiveSurface(paths),
+    identity: commands.identity,
+    commands: commandSet,
+    installedAt,
   });
+  const manifestAction = manifestDisposition(ownership, manifest);
+  const { wiring, excludes } = planAutomaticWiring(canonicalRoot, {
+    config, ownership, commandOptions: { identity: commands.identity }, layout,
+  });
+  const actions = [];
+  actions.push({ item: 'plumbline.config.json', action: fresh ? 'would create' : force ? 'would reset' : 'would keep (yours)' });
+  actions.push({ item: layout.storeRoot, action: `selected ${layout.kind} private root` });
+  const runtime = runtimeDisposition(commands.identity);
+  actions.push({ item: commands.identity.packageRoot, action: runtime.action });
+  actions.push({ item: layout.manifestPath, action: manifestAction });
+  if (ownership.status === 'tracked-legacy') {
+    actions.push({ item: layout.legacyManifestPath, action: 'ignored (tracked legacy is not ownership authority)' });
+  }
 
   const shipped = readTemplateSet('core');
   for (const [name, body] of shipped) {
     const target = join(paths.core, name);
-    const current = existsSync(target) ? readTemplate(target) : null;
+    const current = inspectSafePath(canonicalRoot, target, { final: 'file' }).exists ? readTemplate(target) : null;
     if (current === null) actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'would add' });
     else if (current !== body) actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'would update' });
   }
-  for (const name of listMarkdown(paths.core)) {
-    if (!shipped.has(name)) {
-      actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'retired (yours to delete)' });
-    }
-  }
-
+  for (const name of listMarkdown(paths.core)) if (!shipped.has(name)) actions.push({ item: `${HOME_DIR}/core/${name}`, action: 'retired (yours to delete)' });
   for (const name of readTemplateSet('project').keys()) {
-    if (!existsSync(join(paths.project, name))) {
-      actions.push({ item: `${HOME_DIR}/project/${name}`, action: 'would create' });
-    } else {
-      actions.push({ item: `${HOME_DIR}/project/${name}`, action: 'would keep (yours)' });
-    }
+    const exists = inspectSafePath(canonicalRoot, join(paths.project, name), { final: 'file' }).exists;
+    actions.push({ item: `${HOME_DIR}/project/${name}`, action: exists ? 'would keep (yours)' : 'would create' });
   }
 
-  const config = fresh ? defaultConfig(basename(root)) : readConfig(paths.config);
-  const bridges = [['AGENTS.md', true], ['CLAUDE.md', config.tools.claude]];
-  for (const [file, enabled] of bridges) {
+  for (const [file, enabled] of [['AGENTS.md', true], ['CLAUDE.md', config.tools.claude]]) {
     if (!enabled) continue;
-    const full = join(root, file);
-    if (!existsSync(full)) actions.push({ item: file, action: 'would create' });
-    else if (readFileSync(full, 'utf8').includes(BEGIN)) {
-      actions.push({ item: file, action: 'would replace only its managed block' });
-    } else {
-      actions.push({ item: file, action: 'would append a managed block, keeping your content' });
-    }
+    const full = join(canonicalRoot, file);
+    const current = safeReadFile(canonicalRoot, full, { encoding: 'utf8', missingValue: null });
+    if (current === null) actions.push({ item: file, action: 'would create' });
+    else if (current.includes(BEGIN)) actions.push({ item: file, action: 'would replace only its managed block' });
+    else actions.push({ item: file, action: 'would append a managed block, keeping your content' });
   }
-  if (config.tools.claude) {
-    actions.push({ item: '.claude/settings.json', action: 'would merge a SessionStart hook' });
+  if (config.tools.claude) actions.push(...automaticActionEntries(layout, { claude: wiring.claude, gemini: null }, excludes));
+  if (config.tools.cursor) actions.push({ item: '.cursor/rules/plumbline.mdc', action: 'would write (managed file)' });
+  if (config.tools.gemini) actions.push(...automaticActionEntries(layout, { claude: null, gemini: wiring.gemini }, excludes));
+  const commandNamesList = commandNames();
+  if (commandNamesList.length > 0) {
+    if (config.tools.claude) actions.push({ item: `.claude/commands/ (${commandNamesList.length} files)`, action: 'would write (managed)' });
+    if (config.tools.cursor) actions.push({ item: `.cursor/commands/ (${commandNamesList.length} files)`, action: 'would write (managed)' });
   }
-  if (config.tools.cursor) {
-    actions.push({ item: '.cursor/rules/plumbline.mdc', action: 'would write (managed file)' });
-  }
-  if (config.tools.gemini) {
-    actions.push({ item: '.gemini/settings.json', action: 'would merge context and hook' });
-  }
-
-  const commands = commandNames();
-  if (commands.length > 0) {
-    if (config.tools.claude) actions.push({ item: `.claude/commands/ (${commands.length} files)`, action: 'would write (managed)' });
-    if (config.tools.cursor) actions.push({ item: `.cursor/commands/ (${commands.length} files)`, action: 'would write (managed)' });
-  }
-  return { paths, config, actions, fresh, hookCommand: contextCommand(root), commands };
+  return {
+    paths, config, actions, fresh,
+    hookCommand: commands.claudeContext,
+    commands: commandNamesList,
+    layout, ownership, runtime, identity: commands.identity,
+    wiring, excludes, manifest, manifestAction,
+  };
 }
 
-export function install(root, { force = false } = {}) {
-  const paths = projectPaths(root);
+function apply(root, { force = false, sourceRoot, barrier, maxAttempts } = {}) {
+  const plan = planInstall(root, { force, sourceRoot });
+  const { paths, fresh, config, layout } = plan;
   const actions = [];
-  const fresh = !existsSync(paths.config);
-
-  mkdirSync(paths.home, { recursive: true });
-  mkdirSync(paths.runs, { recursive: true });
-
+  safeEnsureDirectory(root, paths.home);
+  safeEnsureDirectory(root, paths.runs);
   if (fresh || force) {
-    const config = defaultConfig(basename(root));
-    writeConfig(paths.config, config);
+    writeConfig(paths.config, defaultConfig(basename(root)), { root });
     actions.push({ item: 'plumbline.config.json', action: fresh ? 'created' : 'reset' });
-  } else {
-    actions.push({ item: 'plumbline.config.json', action: 'kept (yours)' });
-  }
+  } else actions.push({ item: 'plumbline.config.json', action: 'kept (yours)' });
 
   const core = installCore(paths);
   for (const entry of core.written) actions.push({ item: `${HOME_DIR}/core/${entry.name}`, action: entry.action });
   const created = installProject(paths);
   for (const name of created) actions.push({ item: `${HOME_DIR}/project/${name}`, action: 'created' });
-  if (created.length === 0) actions.push({ item: `${HOME_DIR}/project/`, action: 'kept (yours)' });
+  if (!created.length) actions.push({ item: `${HOME_DIR}/project/`, action: 'kept (yours)' });
 
-  const config = readConfig(paths.config);
-  actions.push(...wireTools(root, config));
-
-  writeInstalledManifest(paths, config);
-  // Remember this project so "plumb update --all" can reach it later; without
-  // a registry, updating the tool leaves every other project on old rules.
-  recordProject(root, { name: config.projectName, version: packageVersion() });
-  return { paths, config, actions, fresh, drift: coreDrift(paths), surface: ruleSurface(paths) };
+  const currentConfig = readConfig(paths.config);
+  const commands = automaticCommands(root, { layout, materialize: true, sourceRoot });
+  if (commands.identity.publicationAction !== plan.runtime.action) {
+    throw new Error(`private runtime changed after planning (${plan.runtime.action} -> ${commands.identity.publicationAction}); rerun init`);
+  }
+  actions.push({ item: commands.identity.packageRoot, action: commands.identity.publicationAction });
+  const automatic = applyAutomaticWiring(root, {
+    config: currentConfig,
+    ownership: plan.ownership,
+    commandOptions: { identity: commands.identity },
+    layout,
+  }, { barrier, maxAttempts });
+  actions.push(...staticToolActions(root, currentConfig));
+  actions.push(...automatic.actions);
+  actions.push(...installCommands(root, currentConfig));
+  actions.push(...installAgents(root, currentConfig));
+  const surface = ruleSurface(paths);
+  if (JSON.stringify(surface) !== JSON.stringify({
+    core: plan.manifest.core,
+    project: plan.manifest.project,
+    coreCount: plan.manifest.core.length,
+    projectCount: plan.manifest.project.length,
+  })) throw new Error('installed rule surface differed from the preflight plan');
+  const manifest = plan.manifest;
+  const manifestWrite = writePrivateManifest(root, manifest);
+  if (manifestWrite !== plan.manifestAction) {
+    throw new Error(`private manifest changed after planning (${plan.manifestAction} -> ${manifestWrite}); rerun init`);
+  }
+  actions.push({ item: layout.manifestPath, action: manifestWrite });
+  recordProject(root, { name: currentConfig.projectName, version: packageVersion() });
+  return { plan, paths, config: currentConfig, actions, fresh, drift: coreDrift(paths), surface, manifest, automatic };
 }
 
-export function wireTools(root, config) {
+export function install(root, options = {}) {
+  return apply(privateLayout(root).projectRoot, options);
+}
+
+function staticToolActions(root, config) {
   const actions = [];
   const block = bridgeBlock({ home: HOME_DIR, tool: 'agents' });
-  actions.push({ item: 'AGENTS.md', action: upsertBlock(join(root, 'AGENTS.md'), block) });
-
+  actions.push({ item: 'AGENTS.md', action: upsertBlock(join(root, 'AGENTS.md'), block, { root }) });
   if (config.tools.claude) {
-    actions.push({
-      item: 'CLAUDE.md',
-      action: upsertBlock(join(root, 'CLAUDE.md'), bridgeBlock({ home: HOME_DIR, tool: 'claude' })),
-    });
-    actions.push({ item: '.claude/settings.json', action: wireClaude(root, { guard: config.guard === 'on' }) });
+    actions.push({ item: 'CLAUDE.md', action: upsertBlock(join(root, 'CLAUDE.md'), bridgeBlock({ home: HOME_DIR, tool: 'claude' }), { root }) });
   }
-  if (config.tools.cursor) {
-    actions.push({ item: '.cursor/rules/plumbline.mdc', action: wireCursor(root, HOME_DIR) });
-  }
-  if (config.tools.gemini) {
-    actions.push({ item: '.gemini/settings.json', action: wireGemini(root) });
-  }
-  actions.push(...installCommands(root, config));
-  actions.push(...installAgents(root, config));
-  // Codex CLI and Kimi read AGENTS.md natively, so they need no extra file.
+  if (config.tools.cursor) actions.push({ item: '.cursor/rules/plumbline.mdc', action: wireCursor(root, HOME_DIR) });
   return actions;
 }
 
-function writeInstalledManifest(paths, config) {
-  const surface = ruleSurface(paths);
-  writeFileSync(
-    paths.manifest,
-    `${JSON.stringify(
-      {
-        plumbline: packageVersion(),
-        installedAt: new Date().toISOString(),
-        core: surface.core,
-        project: surface.project,
-        tools: config.tools,
-      },
-      null,
-      2,
-    )}\n`,
-  );
+export function wireTools(root, config, { ownership, previousCommands = ownership, commandOptions = {}, layout = privateLayout(root) } = {}) {
+  const trusted = ownership ?? previousCommands;
+  const automatic = applyAutomaticWiring(root, { config, ownership: trusted, commandOptions, layout });
+  const actions = staticToolActions(root, config);
+  actions.push(...automatic.actions);
+  actions.push(...installCommands(root, config));
+  actions.push(...installAgents(root, config));
+  return actions;
 }
 
-export function readInstalledManifest(paths) {
-  if (!existsSync(paths.manifest)) return null;
+export function readInstallDisposition(pathsOrRoot, options) {
+  const root = typeof pathsOrRoot === 'string' ? pathsOrRoot : pathsOrRoot.root;
   try {
-    return JSON.parse(readFileSync(paths.manifest, 'utf8'));
-  } catch {
-    return null;
+    return readOwnershipState(root, options);
+  } catch (error) {
+    return { status: 'unknown', source: 'none', reason: error.message };
   }
 }
 
-/**
- * Upgrade replaces the managed layer and rewires tool entrypoints. It never
- * touches `project/` or `plumbline.config.json`, which is the whole reason the
- * two layers are separate directories.
- */
-export function upgrade(root) {
-  const paths = projectPaths(root);
-  if (!existsSync(paths.config)) {
+export function readInstalledManifest(pathsOrRoot) {
+  const state = readInstallDisposition(pathsOrRoot);
+  return state.status === 'valid' && state.source === 'private' ? state.manifest : null;
+}
+
+export function upgrade(root, options = {}) {
+  const canonical = privateLayout(root).projectRoot;
+  const paths = projectPaths(canonical);
+  if (!inspectSafePath(canonical, paths.config, { final: 'file' }).exists) {
     throw new Error('nothing to upgrade here — run "plumb init" first');
   }
-  const before = readInstalledManifest(paths);
-  const config = readConfig(paths.config);
-  const core = installCore(paths);
-  const created = installProject(paths);
-  const actions = [
-    ...core.written.map((entry) => ({ item: `${HOME_DIR}/core/${entry.name}`, action: entry.action })),
-    ...core.removed.map((name) => ({ item: `${HOME_DIR}/core/${name}`, action: 'retired (delete it)' })),
-    ...created.map((name) => ({ item: `${HOME_DIR}/project/${name}`, action: 'created' })),
-    ...wireTools(root, config),
-  ];
-  writeInstalledManifest(paths, config);
-  recordProject(root, { name: config.projectName, version: packageVersion() });
+  const before = readOwnershipState(canonical);
+  const result = apply(canonical, options);
   return {
-    from: before?.plumbline ?? 'unknown',
+    from: before.status === 'valid' ? before.manifest?.plumbline ?? 'legacy' : 'unknown',
     to: packageVersion(),
-    actions,
-    unchanged: actions.every((entry) => entry.action === 'unchanged'),
+    actions: result.actions,
+    unchanged: result.actions.every((entry) => ['unchanged', 'kept (yours)', 'reuse'].includes(entry.action)),
   };
 }

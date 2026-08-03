@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
+import { safeAtomicWrite } from './safe-fs.mjs';
 
 /**
  * What Plumbline may never write.
@@ -20,7 +21,6 @@ export const MANAGED = [
   '.plumbline/core/',
   '.plumbline/WORKFLOW.md',
   '.plumbline/commands/',
-  '.plumbline/installed.json',
 ];
 
 /**
@@ -79,7 +79,7 @@ export function guardedWrite(root, file, content) {
   if (!verdict.ok) {
     throw new Error(`refusing to write ${normalise(root, file)}: ${verdict.why}`);
   }
-  writeFileSync(file, content);
+  safeAtomicWrite(root, file, content);
   return verdict.seeding ? 'seeded' : 'written';
 }
 

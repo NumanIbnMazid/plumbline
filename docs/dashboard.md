@@ -97,7 +97,13 @@ The shape the page is built from:
 }
 ```
 
-`version.upgradeAvailable` compares `.plumbline/installed.json`'s recorded version against the running CLI's own version — the same comparison `plumb doctor` reports as `installed layer is X, CLI is Y — run "plumb upgrade"`. `stats.runs7d`, `spendUsd7d`, and `gatePassRate` are windowed to the last 7 days; `attentionOpen` (how many runs currently have something open for the owner) is counted across all runs, not just recent ones.
+`version.upgradeAvailable` compares the semantically validated private
+per-worktree manifest's version against the running CLI, using the same source as
+`plumb doctor`. Missing, invalid, or tracked-legacy state is not accepted as a
+version claim. In Git the manifest lives below the common metadata directory;
+outside Git it lives under `.plumbline/private/`. `stats.runs7d`, `spendUsd7d`,
+and `gatePassRate` are windowed to the last 7 days; `attentionOpen` counts open
+owner attention across all runs.
 
 `docs` titles are derived mechanically from filenames: the numeric prefix and `.md` extension are stripped, dashes become spaces, and the first letter is capitalized; project rule titles get a "Project — " prefix.
 
