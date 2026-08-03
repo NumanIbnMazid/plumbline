@@ -29,5 +29,14 @@ export function parseStamp(text) {
   if (!match) return null;
   const [, y, mo, d, h, mi, s] = match.map(Number);
   const date = new Date(y, mo - 1, d, h, mi, s);
-  return Number.isNaN(date.getTime()) ? null : date.getTime();
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== y ||
+    date.getMonth() !== mo - 1 ||
+    date.getDate() !== d ||
+    date.getHours() !== h ||
+    date.getMinutes() !== mi ||
+    date.getSeconds() !== s
+  ) return null;
+  return date.getTime();
 }

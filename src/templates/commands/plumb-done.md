@@ -9,37 +9,20 @@ finished. This command records evidence, it does not manufacture it.
    If anything remains under **Not started** or **In flight**, stop here and
    tell me what is left. Do not sign off partial work.
 
-2. **Run the gates and let them decide:**
-
-   ```bash
-   plumb check --gates
-   ```
-
-   A failing gate means the run is not done. Report the failure and stop.
-
-3. **Confirm the work is integrated**, per `.plumbline/core/10-process.md`.
+2. **Confirm the work is integrated**, per `.plumbline/core/10-process.md`.
    Written on a branch is not done. If integration is still pending, say so and
    keep the honest pre-merge status.
 
-4. **Only then write the completion signal** to
-   `.plumbline/runs/<runId>/completion.json`:
+3. **Use the canonical close command.** It runs the configured gates, refuses
+   a failure, writes the completion signal, clears the heartbeat and lock, and
+   prints the same evidence-derived one-page summary used by `plumb summary`:
 
-   ```json
-   {
-     "completedAt": "<timestamp>",
-     "unitsDone": <number>,
-     "gates": [{ "name": "tests", "result": "pass" }],
-     "integrated": "<commit or PR>",
-     "notCovered": "<anything the gates could not prove>"
-   }
+   ```bash
+   plumb run close <runId>
    ```
 
-   Include `notCovered` honestly — matrix legs, clean-machine installs, manual
-   checks nobody ran. A completion record that overstates what was verified is
-   worse than none, because it is what the next person will trust.
-
-5. **Update the tracked item** to its final state, and give me a short summary:
-   what changed, what it means, what remains, and anything I should look at.
+4. **Update the tracked item** to its final state. Read it back before calling
+   the run Done.
 
 The supervisor stops relaunching once this file exists, so do not write it to
 end a loop — write it because the work is done.
@@ -58,7 +41,7 @@ stopped short, and it records that as a distinct state rather than dressing an
 abandonment up as a completion. It runs the gates and refuses on a red one;
 `--recorded` accepts gate evidence already on file when it is recent enough.
 Then it writes the one completion record the guard accepts, clears the
-heartbeat, releases the supervisor lock, and prints the closing report.
+heartbeat, releases the supervisor lock, and prints the outcome-first summary.
 
 Never hand-write `completion.json`. That is how a bespoke shape got past review
 once and the guard mishandled it for a day.

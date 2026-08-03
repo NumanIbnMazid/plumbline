@@ -2,9 +2,10 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseStamp, stamp } from './time.mjs';
 import { appendEvent, appendJournal, appendVerification, findRun } from './runs.mjs';
-import { budgetState, describeBudget } from './budget.mjs';
+import { budgetState } from './budget.mjs';
 import { releaseLock } from './lock.mjs';
 import { readPlan } from './plan.mjs';
+import { buildSessionSummary, renderSessionSummary } from './session-summary.mjs';
 
 /**
  * Closing a run, once, in a way that proves itself.
@@ -142,35 +143,19 @@ export async function closeRun(paths, config, runId, options = {}) {
   rmSync(join(run.dir, 'heartbeat.json'), { force: true });
   releaseLock(run.dir);
 
-  return { closed: true, record, run: findRun(paths, runId), budget };
+  const closed = findRun(paths, runId);
+  return {
+    closed: true,
+    record,
+    run: closed,
+    budget,
+    summary: await buildSessionSummary(paths, runId),
+  };
 }
 
 /** The closing report, assembled from files rather than written. */
 export function closingReport(result) {
-  const { record, run, budget } = result;
-  const lines = [
-    `${run.runId} — ${record.state}`,
-    `  ${run.goal}`,
-    '',
-    `  units done      ${record.unitsDone}${record.outstanding ? `, ${record.outstanding} left open` : ''}`,
-    `  gates           ${describeEvidence(record.evidence)}`,
-    `  spend           ${describeBudget(budget)}`,
-  ];
-  if (run.decisions?.length) lines.push(`  decisions       ${run.decisions.length} taken without the owner`);
-  if (run.findings?.length) lines.push(`  findings        ${run.findings.length} recorded`);
-  if (run.lessons?.length) {
-    const unpromoted = run.lessons.filter((lesson) => !lesson.promoted).length;
-    lines.push(`  lessons         ${run.lessons.length} recorded${unpromoted ? `, ${unpromoted} awaiting promotion` : ''}`);
-  }
-  const open = (run.attention ?? []).filter((entry) => entry.level !== 'A0');
-  if (open.length) lines.push(`  needs you       ${open.map((entry) => `[${entry.level}] ${entry.question}`).join('; ')}`);
-  return lines.join('\n');
-}
-
-function describeEvidence(evidence) {
-  if (evidence.source === 'ran') return `${evidence.gates.join(', ')} ran here and passed`;
-  if (evidence.source === 'recorded') return `${evidence.gates.join(', ')} passed ${evidence.ageMinutes}m ago (recorded)`;
-  return evidence.note ?? 'none';
+  return renderSessionSummary(result.summary);
 }
 
 export function completionExists(dir) {

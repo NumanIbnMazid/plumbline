@@ -1,14 +1,15 @@
 import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync, watch as fsWatch, writeFileSync as fsWriteFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join, relative, resolve } from 'node:path';
 import { HOME_DIR, PACKAGE_ROOT, packageVersion, projectPaths, templatePaths } from './paths.mjs';
 import { listProjects } from './registry.mjs';
 import { normalizeConfig, readConfig, writeConfig } from './config.mjs';
-import { listRuns, markLessonPromoted, readLessons, runStats } from './runs.mjs';
+import { findRun, listRuns, markLessonPromoted, readLessons, runStats } from './runs.mjs';
 import { readInstalledManifest } from './install.mjs';
 import { agentCatalog, ruleSurface } from './rules.mjs';
+import { runDiff, runPatch } from './run-diff.mjs';
+import { buildSessionSummary } from './session-summary.mjs';
 
 /**
  * Every file the dashboard is allowed to serve, listed once at startup.
@@ -96,6 +97,16 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
       return sendDoc(res, paths, url.searchParams.get('path'), url.searchParams.get('project'), scope);
     if (url.pathname === '/api/diff') {
       return sendDiff(res, paths, url.searchParams.get('project'), url.searchParams.get('runId'), url.searchParams.get('file'), scope);
+    }
+    if (url.pathname === '/api/summary') {
+      return sendSummary(
+        res,
+        paths,
+        url.searchParams.get('project'),
+        url.searchParams.get('runId'),
+        url.searchParams.get('since'),
+        scope,
+      );
     }
     if (url.pathname === '/api/stream') return openStream(res, clients);
     return send(res, 404, { error: 'not found' });
@@ -564,81 +575,42 @@ function promoteLesson(req, res, paths, scope) {
   });
 }
 
-/** A run's diff is capped: an overnight run can touch an enormous amount. */
-const DIFF_MAX_BYTES = 400 * 1024;
-
-/**
- * What a run actually changed.
- *
- * The dashboard could already show that gates passed but never what was done,
- * which is the first thing anyone wants after sleeping through a run.
- *
- * Git is invoked with `execFile` and a fixed argument list, never a shell, and
- * the only value that reaches it from the request is the base commit — read
- * from the run's own manifest, and matched against a hex pattern before use.
- * A requested file is checked against the list git itself reported rather than
- * being passed through, so a path from the query string never becomes an
- * argument.
- */
 function sendDiff(res, paths, project, runId, file, scope) {
   const root = resolveProject(project, paths, scope);
   if (!root) return send(res, 403, { error: 'unknown project' });
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(String(runId ?? ''))) return send(res, 400, { error: 'bad run id' });
-
-  const dir = join(projectPaths(root).runs, runId);
-  let manifest;
+  let run;
   try {
-    manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+    run = findRun(projectPaths(root), runId);
   } catch {
     return send(res, 404, { error: 'no such run' });
   }
-  const base = typeof manifest.baseCommit === 'string' && /^[0-9a-f]{7,40}$/.test(manifest.baseCommit)
-    ? manifest.baseCommit
-    : null;
-
-  const git = (args) =>
-    new Promise((done) => {
-      execFile('git', args, { cwd: root, maxBuffer: DIFF_MAX_BYTES * 4 }, (error, stdout) => {
-        done(error && !stdout ? null : String(stdout));
-      });
-    });
-
-  // Runs opened before baseCommit existed have no honest baseline. Saying so is
-  // better than showing the working tree and calling it the run's work.
-  const range = base ? [`${base}..HEAD`] : [];
 
   (async () => {
-    const names = await git(['diff', '--name-status', ...range]);
-    if (names === null) {
-      return send(res, 200, { unavailable: 'not a git repository, or git is unavailable', base });
-    }
-    const files = names
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        const [status, ...rest] = line.split('\t');
-        return { status: status.trim(), path: rest.join('\t') };
-      })
-      .filter((entry) => entry.path);
+    if (!file) return send(res, 200, await runDiff(root, run));
+    const patch = await runPatch(root, run, file);
+    return patch
+      ? send(res, 200, patch)
+      : send(res, 404, { error: 'that file is not part of this run\'s diff' });
+  })().catch((error) => send(res, 500, { error: `could not read run diff: ${error.message}` }));
+}
 
-    if (!file) {
-      const stat = (await git(['diff', '--shortstat', ...range])) ?? '';
-      return send(res, 200, { base, baseKnown: Boolean(base), files, summary: stat.trim() });
-    }
-    // Only a path git just reported is accepted, so the query string cannot
-    // reach the argument list.
-    if (!files.some((entry) => entry.path === file)) {
-      return send(res, 404, { error: 'that file is not part of this run\'s diff' });
-    }
-    const patch = (await git(['diff', ...range, '--', file])) ?? '';
-    const truncated = patch.length > DIFF_MAX_BYTES;
-    return send(res, 200, {
-      base,
-      file,
-      patch: truncated ? patch.slice(0, DIFF_MAX_BYTES) : patch,
-      truncated,
+function sendSummary(res, paths, project, runId, since, scope) {
+  const root = resolveProject(project, paths, scope);
+  if (!root) return send(res, 403, { error: 'unknown project' });
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(String(runId ?? ''))) return send(res, 400, { error: 'bad run id' });
+  const target = projectPaths(root);
+  try {
+    findRun(target, runId);
+  } catch {
+    return send(res, 404, { error: 'no such run' });
+  }
+  buildSessionSummary(target, runId, { since: since ?? '' })
+    .then((summary) => send(res, 200, summary))
+    .catch((error) => {
+      const status = /since must be a timestamp/.test(error.message) ? 400 : 500;
+      send(res, status, { error: error.message });
     });
-  })();
 }
 
 function openStream(res, clients) {
