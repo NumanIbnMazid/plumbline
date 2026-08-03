@@ -1251,16 +1251,8 @@ function watchHud(paths, config, rest) {
   });
 }
 
-/** Watch the run tree, falling back when recursive fs.watch is unavailable. */
+/** Watch the runs directory and each immediate run without recursive fs.watch. */
 export function watchRunFiles(paths, onChange, { watch = watchFiles } = {}) {
-  try {
-    return watch(paths.runs, { recursive: true }, onChange);
-  } catch (error) {
-    if (!['ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'ERR_INVALID_ARG_VALUE', 'ERR_INVALID_OPT_VALUE'].includes(error?.code)) {
-      throw error;
-    }
-  }
-
   const aggregate = new EventEmitter();
   const watchers = new Map();
   let closed = false;
@@ -1268,10 +1260,23 @@ export function watchRunFiles(paths, onChange, { watch = watchFiles } = {}) {
 
   const add = (dir, root = false) => {
     if (closed || watchers.has(dir)) return;
-    const watcher = watch(dir, {}, () => {
-      if (root) reconcile();
-      onChange();
-    });
+    let watcher;
+    try {
+      watcher = watch(dir, {}, () => {
+        if (root) {
+          try {
+            reconcile();
+          } catch (error) {
+            aggregate.emit('error', error);
+            return;
+          }
+        }
+        onChange();
+      });
+    } catch (error) {
+      if (!root && error?.code === 'ENOENT') return;
+      throw error;
+    }
     watcher.once('error', (error) => aggregate.emit('error', error));
     watchers.set(dir, watcher);
   };
@@ -1290,15 +1295,21 @@ export function watchRunFiles(paths, onChange, { watch = watchFiles } = {}) {
       watchers.delete(dir);
     }
   };
-
-  add(paths.runs, true);
-  reconcile();
-  aggregate.close = () => {
+  const closeAll = () => {
     if (closed) return;
     closed = true;
     for (const watcher of watchers.values()) watcher.close();
     watchers.clear();
   };
+
+  try {
+    add(paths.runs, true);
+    reconcile();
+  } catch (error) {
+    closeAll();
+    throw error;
+  }
+  aggregate.close = closeAll;
   return aggregate;
 }
 

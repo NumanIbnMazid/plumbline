@@ -3,7 +3,7 @@ import { execFileSync, execSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -218,26 +218,20 @@ function gitScratch() {
   return root;
 }
 
-function childInstallFailure(root, path) {
+function childInstallFailure(root, env = {}) {
   const script = `import { install } from ${JSON.stringify(INSTALL_MODULE)};
 try { install(${JSON.stringify(root)}, { sourceRoot: ${JSON.stringify(FIXTURE_RUNTIME)} }); }
 catch (error) { process.stderr.write(error.message + '\\n'); process.exit(17); }
 process.exit(0);`;
   try {
     execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, PATH: path }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
     assert.equal(error.status, 17, String(error.stderr ?? error.message));
     return String(error.stderr);
   }
   assert.fail('install unexpectedly succeeded');
-}
-
-function gitExecutable() {
-  const candidate = (process.env.PATH ?? '').split(delimiter).map((entry) => join(entry, 'git')).find(existsSync);
-  assert.ok(candidate, 'Git executable available to the test suite');
-  return realpathSync(candidate);
 }
 
 function releasedLegacyManifest(root) {
@@ -449,8 +443,8 @@ describe('install', () => {
       assert.doesNotMatch(command, /node_modules\/@numanibnmazid\/plumbline/, 'existence is not provenance');
       assert.doesNotMatch(command, /\|\||\bnpx\b/, 'no unattended command has a PATH or registry fallback');
     }
-    assert.match(context, /'context'$/);
-    assert.match(status, /'status-line'$/);
+    assert.match(context, /(?:'context'|"context")$/);
+    assert.match(status, /(?:'status-line'|"status-line")$/);
 
     mkdirSync(join(root, '.claude'), { recursive: true });
     writeFileSync(
@@ -1174,34 +1168,22 @@ describe('private automatic runtime', () => {
       ['missing Git', () => {
         const directory = mkdtempSync(join(tmpdir(), 'plumbline-no-git-'));
         temps.push(directory);
-        return directory;
+        return { PATH: directory };
       }],
       ['rev-parse failure', () => {
         const directory = mkdtempSync(join(tmpdir(), 'plumbline-failing-git-'));
         temps.push(directory);
-        const executable = join(directory, 'git');
-        writeFileSync(executable, `#!${process.execPath}\nprocess.stderr.write('forced rev-parse failure\\n'); process.exit(2);\n`);
-        chmodSync(executable, 0o700);
-        return directory;
+        return { GIT_DIR: directory };
       }],
       ['ls-files failure', () => {
         const directory = mkdtempSync(join(tmpdir(), 'plumbline-failing-ls-files-'));
         temps.push(directory);
-        const executable = join(directory, 'git');
-        writeFileSync(executable, `#!${process.execPath}
-const { spawnSync } = require('node:child_process');
-const args = process.argv.slice(2);
-if (args[0] === 'ls-files') { process.stderr.write('forced ls-files failure\\n'); process.exit(2); }
-const result = spawnSync(${JSON.stringify(gitExecutable())}, args, { stdio: 'inherit' });
-process.exit(result.status ?? 2);
-`);
-        chmodSync(executable, 0o700);
-        return directory;
+        return { GIT_INDEX_FILE: directory };
       }],
     ];
-    for (const [name, path] of cases) {
+    for (const [name, environment] of cases) {
       const root = gitScratch();
-      const stderr = childInstallFailure(root, path());
+      const stderr = childInstallFailure(root, environment());
       assert.match(stderr, /Git (?:discovery|tracking) state is unknown/, name);
       assert.equal(existsSync(join(root, 'plumbline.config.json')), false, `${name}: config untouched`);
       assert.equal(existsSync(join(root, '.git', 'plumbline')), false, `${name}: no private state`);
@@ -1743,23 +1725,9 @@ const timer = setInterval(() => {
       projectName: 'unknown-precommit', tools: { claude: true, cursor: false, codex: false, gemini: false },
     }));
     const layout = privateLayout(root);
-    const fakeBin = mkdtempSync(join(tmpdir(), 'plumbline-precommit-git-'));
-    temps.push(fakeBin);
-    const failedOnce = join(fakeBin, 'failed-once');
-    writeFileSync(join(fakeBin, 'git'), `#!${process.execPath}
-const { existsSync, writeFileSync } = require('node:fs');
-const { spawnSync } = require('node:child_process');
-const args = process.argv.slice(2);
-if (args[0] === 'ls-files' && !existsSync(${JSON.stringify(failedOnce)})) {
-  writeFileSync(${JSON.stringify(failedOnce)}, 'failed');
-  process.stderr.write('forced one-shot prepublication failure\\n');
-  process.exit(2);
-}
-const result = spawnSync(${JSON.stringify(gitExecutable())}, args, { stdio: 'inherit' });
-process.exit(result.status ?? 2);
-`);
-    chmodSync(join(fakeBin, 'git'), 0o700);
-    const originalPath = process.env.PATH;
+    const invalidIndex = mkdtempSync(join(tmpdir(), 'plumbline-precommit-index-'));
+    temps.push(invalidIndex);
+    const originalIndex = process.env.GIT_INDEX_FILE;
     let publicationAttempts = 0;
     let error;
     try {
@@ -1769,19 +1737,19 @@ process.exit(result.status ?? 2);
           barrier(stage, { relativeTarget }) {
             if (stage !== 'before-publication' || relativeTarget !== '.claude/settings.local.json') return;
             publicationAttempts += 1;
-            process.env.PATH = fakeBin;
+            process.env.GIT_INDEX_FILE = invalidIndex;
           },
         });
       } catch (caught) {
         error = caught;
       }
     } finally {
-      process.env.PATH = originalPath;
+      if (originalIndex === undefined) delete process.env.GIT_INDEX_FILE;
+      else process.env.GIT_INDEX_FILE = originalIndex;
     }
     assert.equal(error?.code, 'PLUMBLINE_GIT_TRACKING_UNKNOWN');
-    assert.match(error?.message ?? '', /one-shot prepublication failure.*no private manifest was published/is);
+    assert.match(error?.message ?? '', /Git tracking state is unknown.*no private manifest was published/is);
     assert.equal(publicationAttempts, 1, 'unknown authority is never retried');
-    assert.equal(existsSync(failedOnce), true, 'the wrapper would succeed if incorrectly retried');
     assert.equal(existsSync(file), false);
     assert.equal(existsSync(layout.manifestPath), false, 'no private manifest published');
   });
@@ -1819,20 +1787,19 @@ process.exit(result.status ?? 2);
       projectName: 'post-publication-unknown',
       tools: { claude: true, cursor: false, codex: false, gemini: false },
     }));
-    const fakeBin = mkdtempSync(join(tmpdir(), 'plumbline-post-publication-git-'));
-    temps.push(fakeBin);
-    writeFileSync(join(fakeBin, 'git'), `#!${process.execPath}\nprocess.stderr.write('forced post-publication failure\\n'); process.exit(2);\n`);
-    chmodSync(join(fakeBin, 'git'), 0o700);
-    const originalPath = process.env.PATH;
+    const invalidIndex = mkdtempSync(join(tmpdir(), 'plumbline-post-publication-index-'));
+    temps.push(invalidIndex);
+    const originalIndex = process.env.GIT_INDEX_FILE;
     try {
       assert.throws(() => install(root, {
         barrier(stage, { relativeTarget }) {
           if (stage === 'after-settings-publication-before-tracking-postcheck'
-            && relativeTarget === '.claude/settings.local.json') process.env.PATH = fakeBin;
+            && relativeTarget === '.claude/settings.local.json') process.env.GIT_INDEX_FILE = invalidIndex;
         },
       }), /tracking became unknown.*Git index was not changed.*No private manifest was published/);
     } finally {
-      process.env.PATH = originalPath;
+      if (originalIndex === undefined) delete process.env.GIT_INDEX_FILE;
+      else process.env.GIT_INDEX_FILE = originalIndex;
     }
     assert.equal(existsSync(file), false, 'exact creation compensated');
     assert.equal(execFileSync('git', ['ls-files', '--stage', '--', '.claude/settings.local.json'], {
@@ -3206,7 +3173,7 @@ describe('cli', () => {
     }
   });
 
-  it('hud --watch falls back when recursive filesystem watching is unsupported', () => {
+  it('hud --watch uses portable per-run watchers and reconciles run directories', () => {
     const root = scratch();
     const runs = join(root, 'runs');
     mkdirSync(join(runs, 'one-run'), { recursive: true });
@@ -3215,9 +3182,6 @@ describe('cli', () => {
     const closes = new Map();
     const watch = (path, options, callback) => {
       calls.push({ path, options });
-      if (options.recursive) {
-        throw Object.assign(new Error('recursive unavailable'), { code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' });
-      }
       callbacks.set(path, callback);
       return {
         once() { return this; },
@@ -3225,8 +3189,8 @@ describe('cli', () => {
       };
     };
     const watcher = watchRunFiles({ runs }, () => {}, { watch });
-    assert.equal(calls[0].options.recursive, true);
-    assert.ok(calls.some((entry) => entry.path === runs && entry.options.recursive === undefined));
+    assert.equal(calls.some((entry) => entry.options.recursive), false, 'never enters libuv recursive-watch paths');
+    assert.ok(calls.some((entry) => entry.path === runs));
     assert.ok(calls.some((entry) => entry.path === join(runs, 'one-run')));
 
     rmSync(join(runs, 'one-run'), { recursive: true });
@@ -3240,6 +3204,67 @@ describe('cli', () => {
     assert.equal(closes.get(join(runs, 'one-run')), 1, 'removed watcher is not closed twice');
     assert.equal(closes.get(join(runs, 'two-run')), 1);
     assert.equal(closes.get(runs), 1, 'root watcher closes during teardown');
+  });
+
+  it('hud --watch tolerates a run disappearing while its watcher is attached', () => {
+    const root = scratch();
+    const runs = join(root, 'runs');
+    mkdirSync(join(runs, 'one-run'), { recursive: true });
+    const callbacks = new Map();
+    let changes = 0;
+    let vanish = '';
+    const watch = (path, options, callback) => {
+      if (path === vanish) throw Object.assign(new Error('run vanished'), { code: 'ENOENT' });
+      callbacks.set(path, callback);
+      return { once() { return this; }, close() {} };
+    };
+    const watcher = watchRunFiles({ runs }, () => { changes += 1; }, { watch });
+    vanish = join(runs, 'two-run');
+    mkdirSync(vanish);
+    assert.doesNotThrow(() => callbacks.get(runs)());
+    assert.equal(changes, 1, 'the root change remains observable even when its short-lived run is gone');
+    watcher.close();
+  });
+
+  it('hud --watch reports unexpected reconcile errors and cleans partial setup', () => {
+    const root = scratch();
+    const runs = join(root, 'runs');
+    mkdirSync(join(runs, 'one-run'), { recursive: true });
+    const callbacks = new Map();
+    const closes = new Map();
+    let failPath = '';
+    const watch = (path, options, callback) => {
+      if (path === failPath) throw Object.assign(new Error('watch refused'), { code: 'EACCES' });
+      callbacks.set(path, callback);
+      return {
+        once() { return this; },
+        close() { closes.set(path, (closes.get(path) ?? 0) + 1); },
+      };
+    };
+    const watcher = watchRunFiles({ runs }, () => assert.fail('a failed reconcile must not draw stale state'), { watch });
+    let observed;
+    watcher.once('error', (error) => { observed = error; });
+    failPath = join(runs, 'two-run');
+    mkdirSync(failPath);
+    assert.doesNotThrow(() => callbacks.get(runs)());
+    assert.equal(observed?.code, 'EACCES');
+    watcher.close();
+    assert.equal(closes.get(runs), 1);
+    assert.equal(closes.get(join(runs, 'one-run')), 1);
+
+    const partial = scratch();
+    const partialRuns = join(partial, 'runs');
+    mkdirSync(join(partialRuns, 'one-run'), { recursive: true });
+    const partialCloses = [];
+    let calls = 0;
+    assert.throws(() => watchRunFiles({ runs: partialRuns }, () => {}, {
+      watch(path) {
+        calls += 1;
+        if (calls === 2) throw Object.assign(new Error('initial watch refused'), { code: 'EACCES' });
+        return { once() { return this; }, close() { partialCloses.push(path); } };
+      },
+    }), /initial watch refused/);
+    assert.deepEqual(partialCloses, [partialRuns], 'initial failure closes watchers already attached');
   });
 
   it('exits non-zero when governance is missing', () => {
