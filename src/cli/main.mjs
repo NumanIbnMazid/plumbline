@@ -1225,38 +1225,73 @@ function watchHud(paths, config, rest) {
   return new Promise((resolve, reject) => {
     let timer = null;
     let closed = false;
+    let watcher = null;
     const draw = () => {
       if (process.stdout.isTTY) process.stdout.write('\u001b[2J\u001b[H');
       cmdHud(paths, config, rest);
     };
-    const watcher = watchRunFiles(paths, () => {
-      clearTimeout(timer);
-      timer = setTimeout(draw, 50);
-    });
     const finish = (error = null) => {
       if (closed) return;
       closed = true;
       clearTimeout(timer);
-      watcher.close();
+      watcher?.close();
       process.removeListener('SIGINT', onSignal);
       process.removeListener('SIGTERM', onSignal);
       if (error) reject(error);
       else resolve(0);
     };
     const onSignal = () => finish();
+    watcher = watchRunFiles(paths, () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => runHudDraw(draw, finish), 50);
+    });
     watcher.once('error', finish);
     process.once('SIGINT', onSignal);
     process.once('SIGTERM', onSignal);
-    draw();
+    runHudDraw(draw, finish);
   });
 }
 
-/** Watch the runs directory and each immediate run without recursive fs.watch. */
-export function watchRunFiles(paths, onChange, { watch = watchFiles } = {}) {
+/** Keep a failed HUD render on the same controlled teardown path as watcher errors. */
+export function runHudDraw(draw, finish) {
+  try {
+    draw();
+    return true;
+  } catch (error) {
+    finish(error);
+    return false;
+  }
+}
+
+/** Watch run changes portably: polling on Windows, per-directory events elsewhere. */
+export function watchRunFiles(paths, onChange, {
+  watch = watchFiles,
+  platform = process.platform,
+  schedule = setInterval,
+  cancel = clearInterval,
+} = {}) {
   const aggregate = new EventEmitter();
+  aggregate.on('error', () => {});
+  if (platform === 'win32') {
+    let closed = false;
+    const timer = schedule(() => {
+      if (closed) return;
+      try {
+        onChange();
+      } catch (error) {
+        aggregate.emit('error', error);
+      }
+    }, 250);
+    aggregate.close = () => {
+      if (closed) return;
+      closed = true;
+      cancel(timer);
+    };
+    return aggregate;
+  }
+
   const watchers = new Map();
   let closed = false;
-  aggregate.on('error', () => {});
 
   const add = (dir, root = false) => {
     if (closed || watchers.has(dir)) return;

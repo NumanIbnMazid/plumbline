@@ -103,7 +103,7 @@ import {
   waves,
 } from '../src/lib/plan.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
-import { watchRunFiles } from '../src/cli/main.mjs';
+import { runHudDraw, watchRunFiles } from '../src/cli/main.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const INSTALL_MODULE = new URL('../src/lib/install.mjs', import.meta.url).href;
@@ -3188,7 +3188,7 @@ describe('cli', () => {
         close() { closes.set(path, (closes.get(path) ?? 0) + 1); },
       };
     };
-    const watcher = watchRunFiles({ runs }, () => {}, { watch });
+    const watcher = watchRunFiles({ runs }, () => {}, { watch, platform: 'linux' });
     assert.equal(calls.some((entry) => entry.options.recursive), false, 'never enters libuv recursive-watch paths');
     assert.ok(calls.some((entry) => entry.path === runs));
     assert.ok(calls.some((entry) => entry.path === join(runs, 'one-run')));
@@ -3206,6 +3206,39 @@ describe('cli', () => {
     assert.equal(closes.get(runs), 1, 'root watcher closes during teardown');
   });
 
+  it('hud --watch polls on Windows without entering libuv filesystem watching', () => {
+    let tick;
+    let cancelled;
+    let changes = 0;
+    let watchCalls = 0;
+    const watcher = watchRunFiles({ runs: 'unused' }, () => { changes += 1; }, {
+      platform: 'win32',
+      watch() { watchCalls += 1; assert.fail('Windows must not enter fs.watch'); },
+      schedule(callback, ms) {
+        assert.equal(ms, 250);
+        tick = callback;
+        return 17;
+      },
+      cancel(timer) { cancelled = timer; },
+    });
+    tick();
+    assert.equal(changes, 1);
+    assert.equal(watchCalls, 0);
+    watcher.close();
+    watcher.close();
+    tick();
+    assert.equal(changes, 1, 'closed polling never refreshes again');
+    assert.equal(cancelled, 17, 'polling timer is cancelled exactly once');
+  });
+
+  it('hud --watch routes deferred render failures through controlled teardown', () => {
+    const failure = new Error('render failed');
+    let finished;
+    assert.equal(runHudDraw(() => { throw failure; }, (error) => { finished = error; }), false);
+    assert.equal(finished, failure);
+    assert.equal(runHudDraw(() => {}, () => assert.fail('successful draw must not finish')), true);
+  });
+
   it('hud --watch tolerates a run disappearing while its watcher is attached', () => {
     const root = scratch();
     const runs = join(root, 'runs');
@@ -3218,7 +3251,7 @@ describe('cli', () => {
       callbacks.set(path, callback);
       return { once() { return this; }, close() {} };
     };
-    const watcher = watchRunFiles({ runs }, () => { changes += 1; }, { watch });
+    const watcher = watchRunFiles({ runs }, () => { changes += 1; }, { watch, platform: 'linux' });
     vanish = join(runs, 'two-run');
     mkdirSync(vanish);
     assert.doesNotThrow(() => callbacks.get(runs)());
@@ -3241,7 +3274,11 @@ describe('cli', () => {
         close() { closes.set(path, (closes.get(path) ?? 0) + 1); },
       };
     };
-    const watcher = watchRunFiles({ runs }, () => assert.fail('a failed reconcile must not draw stale state'), { watch });
+    const watcher = watchRunFiles(
+      { runs },
+      () => assert.fail('a failed reconcile must not draw stale state'),
+      { watch, platform: 'linux' },
+    );
     let observed;
     watcher.once('error', (error) => { observed = error; });
     failPath = join(runs, 'two-run');
@@ -3258,6 +3295,7 @@ describe('cli', () => {
     const partialCloses = [];
     let calls = 0;
     assert.throws(() => watchRunFiles({ runs: partialRuns }, () => {}, {
+      platform: 'linux',
       watch(path) {
         calls += 1;
         if (calls === 2) throw Object.assign(new Error('initial watch refused'), { code: 'EACCES' });
