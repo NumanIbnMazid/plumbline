@@ -97,13 +97,32 @@ returns `405` — the same refusal any non-`GET` request gets, regardless of end
 
 Every mechanism on this page — the gate sandboxing, the watchdog's refusals, the dashboard's posture — holds regardless of `mode` in `plumbline.config.json`. `regular` mode narrows when the *autonomous* machinery (prompt refinement, run directories) applies; it does not narrow any of the security mechanisms, which are wired into the commands themselves (`plumb check`, `plumb watch`, `plumb dash`) rather than into the mode switch. See [configuration](configuration.md#mode) for what mode does change.
 
-## Why the session hook resolves a path, not a package name
+## Why automatic commands verify content, not just a path
 
-This ties directly to the typosquatting concern under [Dependencies](#dependencies) below. A `SessionStart` hook fires on every session start, unattended, so it can't resolve a bare package name through the registry the way an interactive `npx some-tool` invocation can: if the intended name is ever ambiguous or taken by something else, a hook that trusted a bare name could end up executing a stranger's code automatically, every session. The wired hook command resolves the exact installed path in this project's own `node_modules` first, and only falls back to whatever `plumb` is already on `PATH` — never to a fresh registry lookup. See [tool integration](tools.md#what-the-hook-actually-runs) for the exact command.
+This ties directly to the typosquatting concern under [Dependencies](#dependencies) below. A `SessionStart` hook and the five-second status line fire unattended, so an absolute path into a mutable checkout is not enough. In Git repositories, `init` publishes the runtime closure below the canonical Git common metadata directory, where a branch checkout cannot populate it; non-Git projects use `.plumbline/private/`. The stable content object is still treated as mutable. Every invocation creates an unpredictable private execution directory, reads and hashes the exact stable bytes while copying those same bytes there, and imports only the fresh copy after an exact match. It rejects missing/extra closure entries, symlinks, and non-regular files. The stable object is never the import namespace, closing the check/open race. No project alias, `npx`, registry name, network lookup, global cache, or `plumb` from `PATH` participates.
+
+The private, per-worktree manifest binds a canonical source/manual identity,
+private layout, runtime digest, entry module, and the complete reconstructed
+automatic command set. Partial, relocated, or command/runtime-tampered JSON is
+invalid ownership evidence. Only a semantically valid untracked legacy manifest
+can authenticate the first migration; a tracked legacy manifest is
+branch-controlled data and is never consulted as authority. Fixed exact released
+shapes cover pre-manifest installs. Rejected private objects are quarantined
+without being imported. See [tool integration](tools.md#what-the-hook-actually-runs).
 
 ## Run directories and git
 
-`.plumbline/runs/` is excluded from git by `.gitignore` — run state is local evidence, never shared history. This matters for privacy as well as noise: `agent-output.log`, `watchdog.log`, and a run's journal can capture whatever the agent printed or read during the run, and none of that is meant to become permanent, shared repository history by default.
+`.plumbline/runs/` is excluded from git by the repository's `.gitignore` — run state is local evidence, never shared history. This matters for privacy as well as noise: `agent-output.log`, `watchdog.log`, and a run's journal can capture whatever the agent printed or read during the run. Git private runtime/state is outside the worktree. Before Plumbline creates missing Claude or Gemini settings, it append-only adds their paths to Git's local `info/exclude`, never to the shared `.gitignore` or index. Existing settings are always byte-preserved. If tracking becomes tracked or unknown after exclusive publication, Plumbline makes an exact worktree-only compensation when safe, leaves the index untouched, stops terminally, and publishes no manifest. An older tracked manifest remains inert until its owner removes or untracks it.
+
+All install destinations share one containment and symlink-safety boundary.
+Plumbline canonicalizes the root, walks parents with `lstat`, rejects dangling or
+existing symlinks and non-regular final files, opens reads with `O_NOFOLLOW`,
+binds them to the inspected device/inode, revalidates their parent chain, and preflights every selected path
+before the first mutation. Managed files use sibling-temp atomic replacement;
+owner settings use sibling-temp plus exclusive pathname publication and are
+never replaced. A hostile settings/bridge path therefore cannot redirect an
+install outside the project or private store, and a late unsafe destination does
+not leave a partial surface.
 
 ## The bypass-flag match is deliberately broad
 

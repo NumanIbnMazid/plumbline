@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { BEGIN, HOOK_MARKER } from './bridges.mjs';
+import { BEGIN, automaticWiringHealth } from './bridges.mjs';
 import { coreDrift, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
@@ -94,13 +94,22 @@ export function checkInstall(paths, config) {
     }
   }
 
-  if (config.tools.claude) {
-    const settings = join(paths.root, '.claude', 'settings.json');
-    if (!existsSync(settings) || !readFileSync(settings, 'utf8').includes(HOOK_MARKER)) {
+  if (config.tools.claude || config.tools.gemini) {
+    const health = automaticWiringHealth(paths.root);
+    if (config.tools.claude && !health.claude.healthy) {
       findings.push({
         level: 'warn',
-        what: 'Claude Code SessionStart hook is not wired, so the digest is not injected automatically',
+        what: `Claude Code SessionStart hook is not wired locally (${health.claude.state}), so the digest is not injected automatically`,
         fix: 'run "plumb init"',
+      });
+    }
+    if (config.tools.gemini && !health.gemini.healthy) {
+      findings.push({
+        level: 'warn',
+        what: `Gemini automatic injection is unavailable (${health.gemini.state})`,
+        fix: health.gemini.degraded
+          ? 'keep workspace settings untracked to allow machine-local wiring, or use AGENTS.md manually'
+          : 'run "plumb init"',
       });
     }
   }

@@ -75,7 +75,7 @@ export async function closeRun(paths, config, runId, options = {}) {
   } = options;
 
   const run = findRun(paths, runId);
-  if (run.state === 'complete') {
+  if (completionExists(run.dir)) {
     return { closed: false, why: `${runId} is already closed` };
   }
 

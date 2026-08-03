@@ -52,8 +52,28 @@ plumb init
 rule surface, wrote a `plumbline.config.json` with the switches, added a
 governance block to `AGENTS.md` and `CLAUDE.md` (creating them if absent,
 **merging** if they already existed — your own content is never touched), wired
-a `SessionStart` hook into `.claude/settings.json`, and installed six workflow
-commands into every tool you have enabled.
+a `SessionStart` hook and five-second-refresh status line into a missing
+`.claude/settings.local.json`, and installed six workflow commands into every
+tool you have enabled. If that settings file already exists, Plumbline preserves
+every byte and reports that a manual refresh is required. For a fresh file, the
+path is appended to Git's local `info/exclude`, not the repository `.gitignore`
+or index, before its machine command is published.
+
+Automatic execution does not point back into the mutable clone. In Git
+repositories, `init` publishes the zero-dependency runtime under
+`<git-common-dir>/plumbline/runtime/<sha256>/` and writes a per-worktree manifest
+under `<git-common-dir>/plumbline/installs/<worktree-hash>/installed.json`.
+Outside Git, both live under `.plumbline/private/`. Each invocation verifies the
+stable object, copies the verified bytes into a new private `exec/run-*`
+directory, awaits the CLI there, propagates its exit code, and cleans up. The
+stable object itself is never imported. Every teammate runs init or upgrade
+locally. A tracked legacy `.plumbline/installed.json` is inert and never grants
+ownership; Plumbline neither rewrites it nor edits the owner's index.
+
+Gemini has no project-local overlay. If `.gemini/settings.json` is missing and
+untracked, Plumbline creates it after adding its path to Git's local exclude.
+Any existing Gemini settings file is byte-preserved and reported as requiring a
+manual refresh; Plumbline never removes or rewrites an old hook there.
 
 Nervous about a repo you care about? See the plan first:
 
@@ -83,6 +103,12 @@ Agentic mode is ACTIVE and governs this entire session. Read
 ```
 
 If it is not there, `plumb doctor` will tell you the hook is unwired.
+
+Claude receives the digest as plain text. Gemini's nested SessionStart hook uses
+`context --format gemini-hook` and writes JSON only, with the same digest in
+`hookSpecificOutput.additionalContext`. A missing or changed private runtime
+fails closed before Plumbline code runs; `plumb upgrade` quarantines that exact
+private object and restores the pinned path.
 
 ---
 
@@ -327,6 +353,17 @@ never report it as CI passing.
 
 ## 10. The dashboard
 
+For a terminal-sized view of the same run state:
+
+```bash
+plumb hud            # the current observatory block
+plumb hud --line     # one compact row
+plumb hud --watch    # redraw whenever a run file changes; Ctrl+C stops cleanly
+```
+
+The watched HUD reads the run files directly. It does not start a background
+service, poll the network, or emit new events.
+
 ```bash
 plumb dash              # every registered project
 plumb dash --project    # only this one
@@ -490,6 +527,7 @@ files and the rules are read from disk.
 | Symptom | What it means |
 |---|---|
 | No digest at session start | hook not wired — `plumb doctor` confirms, `plumb init` repairs |
+| Hook/status line reports a runtime integrity mismatch | the private runtime changed or is unsafe — `plumb upgrade` quarantines and rebuilds it |
 | `plumb check` reports a hand-edited managed rule | someone edited `core/`. Move the change to `project/` and `plumb upgrade` |
 | Dashboard shows "no spend recorded yet" | nothing wrote the ledger; time and iteration ceilings still apply |
 | `plumb watch` refuses to start | an A2 is open, or the command contains a permission bypass |
@@ -508,6 +546,8 @@ files and the rules are read from disk.
 | `plumb doctor` | environment, wiring, switches, unfinished runs |
 | `plumb status` | runs, spend, anything awaiting you |
 | `plumb run new\|show\|gate` | manage runs |
+| `plumb hud [--line\|--watch]` | show the live terminal observatory |
+| `plumb status-line` | render the row installed into Claude Code |
 | `plumb watch <runId> -- <cmd>` | supervise an unattended run |
 | `plumb service install\|list\|uninstall` | survive reboots |
 | `plumb dash [--port N] [--project]` | the dashboard |

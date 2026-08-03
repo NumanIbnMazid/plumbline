@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stamp } from './time.mjs';
 import { appendEvent } from './events.mjs';
-import { parseAttention } from './runs.mjs';
+import { inertAttentionField, parseAttention } from './runs.mjs';
 
 /**
  * Owner authority is identified by where it lives, not by who reports it.
@@ -27,58 +27,48 @@ export function answerAttention(dir, { question, answer, by = 'owner', via = 'cl
   const file = join(dir, 'ATTENTION.md');
   if (!existsSync(file)) throw new Error('no ATTENTION.md in this run — there is nothing to answer');
   if (!String(answer ?? '').trim()) throw new Error('an answer with no content authorizes nothing');
+  const questionText = inertAttentionField(question, 'attention question', { required: true });
+  const answerText = inertAttentionField(answer, 'answer', { required: true });
+  const answeredBy = inertAttentionField(by, 'ANSWERED BY', { required: true });
+  const answeredVia = inertAttentionField(via, 'ANSWERED VIA', { required: true });
 
   const text = readFileSync(file, 'utf8');
   const entries = parseAttention(text);
-  const target = entries.find((entry) => matches(entry.question, question));
+  const target = entries.find((entry) => !entry.answered && matches(entry.question, questionText));
   if (!target) {
     throw new Error(
-      `no open entry matches ${JSON.stringify(question)}. Open questions: ` +
-        (entries.map((entry) => entry.question).join(' | ') || '(none)'),
+      `no open entry matches ${JSON.stringify(questionText)}. Open questions: ` +
+        (entries.filter((entry) => !entry.answered).map((entry) => entry.question).join(' | ') || '(none)'),
     );
   }
 
   // Appended under the entry it answers, so the question and its answer live
   // together. An answer filed anywhere else is an answer nobody will find.
-  const marker = `## [${target.level}] ${target.question}`;
-  const index = text.indexOf(marker);
-  const nextHeading = text.indexOf('\n## ', index + 1);
-  const end = nextHeading === -1 ? text.length : nextHeading;
+  const end = target.sourceEnd;
   const block =
-    `ANSWERED: ${String(answer).trim()}\n` +
-    `ANSWERED BY: ${by}\n` +
+    `ANSWERED: ${answerText}\n` +
+    `ANSWERED BY: ${answeredBy}\n` +
     `ANSWERED AT: ${stamp(new Date(now))}\n` +
-    `ANSWERED VIA: ${via}\n`;
+    `ANSWERED VIA: ${answeredVia}\n`;
   writeFileSync(file, `${text.slice(0, end).replace(/\n*$/, '\n')}${block}${text.slice(end)}`);
-  appendEvent(dir, { verb: 'attention', actor: by, object: 'answered', detail: target.question });
-  return { question: target.question, answer: String(answer).trim(), by, via };
+  appendEvent(dir, { verb: 'attention', actor: answeredBy, object: 'answered', detail: target.question });
+  return { question: target.question, answer: answerText, by: answeredBy, via: answeredVia };
 }
 
 /** Every entry that carries a recorded answer. */
 export function answeredEntries(dir) {
   const file = join(dir, 'ATTENTION.md');
   if (!existsSync(file)) return [];
-  const text = readFileSync(file, 'utf8');
-  return parseAttention(text)
-    .map((entry) => {
-      const marker = `## [${entry.level}] ${entry.question}`;
-      const index = text.indexOf(marker);
-      if (index === -1) return null;
-      const next = text.indexOf('\n## ', index + 1);
-      const block = text.slice(index, next === -1 ? text.length : next);
-      const field = (label) => (new RegExp(`^${label}:\\s*(.*)$`, 'm').exec(block)?.[1] ?? '').trim();
-      const answer = field('ANSWERED');
-      if (!answer) return null;
-      return {
-        level: entry.level,
-        question: entry.question,
-        answer,
-        by: field('ANSWERED BY') || 'unknown',
-        at: field('ANSWERED AT'),
-        via: field('ANSWERED VIA') || 'unknown',
-      };
-    })
-    .filter(Boolean);
+  return parseAttention(readFileSync(file, 'utf8'))
+    .filter((entry) => entry.answered)
+    .map((entry) => ({
+      level: entry.level,
+      question: entry.question,
+      answer: entry.answer,
+      by: entry.answeredBy,
+      at: entry.answeredAt,
+      via: entry.answeredVia,
+    }));
 }
 
 /**

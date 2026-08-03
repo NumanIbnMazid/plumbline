@@ -1,5 +1,7 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { packageVersion } from './paths.mjs';
+import { safeAtomicWrite } from './safe-fs.mjs';
 
 export const MODES = ['agentic', 'regular'];
 export const SWITCHES = ['on', 'off'];
@@ -209,7 +211,7 @@ export function normalizeConfig(input) {
   };
 }
 
-export function writeConfig(configPath, config) {
+export function writeConfig(configPath, config, { root = dirname(configPath) } = {}) {
   const { degraded, problems, ...persisted } = config;
-  writeFileSync(configPath, `${JSON.stringify(persisted, null, 2)}\n`);
+  safeAtomicWrite(root, configPath, `${JSON.stringify(persisted, null, 2)}\n`);
 }

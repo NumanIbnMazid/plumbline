@@ -30,9 +30,10 @@ plumb init
 ```
 
 That's the whole integration. It works on a fresh repository and on a
-twelve-year-old one: existing `AGENTS.md`, `CLAUDE.md`, and tool settings are
-**merged, never overwritten** — Plumbline only ever edits the region between its
-own markers.
+twelve-year-old one: existing `AGENTS.md` and `CLAUDE.md` are changed only
+between Plumbline's markers, while every existing Claude or Gemini settings
+file is byte-preserved. Automatic settings are published only when their path
+is missing.
 
 ```bash
 plumb check     # is this project actually governed?
@@ -40,10 +41,16 @@ plumb dash      # open the dashboard
 ```
 
 Prefer not to link? Call it by path — `node ~/src/plumbline/bin/plumb.mjs init` —
-and `init` writes a session hook pointing at that clone, so the digest still
-fires. Prefer it per-project? `npm install --save-dev
-git+https://github.com/NumanIbnMazid/plumbline.git` and the hook becomes a
-relative path every teammate shares.
+and `init` publishes the runtime closure into a private, content-addressed store
+beneath Git's common metadata directory. Automatic commands verify those bytes,
+copy them into a new unpredictable execution directory, run and await the fresh
+copy, then remove it. They never import the stable object directly and never use
+a project-relative alias, registry lookup, `npx`, or `PATH` fallback. Outside a
+Git worktree the same design uses `.plumbline/private/`. The command is
+machine-specific in either case: every teammate runs `plumb init`, and refreshes
+it after moving or upgrading Node or the package. Interactive commands remain a
+direct canonical Node + source-script invocation, separate from automatic
+execution and truthful about the originating installation.
 
 ## What you get
 
@@ -54,8 +61,18 @@ plumbline.config.json      the switches — yours alone
   project/                 your rules: stack, domain, conventions
   WORKFLOW.md              how autonomous work is governed here
   runs/                    one directory per run: checkpoint, journal, ledger
-AGENTS.md  CLAUDE.md  .cursor/rules/  .claude/settings.json   (bridges + hooks)
+  private/                 automatic runtime/state fallback outside Git only
+AGENTS.md  CLAUDE.md  .cursor/rules/                    (shared bridges)
+.claude/settings.local.json                              (local Claude wiring)
 ```
+
+In Git repositories the private runtime and per-worktree ownership manifest live
+under `<git-common-dir>/plumbline/`, outside the branch-controlled worktree.
+Gemini is wired only when its untracked workspace settings path is missing.
+Claude follows the same creation-only boundary for
+`.claude/settings.local.json`. Any existing file—tracked, untracked, valid, or
+malformed—is preserved and reported as requiring a manual refresh. Git probe
+errors also fail closed instead of selecting a branch-controlled fallback.
 
 ### Two layers that never collide
 

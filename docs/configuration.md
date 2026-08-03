@@ -25,7 +25,7 @@ It's an ordinary file in the repository — `.gitignore` excludes only `.plumbli
 
 | Field | Type | Default | Effect |
 |---|---|---|---|
-| `plumbline` | string | current CLI version | Records which Plumbline version last wrote this file. Informational — nothing reads it to gate behavior; `.plumbline/installed.json` is what `plumb doctor` and the dashboard compare against the running CLI to decide whether an upgrade is available. |
+| `plumbline` | string | current CLI version | Records which Plumbline version last wrote this file. Informational — nothing reads it to gate behavior; doctor/dashboard use the semantically validated private per-worktree manifest for installed-version and upgrade status. |
 | `projectName` | string | the repository's directory name | Shown in the session digest banner and `plumb status`. Falls back to `"unknown"` if blank or not a string. |
 | `mode` | `"agentic"` \| `"regular"` | `"agentic"` | See [Mode](#mode). |
 | `watchdog` | `"on"` \| `"off"` | `"on"` | See [Watchdog](#watchdog). |
@@ -34,10 +34,10 @@ It's an ordinary file in the repository — `.gitignore` excludes only `.plumbli
 | `budgets.maxIterations` | number ≥ 0 | `40` | Recorded into the run manifest as a declared unit-count ceiling, for the same agent-enforced discipline as `maxHours`. |
 | `budgets.windDownPct` | number 0–100 | `80` | The percentage of any ceiling at which a run should stop starting new work and checkpoint what's in flight. Recorded per-run as `windDownAtPct`. Values above 100 are clamped to 100, with a problem recorded. |
 | `gates` | array of `{ name: string, command: string[] }` | `[]` | Commands `plumb check --gates` and `plumb run gate` execute to prove "done" mechanically. See [Why gates are argv arrays](#why-gates-are-argv-arrays-not-shell-strings). |
-| `tools.claude` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `CLAUDE.md` and wire the `.claude/settings.json` `SessionStart` hook. |
+| `tools.claude` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `CLAUDE.md` and create a complete machine-local `.claude/settings.local.json` when it is missing. Existing local and shared settings are byte-preserved and require manual refresh. |
 | `tools.cursor` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `.cursor/rules/plumbline.mdc`. |
 | `tools.codex` | boolean | `true` | Present for status reporting (`plumb doctor`); does not gate any wiring step. `AGENTS.md`, which Codex CLI reads, is written unconditionally regardless of this switch. See [tool integration](tools.md). |
-| `tools.gemini` | boolean | `false` | Whether `plumb init`/`plumb upgrade` write `.gemini/settings.json` (an `AGENTS.md` context pointer plus a `SessionStart` hook). Off by default. |
+| `tools.gemini` | boolean | `false` | Whether `plumb init`/`plumb upgrade` create `.gemini/settings.json` when it is missing and untracked. Existing settings are byte-preserved and reported as requiring manual refresh. Off by default. |
 | `dashboard.port` | integer 1024–65535 | `7317` | Port `plumb dash` binds on `127.0.0.1`. Overridable per-invocation with `plumb dash --port N` without editing the file. |
 
 There is no `tools.kimi` switch. Kimi, like Codex CLI, reads `AGENTS.md` natively and has no tool-specific file Plumbline could gate.
@@ -202,4 +202,6 @@ the gates in this project are trustworthy.
 
 A malformed value falls back to `off`, unlike `mode` and `watchdog` where the
 safe fallback is the stricter setting: a typo must not silently start blocking
-turns. Switching it back to `off` removes the hook.
+turns. The switch is applied when Plumbline creates a missing settings file.
+Changing it later does not rewrite an existing file; the reported manual-refresh
+action is the prompt to make that owner-controlled edit yourself.

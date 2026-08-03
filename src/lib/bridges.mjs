@@ -1,37 +1,41 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { PACKAGE_ROOT } from './paths.mjs';
+import { join } from 'node:path';
+import { readOwnershipState, privateLayout, workspacePathDisposition } from './private-state.mjs';
+import {
+  RUNTIME_VERIFY_MARKER,
+  manualCliCommand,
+  runtimeCommandSet,
+  runtimeIdentity,
+} from './runtime-integrity.mjs';
+import { readFileSnapshot, safeAtomicWrite, safeReadFile } from './safe-fs.mjs';
 
 export const BEGIN = '<!-- plumbline:begin — managed block, edits here are overwritten -->';
 export const END = '<!-- plumbline:end -->';
+export const HOOK_MARKER = RUNTIME_VERIFY_MARKER;
+export const GUARD_MARKER = 'guard';
+export const STATUS_LINE_REFRESH_SECONDS = 5;
 
-/**
- * Insert or replace the managed block inside a file we do not own.
- *
- * Integrating into an existing project means every root file may already carry
- * the owner's words. We only ever touch the region between our markers; if the
- * file exists and has no markers, the block is appended and the existing text
- * is left exactly as it was.
- */
-export function upsertBlock(file, block) {
+export function upsertBlock(file, block, { root } = {}) {
+  const anchor = root ?? join(file, '..');
   const managed = `${BEGIN}\n${block.trimEnd()}\n${END}\n`;
-  if (!existsSync(file)) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, managed);
+  const current = safeReadFile(anchor, file, { encoding: 'utf8', missingValue: null });
+  if (current === null) {
+    safeAtomicWrite(anchor, file, managed);
     return 'created';
   }
-  const current = readFileSync(file, 'utf8');
   const start = current.indexOf(BEGIN);
   const end = current.indexOf(END);
+  let next;
+  let action;
   if (start !== -1 && end !== -1 && end > start) {
-    const next = `${current.slice(0, start)}${managed}${current.slice(end + END.length).replace(/^\n/, '')}`;
-    if (next === current) return 'unchanged';
-    writeFileSync(file, next);
-    return 'updated';
+    next = `${current.slice(0, start)}${managed}${current.slice(end + END.length).replace(/^\n/, '')}`;
+    action = 'updated';
+  } else {
+    next = `${current}${current.endsWith('\n') ? '\n' : '\n\n'}${managed}`;
+    action = 'appended';
   }
-  const separator = current.endsWith('\n') ? '\n' : '\n\n';
-  writeFileSync(file, `${current}${separator}${managed}`);
-  return 'appended';
+  if (next === current) return 'unchanged';
+  safeAtomicWrite(anchor, file, next);
+  return action;
 }
 
 export function bridgeBlock({ home, tool }) {
@@ -39,43 +43,30 @@ export function bridgeBlock({ home, tool }) {
     `1. \`${home}/core/\` — the managed rule surface. Read every file; they apply together.`,
     `2. \`${home}/project/\` — this project's own rules (stack, domain, conventions).`,
     `3. \`${home}/WORKFLOW.md\` — how autonomous and long-running work is governed.`,
-    `4. \`plumbline.config.json\` — current mode, watchdog state, budgets, gates. Read it; never edit it.`,
+    '4. `plumbline.config.json` — current mode, watchdog state, budgets, gates. Read it; never edit it.',
   ];
-  const preamble =
-    tool === 'claude'
-      ? 'Claude Code entry point.'
-      : tool === 'cursor'
-        ? 'Cursor rule bridge.'
-        : 'Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any tool that reads AGENTS.md).';
-
+  const preamble = tool === 'claude'
+    ? 'Claude Code entry point.'
+    : tool === 'cursor'
+      ? 'Cursor rule bridge.'
+      : 'Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any tool that reads AGENTS.md).';
   return [
-    '## Governance (Plumbline)',
-    '',
+    '## Governance (Plumbline)', '',
     `${preamble} This block is a bridge: the rules live in the files below.`,
     'Read them from disk at the start of every session and after every resume or',
-    'compaction. Never act on a remembered version of a rule.',
-    '',
-    ...readingChain,
-    '',
-    'Print the current session digest at any time:',
-    '',
-    '```bash',
-    'plumb context',
-    '```',
-    '',
+    'compaction. Never act on a remembered version of a rule.', '', ...readingChain, '',
+    'Print the current session digest at any time:', '', '```bash', 'plumb context', '```', '',
     `Workflow prompts live in \`${home}/commands/\`. If this tool has slash`,
     'commands they are already installed for it; if not, read the matching file',
     'and follow it. `plumb-run` starts governed work, `plumb-resume` continues an',
     'unfinished run, `plumb-check` verifies, `plumb-attention` escalates,',
-    '`plumb-done` closes a run out, `plumb-status` reports.',
-    '',
+    '`plumb-done` closes a run out, `plumb-status` reports.', '',
     `Specialised roles live in \`${home}/agents/\`. If this tool supports`,
     'subagents they are already installed for it; if not, read the role file and',
     'adopt it. `orchestrator` is the role *this* session holds — it is the',
     'accountable parent of a run and is never spawned as a worker. The rest are',
     'workers: explorer, planner, implementer, reviewer, security-reviewer,',
-    'verifier, debugger. The reviewer must never review its own work.',
-    '',
+    'verifier, debugger. The reviewer must never review its own work.', '',
     'Non-negotiable regardless of task: no unauthorized bypassing of hooks,',
     'branch protection, or permission checks; no secrets or private data in',
     'git; report a check as passing only when its command ran here and',
@@ -83,184 +74,374 @@ export function bridgeBlock({ home, tool }) {
   ].join('\n');
 }
 
-/**
- * The hook command, deliberately resolved locally rather than through the
- * registry.
- *
- * A `SessionStart` hook runs constantly, so it must not need the network, and it
- * must not resolve a bare package name — both `plumbline` and `plumb` are taken
- * on npm by unrelated projects, and a governance hook that could execute a
- * stranger's package is worse than no hook. Prefer the installed path, fall back
- * to whatever `plumb` is on PATH for global installs.
- */
-export const HOOK_MARKER = 'plumb.mjs context';
-export const GUARD_MARKER = 'plumb.mjs guard stop';
-
-/**
- * Build a session-hook command that will actually run in *this* project.
- *
- * Plumbline is installed one of three ways, and a hook that assumes the wrong
- * one fails silently — the digest never fires and the project is ungoverned
- * while looking governed, which is the exact failure this tool exists to
- * prevent. So the command is computed at install time from what is really
- * reachable, and always keeps a PATH fallback for a global install.
- *
- * A bare package name is never used: both `plumbline` and `plumb` on npm
- * belong to unrelated projects, and a governance hook must not be able to
- * execute a stranger's package.
- */
-/**
- * How an agent should invoke this CLI from inside *this* project.
- *
- * The owner should be able to type an ordinary prompt into any tool and have
- * governed work start — no CLI syntax required of them. That only holds if the
- * agent knows a command that actually resolves here, so the digest prints this
- * rather than assuming `plumb` is on PATH.
- */
-export function cliCommand(root) {
-  const quote = (p) => (/[\s"']/.test(p) ? `"${p}"` : p);
-  const local = join(root, 'node_modules', '@numanibnmazid', 'plumbline', 'bin', 'plumb.mjs');
-  if (existsSync(local)) return 'node node_modules/@numanibnmazid/plumbline/bin/plumb.mjs';
-  const own = join(PACKAGE_ROOT, 'bin', 'plumb.mjs');
-  if (existsSync(own)) return `node ${quote(own)}`;
-  return 'plumb';
+function commandOptions(root, options = {}) {
+  const layout = options.layout ?? privateLayout(root);
+  const identity = options.identity ?? runtimeIdentity(root, { ...options, layout });
+  return { layout, identity };
 }
 
-export function contextCommand(root, { win = process.platform === 'win32' } = {}) {
-  const quote = (p) => (/[\s"']/.test(p) ? `"${p}"` : p);
-  // `2>/dev/null` is meaningless on Windows and would be passed to node as a
-  // literal argument. `||` is valid in both cmd and POSIX shells, so only the
-  // redirect is platform-specific.
-  const quiet = win ? '' : ' 2>/dev/null';
-
-  // 1. A dependency of the project: relative, so it works for every teammate.
-  const local = join(root, 'node_modules', '@numanibnmazid', 'plumbline', 'bin', 'plumb.mjs');
-  if (existsSync(local)) {
-    return `node node_modules/@numanibnmazid/plumbline/bin/${HOOK_MARKER}${quiet} || plumb context`;
-  }
-
-  // 2. Running from a clone: point at that clone by absolute path. Machine
-  //    specific by nature, which is why the PATH fallback stays.
-  const own = join(PACKAGE_ROOT, 'bin', 'plumb.mjs');
-  if (existsSync(own)) {
-    return `node ${quote(own)} context${quiet} || plumb context`;
-  }
-
-  // 3. Nothing resolvable here; rely on PATH.
-  return 'plumb context';
+/** Automatic consumers only; the manual CLI remains bound to the source install. */
+export function automaticCommands(root, options = {}) {
+  const { identity } = commandOptions(root, options);
+  return { identity, ...runtimeCommandSet(identity, { win: options.win }) };
 }
 
-/**
- * Recognise a hook this tool wrote in any released form, so an upgrade replaces
- * its own stale entry instead of stacking a second one beside it. Matching on
- * "plumbline" plus "context" catches the older `npx plumbline context` shape
- * without touching hooks the owner wrote.
- */
-function isOurHook(entry) {
-  const text = JSON.stringify(entry ?? '');
-  return text.includes('context') && (text.includes('plumbline') || text.includes('plumb context'));
+export function cliCommand(root, options = {}) {
+  const { identity } = commandOptions(root, options);
+  return manualCliCommand(identity, { win: options.win });
 }
 
-/** The Stop-hook command, resolved the same way the session hook is. */
-export function guardCommand(root, which = 'stop') {
-  return contextCommand(root).split(' context')[0].concat(` guard ${which}`);
+export function contextCommand(root, options) {
+  return automaticCommands(root, options).claudeContext;
 }
 
-/**
- * Every hook the guard switch installs.
- *
- * Behind one switch on purpose: a hook that can refuse to finish is not
- * something to turn on in someone's project piecemeal, and switching the guard
- * off must remove all of them rather than leave some installed and inert.
- */
+export function geminiContextCommand(root, options) {
+  return automaticCommands(root, options).geminiContext;
+}
+
+function claudeHookCommand(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  if (Object.keys(entry).length !== 1 || !Array.isArray(entry.hooks) || entry.hooks.length !== 1) return null;
+  const hook = entry.hooks[0];
+  if (!hook || typeof hook !== 'object' || Array.isArray(hook)) return null;
+  return Object.keys(hook).sort().join(',') === 'command,type' && hook.type === 'command' && typeof hook.command === 'string'
+    ? hook.command
+    : null;
+}
+
+function geminiHookCommand(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  if (Object.keys(entry).length !== 1 || !Array.isArray(entry.hooks) || entry.hooks.length !== 1) return null;
+  const hook = entry.hooks[0];
+  if (!hook || typeof hook !== 'object' || Array.isArray(hook)) return null;
+  if (
+    Object.keys(hook).sort().join(',') !== 'command,name,timeout,type'
+    || hook.name !== 'plumbline-governance'
+    || hook.type !== 'command'
+    || hook.timeout !== 10000
+  ) return null;
+  return typeof hook.command === 'string' ? hook.command : null;
+}
+
 export const GUARD_HOOKS = [
   { event: 'Stop', which: 'stop' },
   { event: 'TaskCompleted', which: 'task-completed' },
   { event: 'TeammateIdle', which: 'teammate-idle' },
 ];
 
-function isOurGuard(entry) {
-  return /guard (stop|task-completed|teammate-idle)/.test(JSON.stringify(entry ?? ''));
+export function guardCommand(root, which = 'stop', options) {
+  const event = GUARD_HOOKS.find((entry) => entry.which === which)?.event;
+  if (!event) throw new Error(`Unknown guard command: ${which}`);
+  return automaticCommands(root, options).guards[event];
 }
 
-export function wireClaude(root, { guard = false } = {}) {
-  const file = join(root, '.claude', 'settings.json');
-  const settings = readJson(file) ?? {};
-  settings.hooks ??= {};
+export function statusLineCommand(root, options) {
+  return automaticCommands(root, options).statusLine;
+}
 
-  // The guard can refuse to end a turn, so switching it off must actually
-  // remove the hook rather than leave it installed and inert.
-  for (const { event, which } of GUARD_HOOKS) {
-    const existingHooks = Array.isArray(settings.hooks[event]) ? settings.hooks[event] : [];
-    const foreign = existingHooks.filter((entry) => !isOurGuard(entry));
-    if (guard) {
-      settings.hooks[event] = [...foreign, { hooks: [{ type: 'command', command: guardCommand(root, which) }] }];
-    } else if (foreign.length > 0) {
-      settings.hooks[event] = foreign;
-    } else {
-      delete settings.hooks[event];
+function trustedCommands(ownership) {
+  if (ownership?.status === 'valid') return ownership.commands;
+  return ownership?.authenticatedCommands ?? null;
+}
+
+function previousCommand(ownership, kind, event) {
+  const previous = trustedCommands(ownership);
+  if (!previous) return null;
+  if (kind === 'guard') return typeof previous.guards?.[event] === 'string' ? previous.guards[event] : null;
+  return typeof previous[kind] === 'string' ? previous[kind] : null;
+}
+
+function configuredStatusLine(current, command) {
+  return {
+    ...(current && typeof current === 'object' ? current : {}),
+    type: 'command', command,
+    refreshInterval: current?.refreshInterval ?? STATUS_LINE_REFRESH_SECONDS,
+  };
+}
+
+function readJson(root, relativePath) {
+  const file = join(root, ...relativePath.split('/'));
+  const snapshot = readFileSnapshot(root, file, { encoding: 'utf8' });
+  const text = snapshot.exists ? snapshot.text : null;
+  if (text === null) return { file, value: {}, exists: false, text: null, snapshot };
+  try {
+    const value = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('top-level value must be an object');
+    return { file, value, exists: true, text, snapshot };
+  } catch (error) {
+    return { file, value: null, exists: true, text, snapshot, invalid: true, reason: error.message };
+  }
+}
+
+const EXISTING_SETTINGS_ACTION = 'degraded (existing settings preserved; manual refresh required)';
+
+function preservedAction(staleCount, noun) {
+  if (staleCount === 0) return EXISTING_SETTINGS_ACTION;
+  const label = staleCount === 1 ? noun : `${noun}s`;
+  return `degraded (existing settings preserved; ${staleCount} authenticated stale ${label}; manual refresh required)`;
+}
+
+function eventEntries(settings, event) {
+  return Array.isArray(settings?.hooks?.[event]) ? settings.hooks[event] : [];
+}
+
+function countClaudeHooks(settings, commands, ownership) {
+  let authenticated = 0;
+  let current = 0;
+  for (const entry of eventEntries(settings, 'SessionStart')) {
+    const command = claudeHookCommand(entry);
+    if (command === commands.claudeContext) {
+      current += 1;
+      authenticated += 1;
+    } else if (command !== null && command === previousCommand(ownership, 'claudeContext')) authenticated += 1;
+  }
+  for (const { event } of GUARD_HOOKS) {
+    for (const entry of eventEntries(settings, event)) {
+      const command = claudeHookCommand(entry);
+      if (command === commands.guards[event]) {
+        current += 1;
+        authenticated += 1;
+      } else if (command !== null && command === previousCommand(ownership, 'guard', event)) authenticated += 1;
     }
   }
-  const existing = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
-  const foreign = existing.filter((entry) => !isOurHook(entry));
-  const current = existing.filter(isOurHook);
-  const command = contextCommand(root);
-  const alreadyCurrent = current.length === 1 && JSON.stringify(current[0]).includes(command);
-
-  settings.hooks.SessionStart = [...foreign, { hooks: [{ type: 'command', command }] }];
-  writeJson(file, settings);
-  return alreadyCurrent ? 'unchanged' : current.length > 0 ? 'updated' : 'wired';
+  return { authenticated, current, stale: authenticated - current, removed: 0 };
 }
 
-export function wireGemini(root) {
-  const file = join(root, '.gemini', 'settings.json');
-  const settings = readJson(file) ?? {};
-  const context = settings.context ?? {};
-  const names = new Set(Array.isArray(context.fileName) ? context.fileName : []);
-  names.add('AGENTS.md');
-  settings.context = { ...context, fileName: [...names] };
-  settings.hooks ??= {};
-  const existing = Array.isArray(settings.hooks.SessionStart) ? settings.hooks.SessionStart : [];
-  settings.hooks.SessionStart = [
-    ...existing.filter((entry) => !isOurHook(entry)),
-    {
-      hooks: [
-        { name: 'plumbline-governance', type: 'command', command: contextCommand(root), timeout: 10000 },
-      ],
+function countStatusLine(settings, commands, ownership) {
+  const entry = settings?.statusLine;
+  const current = entry?.type === 'command' && entry.command === commands.statusLine ? 1 : 0;
+  const authenticated = current || (
+    entry?.type === 'command' && entry.command === previousCommand(ownership, 'statusLine')
+  ) ? 1 : 0;
+  return { authenticated, current, stale: authenticated - current, removed: 0 };
+}
+
+function countGeminiHooks(settings, commands, ownership) {
+  let authenticated = 0;
+  let current = 0;
+  for (const entry of eventEntries(settings, 'SessionStart')) {
+    const command = geminiHookCommand(entry);
+    if (command === commands.geminiContext) {
+      current += 1;
+      authenticated += 1;
+    } else if (command !== null && command === previousCommand(ownership, 'geminiContext')) authenticated += 1;
+  }
+  return { authenticated, current, stale: authenticated - current, removed: 0 };
+}
+
+function newClaudeSettings(commands, guard) {
+  const hooks = {
+    SessionStart: [{ hooks: [{ type: 'command', command: commands.claudeContext }] }],
+  };
+  if (guard) {
+    for (const { event } of GUARD_HOOKS) {
+      hooks[event] = [{ hooks: [{ type: 'command', command: commands.guards[event] }] }];
+    }
+  }
+  return { hooks, statusLine: configuredStatusLine(null, commands.statusLine) };
+}
+
+function wiringOptions(options = {}) {
+  if ('commandOptions' in options || 'previousCommands' in options || 'ownership' in options) return options;
+  return { commandOptions: options };
+}
+
+export function planStatusLine(root, options = {}) {
+  const { commandOptions = {}, previousCommands, ownership = previousCommands } = wiringOptions(options);
+  const local = readJson(root, '.claude/settings.local.json');
+  const commands = automaticCommands(root, commandOptions);
+  if (local.exists) return preservedAction(countStatusLine(local.value, commands, ownership).stale, 'status command');
+  return 'create';
+}
+
+/** Creation-only Claude disposition consumed by plan and apply. */
+export function claudeWiringDisposition(root, { guard = false, commandOptions = {}, ownership } = {}) {
+  const workspace = workspacePathDisposition(root, '.claude/settings.local.json');
+  const local = readJson(root, '.claude/settings.local.json');
+  const shared = readJson(root, '.claude/settings.json');
+  const commands = automaticCommands(root, commandOptions);
+  if (!local.exists && workspace.unknown) throw new Error(workspace.reason);
+  const publish = !local.exists && !workspace.tracked;
+  const next = publish ? newClaudeSettings(commands, guard) : local.value;
+  const localHooks = countClaudeHooks(local.value, commands, ownership);
+  const localStatus = countStatusLine(local.value, commands, ownership);
+  const sharedHooks = countClaudeHooks(shared.value, commands, ownership);
+  const sharedStatus = countStatusLine(shared.value, commands, ownership);
+  const missingTracked = !local.exists && workspace.tracked;
+  const hookAction = publish
+    ? 'create'
+    : missingTracked
+      ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
+      : preservedAction(localHooks.stale, 'hook command');
+  const statusAction = publish
+    ? 'create'
+    : missingTracked
+      ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
+      : preservedAction(localStatus.stale, 'status command');
+  const sharedStale = sharedHooks.stale + sharedStatus.stale;
+  return {
+    workspace,
+    local: {
+      ...local,
+      next,
+      publish,
+      changed: publish,
+      counts: { hooks: localHooks, status: localStatus },
     },
-  ];
-  writeJson(file, settings);
-  return 'wired';
+    shared: {
+      ...shared,
+      next: shared.value,
+      publish: false,
+      changed: false,
+      counts: { hooks: sharedHooks, status: sharedStatus },
+      action: shared.exists ? preservedAction(sharedStale, 'command') : 'unchanged',
+    },
+    actions: [
+      { item: '.claude/settings.local.json', action: hookAction },
+      { item: '.claude/settings.local.json (status line)', action: statusAction },
+      { item: '.claude/settings.json', action: shared.exists ? preservedAction(sharedStale, 'command') : 'unchanged' },
+    ],
+  };
+}
+
+/** Creation-only Gemini disposition consumed by plan and apply. */
+export function geminiWiringDisposition(root, { commandOptions = {}, ownership } = {}) {
+  const workspace = workspacePathDisposition(root, '.gemini/settings.json');
+  const current = readJson(root, '.gemini/settings.json');
+  const commands = automaticCommands(root, commandOptions);
+  if (!current.exists && workspace.unknown) throw new Error(workspace.reason);
+  const publish = !current.exists && !workspace.tracked;
+  const settings = publish ? {
+    context: { fileName: ['AGENTS.md'] },
+    hooks: { SessionStart: [{
+      hooks: [{ name: 'plumbline-governance', type: 'command', command: commands.geminiContext, timeout: 10000 }],
+    }] },
+  } : current.value;
+  const counts = countGeminiHooks(current.value, commands, ownership);
+  return {
+    workspace,
+    file: current.file,
+    snapshot: current.snapshot,
+    next: settings,
+    publish,
+    changed: publish,
+    counts,
+    action: publish
+      ? 'create'
+      : !current.exists && workspace.tracked
+        ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
+        : preservedAction(counts.stale, 'hook command'),
+  };
 }
 
 export function wireCursor(root, home) {
   const file = join(root, '.cursor', 'rules', 'plumbline.mdc');
-  mkdirSync(dirname(file), { recursive: true });
-  const body = [
-    '---',
-    'description: Discover this project\'s canonical agent rules',
-    'alwaysApply: true',
-    '---',
-    '',
-    bridgeBlock({ home, tool: 'cursor' }),
-    '',
-  ].join('\n');
-  writeFileSync(file, body);
-  return 'wired';
+  const body = ['---', 'description: Discover this project\'s canonical agent rules', 'alwaysApply: true', '---', '', bridgeBlock({ home, tool: 'cursor' }), ''].join('\n');
+  const action = safeAtomicWrite(root, file, body);
+  return action === 'unchanged' ? 'unchanged' : 'wired';
 }
 
-function readJson(file) {
-  if (!existsSync(file)) return null;
+/** Exact parsed health shared by check, doctor, and hook reporting. */
+export function automaticWiringHealth(root, { ownershipState } = {}) {
+  let ownership;
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    ownership = ownershipState ?? readOwnershipState(root);
   } catch (error) {
-    throw new Error(
-      `${file} is not valid JSON, so it cannot be merged safely. Fix or move it, then rerun. (${error.message})`,
-    );
+    return {
+      manifest: 'unknown',
+      claude: { healthy: false, degraded: true, state: error.message },
+      gemini: { healthy: false, degraded: true, state: error.message },
+      ownership: { status: 'unknown', reason: error.message },
+    };
   }
+  if (ownership.status !== 'valid' || ownership.source !== 'private') {
+    return {
+      manifest: ownership.status,
+      claude: { healthy: false, state: `invalid private installation state (${ownership.status})` },
+      gemini: { healthy: false, state: `invalid private installation state (${ownership.status})` },
+      ownership,
+    };
+  }
+  const commands = ownership.commands;
+  const claudeWorkspace = workspacePathDisposition(root, '.claude/settings.local.json');
+  if (claudeWorkspace.unknown) {
+    return {
+      manifest: 'valid', ownership,
+      claude: { healthy: false, degraded: true, state: claudeWorkspace.reason },
+      gemini: geminiHealth(root, commands, ownership),
+    };
+  }
+  if (claudeWorkspace.tracked) {
+    return {
+      manifest: 'valid', ownership,
+      claude: { healthy: false, degraded: true, state: 'not wired because local settings are tracked' },
+      gemini: geminiHealth(root, commands, ownership),
+    };
+  }
+  const localClaude = readJson(root, '.claude/settings.local.json');
+  const sharedClaude = readJson(root, '.claude/settings.json');
+  if (!localClaude.exists || localClaude.invalid) {
+    const state = localClaude.invalid
+      ? `existing settings preserved; manual refresh required (invalid JSON: ${localClaude.reason})`
+      : 'local settings are missing';
+    return {
+      manifest: 'valid', ownership,
+      claude: { healthy: false, degraded: localClaude.invalid, state },
+      gemini: geminiHealth(root, commands, ownership),
+    };
+  }
+  if (sharedClaude.invalid) {
+    return {
+      manifest: 'valid', ownership,
+      claude: {
+        healthy: false,
+        degraded: true,
+        state: `existing shared settings preserved; manual refresh required (invalid JSON: ${sharedClaude.reason})`,
+      },
+      gemini: geminiHealth(root, commands, ownership),
+    };
+  }
+  const localCounts = countClaudeHooks(localClaude.value, commands, ownership);
+  const sharedCounts = countClaudeHooks(sharedClaude.value, commands, ownership);
+  const staleAuthenticated = localCounts.stale + sharedCounts.authenticated;
+  const healthy = localCounts.current === 1 && staleAuthenticated === 0;
+  return {
+    manifest: 'valid', ownership,
+    claude: {
+      healthy,
+      degraded: !healthy,
+      state: healthy
+        ? 'wired locally'
+        : staleAuthenticated > 0
+          ? `${staleAuthenticated} authenticated stale project hook command(s); existing settings preserved; manual refresh required`
+          : 'SessionStart hook not wired locally; existing settings preserved; manual refresh required',
+    },
+    gemini: geminiHealth(root, commands, ownership),
+  };
 }
 
-function writeJson(file, value) {
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+function geminiHealth(root, commands, ownership) {
+  const workspace = workspacePathDisposition(root, '.gemini/settings.json');
+  if (workspace.unknown) return { healthy: false, degraded: true, state: workspace.reason };
+  if (workspace.tracked) return { healthy: false, degraded: true, state: 'not wired because workspace settings are tracked' };
+  const settings = readJson(root, '.gemini/settings.json');
+  if (!settings.exists) return { healthy: false, state: 'workspace settings are missing' };
+  if (settings.invalid) {
+    return {
+      healthy: false,
+      degraded: true,
+      state: `existing settings preserved; manual refresh required (invalid JSON: ${settings.reason})`,
+    };
+  }
+  const counts = countGeminiHooks(settings.value, commands, ownership);
+  const healthy = counts.current === 1 && counts.stale === 0;
+  return {
+    healthy,
+    degraded: !healthy,
+    state: healthy
+      ? 'wired locally'
+      : counts.stale > 0
+        ? `${counts.stale} authenticated stale hook command(s); existing settings preserved; manual refresh required`
+        : 'SessionStart hook not wired locally; existing settings preserved; manual refresh required',
+  };
 }

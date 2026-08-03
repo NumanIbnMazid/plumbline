@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, watch as watchFiles, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { join, relative } from 'node:path';
 import { readConfig } from '../lib/config.mjs';
 import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
-import { install, planInstall, readInstalledManifest, upgrade } from '../lib/install.mjs';
+import { install, planInstall, upgrade } from '../lib/install.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { agentNames, commandNames } from '../lib/rules.mjs';
 import {
@@ -24,6 +25,7 @@ import {
   writeFinding,
 } from '../lib/runs.mjs';
 import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
+import { DEFAULT_WIDTH, statusLine, toolContext } from '../lib/status-line.mjs';
 import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
 import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } from '../lib/claims.mjs';
 import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
@@ -57,7 +59,9 @@ import { forgetProject, listProjects, pruneProjects, registryPath } from '../lib
 const HELP = `plumbline ${packageVersion()} — governance harness for autonomous AI coding agents
 
   plumb init [--dry-run]     install or repair governance in this project
-  plumb context              print the session digest (used by tool hooks)
+  plumb context              print the session digest (used interactively and by Claude)
+  plumb context --format gemini-hook
+                             emit Gemini SessionStart JSON only
   plumb guard stop|task-completed|teammate-idle
                              refuse to finish on unproven or abandoned work (hooks)
   plumb check [--gates]      verify the governance surface; --gates also runs them
@@ -103,7 +107,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb authority check --claim "..."
                              owner authority lives in answered entries, not in
                              what another agent says was approved
-  plumb hud [--line]         what the agents on this run are doing right now
+  plumb hud [--line|--watch] what the agents on this run are doing right now
+  plumb status-line          one line for your tool's status bar (reads its JSON on stdin)
   plumb watch <runId> [--takeover] -- <agent command...>
                              keep working while scope remains: waits out usage
                              limits, retries crashes, and stops when the work is
@@ -143,7 +148,7 @@ export async function main(argv) {
     case 'init':
       return cmdInit(root, rest);
     case 'context':
-      return cmdContext(paths, config);
+      return cmdContext(paths, config, rest);
     case 'guard':
       return cmdGuard(paths, config, rest);
     case 'check':
@@ -186,6 +191,8 @@ export async function main(argv) {
       return cmdDecide(paths, rest);
     case 'hud':
       return cmdHud(paths, config, rest);
+    case 'status-line':
+      return cmdStatusLine(paths, config, rest);
     case 'watch':
       return cmdWatch(paths, config, rest);
     case 'service':
@@ -244,9 +251,22 @@ function cmdInit(root, rest) {
   return 0;
 }
 
-function cmdContext(paths, config) {
-  process.stdout.write(sessionDigest(paths, config, { home: HOME_DIR }));
-  return 0;
+function cmdContext(paths, config, rest = []) {
+  const digest = sessionDigest(paths, config, { home: HOME_DIR });
+  if (rest.length === 0) {
+    process.stdout.write(digest);
+    return 0;
+  }
+  if (rest.length === 2 && rest[0] === '--format' && rest[1] === 'gemini-hook') {
+    process.stdout.write(`${JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'SessionStart',
+        additionalContext: digest,
+      },
+    })}\n`);
+    return 0;
+  }
+  throw new Error('usage: plumb context [--format gemini-hook]');
 }
 
 /**
@@ -1155,27 +1175,15 @@ function cmdDecide(paths, rest) {
  * dashboard — both fold the same events through the same function.
  */
 function cmdHud(paths, config, rest) {
-  const runs = listRuns(paths).filter((run) => run.state === 'active' || run.state === 'parked');
-  const oneLine = rest.includes('--line');
-  if (runs.length === 0) {
-    out(oneLine ? `⚖ ${config.projectName} · no run open` : `⚖ ${config.projectName} — no unfinished run.`);
+  if (rest.includes('--watch')) return watchHud(paths, config, rest.filter((arg) => arg !== '--watch'));
+
+  const runs = listRuns(paths).filter((run) => ['active', 'parked', 'stopped'].includes(run.state));
+  if (rest.includes('--line')) {
+    out(statusLine(runs, config, { width: widthFlag(rest) ?? terminalWidth() }));
     return 0;
   }
-  const rows = runs.flatMap((run) => liveAgents(run.dir).map((agent) => ({ run, agent })));
-  const working = rows.filter(({ agent }) => !agent.finished);
-  const attention = runs.flatMap((run) => run.attention.filter((entry) => entry.level !== 'A0'));
-
-  if (oneLine) {
-    const worst = working.some(({ agent }) => agent.health === 'critical')
-      ? HEALTH_ICON.critical
-      : working.some(({ agent }) => agent.health === 'warning')
-        ? HEALTH_ICON.warning
-        : HEALTH_ICON.healthy;
-    const parts = [`⚖ ${config.projectName}`, runs[0].runId, `${worst} ${working.length} active`];
-    const p = runs[0].progress;
-    parts.push(`${p.done}/${p.done + p.inflight + p.notStarted} done`);
-    if (attention.length > 0) parts.push(`⚠ ${attention.length} needs you`);
-    out(parts.join(' · '));
+  if (runs.length === 0) {
+    out(`⚖ ${config.projectName} — no unfinished run.`);
     return 0;
   }
 
@@ -1210,6 +1218,119 @@ function cmdHud(paths, config, rest) {
     }
   }
   return 0;
+}
+
+/** Refresh the HUD when its run files change, until the terminal asks it to stop. */
+function watchHud(paths, config, rest) {
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    let closed = false;
+    const draw = () => {
+      if (process.stdout.isTTY) process.stdout.write('\u001b[2J\u001b[H');
+      cmdHud(paths, config, rest);
+    };
+    const watcher = watchRunFiles(paths, () => {
+      clearTimeout(timer);
+      timer = setTimeout(draw, 50);
+    });
+    const finish = (error = null) => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      watcher.close();
+      process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
+      if (error) reject(error);
+      else resolve(0);
+    };
+    const onSignal = () => finish();
+    watcher.once('error', finish);
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+    draw();
+  });
+}
+
+/** Watch the run tree, falling back when recursive fs.watch is unavailable. */
+export function watchRunFiles(paths, onChange, { watch = watchFiles } = {}) {
+  try {
+    return watch(paths.runs, { recursive: true }, onChange);
+  } catch (error) {
+    if (!['ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'ERR_INVALID_ARG_VALUE', 'ERR_INVALID_OPT_VALUE'].includes(error?.code)) {
+      throw error;
+    }
+  }
+
+  const aggregate = new EventEmitter();
+  const watchers = new Map();
+  let closed = false;
+  aggregate.on('error', () => {});
+
+  const add = (dir, root = false) => {
+    if (closed || watchers.has(dir)) return;
+    const watcher = watch(dir, {}, () => {
+      if (root) reconcile();
+      onChange();
+    });
+    watcher.once('error', (error) => aggregate.emit('error', error));
+    watchers.set(dir, watcher);
+  };
+  const reconcile = () => {
+    if (!existsSync(paths.runs)) return;
+    const current = new Set();
+    for (const entry of readdirSync(paths.runs, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(paths.runs, entry.name);
+      current.add(dir);
+      add(dir);
+    }
+    for (const [dir, watcher] of watchers) {
+      if (dir === paths.runs || current.has(dir)) continue;
+      watcher.close();
+      watchers.delete(dir);
+    }
+  };
+
+  add(paths.runs, true);
+  reconcile();
+  aggregate.close = () => {
+    if (closed) return;
+    closed = true;
+    for (const watcher of watchers.values()) watcher.close();
+    watchers.clear();
+  };
+  return aggregate;
+}
+
+/**
+ * The status line, as a tool's status-line hook calls it.
+ *
+ * Distinct from `hud --line` in one way that matters: the tool hands it a JSON
+ * payload on stdin describing the session it is drawing for, and the line is
+ * better for naming the model. Everything else is the same composer, so the two
+ * surfaces cannot drift.
+ */
+function cmdStatusLine(paths, config, rest) {
+  const runs = listRuns(paths);
+  const width = widthFlag(rest) ?? terminalWidth();
+  out(statusLine(runs, config, { tool: toolContext(readStdin()), width }));
+  return 0;
+}
+
+function widthFlag(rest) {
+  const index = rest.indexOf('--width');
+  if (index === -1) return null;
+  const value = Number(rest[index + 1]);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * A status line is drawn into a terminal we cannot measure: the hook's stdout is
+ * a pipe, so `process.stdout.columns` is undefined exactly when it is needed.
+ * The documented floor is the honest default.
+ */
+function terminalWidth() {
+  return process.stdout.columns > 0 ? process.stdout.columns : DEFAULT_WIDTH;
 }
 
 function readStdin() {

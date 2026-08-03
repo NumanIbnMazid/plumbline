@@ -12,12 +12,13 @@ This refuses to run if `plumbline.config.json` doesn't exist yet (`nothing to up
 
 ## What it does
 
-1. **Reads `.plumbline/installed.json`** to know which version is currently installed (falls back to `"unknown"` if there's no manifest yet — for example, an install that predates the manifest).
+1. **Reads the private per-worktree manifest** below Git's common metadata directory (or `.plumbline/private/` outside Git). It grants ownership only when its complete source, runtime, root binding, and reconstructed command set validate. A tracked legacy `.plumbline/installed.json` is inert; a coherent untracked one can authenticate only the first migration.
 2. **Reads `plumbline.config.json`** as it currently stands, unmodified.
 3. **Replaces `.plumbline/core/`.** Every template file this CLI version ships is compared, byte for byte, against what's on disk, and rewritten only if it actually differs — `added` for a file that wasn't there, `updated` for one whose content changed. `WORKFLOW.md` is always rewritten to the shipped version. Any file already in `.plumbline/core/` that this version no longer ships is left in place but reported `retired (delete it)`.
 4. **Adds to `.plumbline/project/`, never overwrites it.** Any starter file this version ships that isn't already present gets created; every existing file — starter or your own — is left untouched.
-5. **Rewires tool entrypoints** the same way `plumb init` does: `AGENTS.md` unconditionally, and, per the `tools.*` switches, `CLAUDE.md` plus the Claude Code hook, the Cursor rule file, and the Gemini settings — so a bridge-text or hook-command change between releases reaches an already-installed project, not just fresh ones. This step is idempotent and self-healing: it recognizes a hook entry Plumbline itself wrote in an older released form (including a plain `npx plumbline context` shape from an earlier version) and replaces it in place, rather than leaving a stale copy stacked beside the current one. A `SessionStart` entry you wrote yourself is never touched. Already-correct wiring reports `unchanged`.
-6. **Writes a fresh `.plumbline/installed.json`** recording the new version, timestamp, current rule lists, and tool config, so the next `plumb doctor` or dashboard load compares against up-to-date state.
+5. **Publishes a private content object.** In Git the closure is stored under `<git-common-dir>/plumbline/runtime/<sha256>/`; outside Git it uses `.plumbline/private/runtime/`. A matching object is reused. An unsafe/tampered exact object is quarantined and rebuilt. Automatic invocations verify and copy its bytes into fresh private `exec/run-*` directories; they never import the stable object.
+6. **Publishes only missing tool settings.** A missing, untracked Claude or Gemini settings path is first appended to Git's local `info/exclude`, then published with a complete file using exclusive creation. Every existing settings file is byte-preserved and reported for manual refresh; authenticated old commands are identified but not removed.
+7. **Writes the private manifest last** recording canonical source/manual identity, worktree binding, private runtime identity, and every exact automatic command. A post-publication tracked or unknown Git state is terminal: Plumbline exactly compensates its worktree creation when safe, never changes the index, and publishes no manifest.
 
 ```
 $ plumb upgrade
@@ -52,11 +53,20 @@ In practice: run `plumb init` once, per project. Run `plumb upgrade` whenever yo
 
 ## What's tracked in git
 
-Everything `plumb upgrade` can touch is an ordinary file in the repository, with one exception. `.gitignore` excludes only `.plumbline/runs/` ("run state is local evidence, never shared history"); `plumbline.config.json`, `.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`, and `.plumbline/installed.json` are all meant to be committed.
+Commit `plumbline.config.json`, `.plumbline/core/`, `.plumbline/project/`,
+`.plumbline/WORKFLOW.md`, and shared bridge files. Git private state is outside
+the worktree. Do not commit `.claude/settings.local.json` or a locally wired
+untracked `.gemini/settings.json`; their exact paths are in Git's local
+`info/exclude`. `.plumbline/runs/` remains local evidence.
+
+If an older release left `.plumbline/installed.json` tracked, upgrade preserves
+it but never reads it as authority. Review/remove/untrack it as an ordinary owner
+decision; the new private manifest does not need it. A valid untracked legacy
+manifest may authenticate the first migration, then remains inert.
 
 ## Reviewing an upgrade before committing it
 
-Because of that, an upgrade is just a working-tree change like any other:
+The shared surface of an upgrade is still an ordinary working-tree change:
 
 ```bash
 plumb upgrade
@@ -64,7 +74,14 @@ git status
 git diff .plumbline/core/
 ```
 
-Read the diff before committing it, the same as you would for a dependency bump. There's no separate preview or dry-run mode — the diff itself is the preview. If you don't want the change, discard it the normal way (`git checkout -- .plumbline/core/`, or reverting in your editor); nothing about an upgrade is applied outside the working tree, so there's nothing else to undo.
+For a read-only preview of the same install/upgrade decision model, run `plumb
+init --dry-run`. It reports the exact private root, runtime and manifest
+dispositions (`create`, `update`, `unchanged`, `degraded`, or the specific
+runtime repair), local-exclude actions, Claude local/shared preservation, Gemini
+create/manual-refresh choice, and shared destinations without creating temp files or
+changing mtimes. Review the shared diff after a real upgrade as usual; private
+runtime/state and local excludes also change during apply, so the Git diff is
+not the whole effect.
 
 ## Retired-rule handling
 
@@ -99,7 +116,7 @@ To resolve it:
 ## If something goes wrong
 
 - `nothing to upgrade here — run "plumb init" first` — `plumbline.config.json` wasn't found at the resolved project root. Check you're running the command from inside the same repository `plumb init` was originally run in; see [getting started](getting-started.md) for how the root is found.
-- A `.claude/settings.json` or `.gemini/settings.json` that isn't valid JSON stops the entrypoint-rewiring step with an error, the same as `plumb init` — fix or move the file, then rerun `plumb upgrade`.
+- Invalid Claude local/shared or Gemini JSON stops preflight before any mutation. Symlinked/dangling destinations or non-directory parents are likewise refused rather than followed.
 - A core file you hand-edited reverts to the shipped text. This is expected — see the section above.
 
 ## Reading a release's changelog entry
@@ -116,7 +133,9 @@ cd ~/src/plumbline && git checkout v0.1.0
 
 Because the tool is installed from a clone, the pin is a git ref: check out the tag or commit you want and leave it there, and `plumb upgrade` will only ever write that version's rules. A project that pins it as a git `devDependency` can pin the same way (`git+https://github.com/NumanIbnMazid/plumbline.git#v0.1.0`).
 
-`.plumbline/installed.json` and the `plumbline` field in `plumbline.config.json` both record which version last wrote the surface, so a later drift between "what's installed" and "what the CLI would install now" stays visible instead of silent.
+The private per-worktree manifest and the `plumbline` field in
+`plumbline.config.json` record which version last wrote the surface. Only the
+private manifest records machine-specific runtime and command ownership.
 
 ## Why the exact package name matters here
 
@@ -127,12 +146,25 @@ Upgrading is always two separate steps, because moving the code and rewriting th
 
 Step 1 alone never touches `.plumbline/` or any bridge file — nothing runs automatically on install. That separation is deliberate: pulling a newer tool should not silently rewrite the rules a running project is being held to.
 
-## When the hook points at your clone
+## Refreshing machine-specific executable identities
 
-If you installed by clone and `npm link`, `init` writes a session hook naming that clone by absolute path, with a `|| plumb context` fallback for anyone who has `plumb` on `PATH`. That path is machine-specific by nature. Two consequences worth knowing:
+Every automatic command records a safely quoted canonical Node path, source
+origin, private store/object/exec paths, entry module, and SHA-256 identity. A
+zero-dependency `node -e` bootstrap verifies and copies the stable bytes into a
+fresh unpredictable directory, then awaits `src/cli/main.mjs` there. The stable
+object is never imported. This is true for clone + `npm link` and project
+dependency installs alike. There is no mutable worktree target,
+repository-relative alias, registry lookup, or PATH fallback.
 
-- **Moving or deleting the clone breaks the hook.** Re-run `plumb init` from the new location; `plumb doctor` reports the hook as unwired if it can no longer resolve.
-- **A teammate cloning your project gets the fallback**, which works if they have `plumb` on `PATH` and does nothing if they do not. For a shared repository, install Plumbline as a git `devDependency` instead — then the hook is a relative `node_modules/...` path that resolves identically for everyone.
+- **Every teammate and machine must wire its own paths.** Run `plumb init` (or
+  `plumb upgrade` for an existing installation) in each checkout.
+- **Moving or upgrading Node or Plumbline requires a refresh.** Re-run `plumb
+  init`/`plumb upgrade` after the Node executable moves or a different package
+  version should own the commands. The old private object remains usable until then.
+- **Broken authority fails closed.** Missing, changed, symlinked, non-regular,
+  or unsafely representable inputs are refused before package import. Upgrade
+  can quarantine and restore the exact private object; it never falls back
+  to PATH.
 
 ## What doesn't change, in one place
 
@@ -148,7 +180,10 @@ If you installed by clone and `npm link`, `init` writes a session hook naming th
 plumb doctor
 ```
 
-Under "Installation," this compares the version recorded in `.plumbline/installed.json` against the CLI you're currently running and either reports `installed layer matches this CLI (X)` or `installed layer is X, CLI is Y — run "plumb upgrade"`. The dashboard shows the same comparison as `version.upgradeAvailable` in `GET /api/state` — see [dashboard](dashboard.md).
+Under "Installation," this compares the version in the validated private
+manifest against the running CLI. Missing, invalid, or tracked-legacy state is
+reported as its real disposition instead of being silently treated as a version.
+The dashboard uses the same private-manifest source — see [dashboard](dashboard.md).
 
 ## Requirements
 
@@ -163,7 +198,10 @@ plumb check
 plumb doctor
 ```
 
-`plumb check` confirms the surface is intact — no missing files, no drift, and (if `tools.claude` is on) the `SessionStart` hook still wired. `plumb doctor` additionally confirms the installed version now matches the CLI, since `plumb upgrade` just rewrote `.plumbline/installed.json` to say so.
+`plumb check` confirms the surface is intact and (if Claude is enabled) the
+exact local `SessionStart` hook matches the valid private identity with no stale
+authenticated shared hook. `plumb doctor` additionally reports the private
+manifest/runtime and Gemini's local or tracked/degraded state.
 
 ## Updating every project at once
 
