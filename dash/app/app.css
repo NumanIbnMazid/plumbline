@@ -447,6 +447,32 @@ textarea.editor:focus { outline: 0; box-shadow: inset 0 0 0 2px var(--accent-sof
 }
 .toast.bad { background: var(--stop); color: #fff; }
 
+/* ---------------------------------------------------------- observatory */
+
+.observatory-table td { vertical-align: top; }
+.observatory-table th, .observatory-table td { white-space: nowrap; }
+.observatory-table td:nth-child(3), .observatory-table td:nth-child(4) { white-space: normal; min-width: 180px; }
+.health-icon { font-size: 15px; }
+.observatory-note, .ledger-note, .progress-note { margin: 0; padding: 10px 14px; border-top: 1px solid var(--line); }
+
+.decision { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.decision:last-child { border-bottom: 0; }
+.decision h3 { margin: 9px 0 7px; font-size: 15px; }
+.decision p { margin: 5px 0; font-size: 13px; line-height: 1.55; }
+
+.ledger-goal, .progress-goal { margin: 0; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+.ledger-table td, .unit-progress td { vertical-align: top; }
+.unit-progress td:first-child { min-width: 190px; max-width: 420px; }
+.summary-kv { grid-template-columns: 120px minmax(0, 1fr); }
+
+.finding { border-bottom: 1px solid var(--line); }
+.finding:last-child { border-bottom: 0; }
+.finding-excerpt { display: block; margin-top: 3px; max-width: 760px; white-space: normal; }
+.finding-body {
+  margin: 0; padding: 14px 16px; border-top: 1px solid var(--line); background: var(--panel-2);
+  color: var(--ink); font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
 @media (max-width: 900px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }

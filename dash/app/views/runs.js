@@ -1,5 +1,5 @@
 import { Bar, Card, Copy, Empty, Pill, StatePill, Term, ago, byUrgency, html, plural } from '../ui.js';
-import { useEffect, useState } from '../../vendor/preact.js';
+import { useEffect, useRef, useState } from '../../vendor/preact.js';
 import { api } from '../state.js';
 
 const COLUMNS = [
@@ -11,6 +11,128 @@ const COLUMNS = [
 function backlog(run) {
   const total = run.progress.done + run.progress.inflight + run.progress.notStarted;
   return { total, pct: total > 0 ? (run.progress.done / total) * 100 : 0 };
+}
+
+export function unitRows(run) {
+  return run?.unitProgress ?? [];
+}
+
+function UnitProgress({ run }) {
+  const units = unitRows(run);
+  if (units.length === 0) {
+    return html`<${Card} title="Unit progress"><${Empty}>No plan.json units recorded for this run.<//><//>`;
+  }
+  const gateLabel = (gate) => {
+    if (gate.status === 'not-recorded') return 'not recorded';
+    return `${gate.status}${gate.names.length ? ` · ${gate.names.join(', ')}` : ''}`;
+  };
+  return html`<${Card} title="Unit progress" flush=${true}>
+    <p class="small progress-goal"><strong>Goal:</strong> ${run.goal || 'not recorded'}</p>
+    <div class="table-wrap">
+      <table class="data unit-progress">
+        <thead><tr><th>Unit</th><th>State</th><th>Owner role</th><th>Gate</th><th>Findings</th><th>Commit</th></tr></thead>
+        <tbody>
+          ${units.map(
+            (unit) => html`<tr key=${unit.unit}>
+              <td><div class="mono">${unit.unit}</div>${unit.summary ? html`<div class="tiny muted">${unit.summary}</div>` : null}</td>
+              <td><${Pill} tone=${unit.state === 'done' ? 'ok' : unit.state === 'in-flight' ? 'accent' : ''}>${unit.state}<//></td>
+              <td class="tiny">${unit.role}</td>
+              <td class="tiny">${gateLabel(unit.gate)}<div class="muted">${unit.sources.gate ?? 'no linked source'}</div></td>
+              <td class="tiny">${unit.findings.length ? plural(unit.findings.length, 'finding', 'findings') : 'none recorded'}</td>
+              <td class="mono tiny">${unit.commit ?? 'not recorded'}</td>
+            </tr>`,
+          )}
+        </tbody>
+      </table>
+    </div>
+    <p class="tiny muted progress-note">Per-unit gates and commits are shown only when their evidence names the unit; a later run-wide pass is never borrowed.</p>
+  <//>`;
+}
+
+function Summary({ run }) {
+  const [summary, setSummary] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    setSummary(null);
+    api
+      .summary(run.runId, run.project)
+      .then((result) => !cancelled && setSummary(result))
+      .catch((error) => !cancelled && setSummary({ error: error.message }));
+    return () => {
+      cancelled = true;
+    };
+  }, [run.runId, run.project]);
+
+  if (!summary) return html`<${Card} title="Session summary"><p class="small muted" style="margin:0">Assembling from run files…</p><//>`;
+  if (summary.error) return html`<${Card} title="Session summary"><${Empty}>Could not assemble the summary: ${summary.error}<//><//>`;
+  const verification = summary.verification.absent
+    ? 'none recorded'
+    : `${summary.verification.passed.length} passed · ${summary.verification.failed.length} failed`;
+  return html`<${Card} title="Session summary">
+    <dl class="kv summary-kv">
+      <dt>Outcome</dt><dd>${summary.outcome.status}${summary.outcome.detail ? ` — ${summary.outcome.detail}` : ''}</dd>
+      <dt>Window</dt><dd>${summary.window.label}</dd>
+      <dt>Changes</dt><dd>${summary.changes.summary || summary.changes.unavailable || 'none recorded'}</dd>
+      <dt>Verification</dt><dd>${verification}</dd>
+      <dt>Findings</dt><dd>${summary.findings.absent ? 'none recorded' : `${summary.findings.items.length} recorded`}</dd>
+      <dt>Decisions</dt><dd>${summary.decisions.absent ? 'none recorded' : `${summary.decisions.items.length} recorded`}</dd>
+      <dt>Owner attention</dt><dd>${summary.attention.absent ? 'none recorded' : `${summary.attention.items.length} open`}</dd>
+      <dt>Remaining</dt><dd>${summary.remaining.absent ? 'none recorded' : `${summary.remaining.inflight.length} in flight · ${summary.remaining.notStarted.length} not started`}</dd>
+      <dt>Cost</dt><dd>${summary.cost.label}</dd>
+    </dl>
+    <p class="tiny muted" style="margin:10px 0 0">Deterministic schema v${summary.schemaVersion}; every value comes from the source-labelled summary API.</p>
+  <//>`;
+}
+
+export function createFindingRequestGate() {
+  let generation = 0;
+  return {
+    begin: (name) => ({ name, generation: ++generation }),
+    cancel: () => { generation += 1; },
+    isCurrent: (request, name) => request.generation === generation && request.name === name,
+  };
+}
+
+function Findings({ run }) {
+  const [open, setOpen] = useState(null);
+  const [body, setBody] = useState(null);
+  const requests = useRef(null);
+  if (!requests.current) requests.current = createFindingRequestGate();
+  if (!run.findings?.length) return html`<${Card} title="Findings"><${Empty}>No finding artifacts recorded for this run.<//><//>`;
+
+  const show = async (finding) => {
+    if (open === finding.name) {
+      requests.current.cancel();
+      setOpen(null);
+      setBody(null);
+      return;
+    }
+    setOpen(finding.name);
+    setBody(null);
+    const request = requests.current.begin(finding.name);
+    try {
+      const result = await api.finding(run.runId, run.project, finding.name);
+      if (requests.current.isCurrent(request, finding.name)) setBody({ ...result, name: finding.name });
+    } catch (error) {
+      if (requests.current.isCurrent(request, finding.name)) setBody({ name: finding.name, error: error.message });
+    }
+  };
+
+  return html`<${Card} title="Findings" flush=${true}>
+    ${run.findings.map(
+      (finding) => html`<div class="finding" key=${finding.name}>
+        <button type="button" class="doc-item" aria-current=${String(open === finding.name)} onClick=${() => show(finding)}>
+          <span><span class="mono">${finding.name}</span><span class="tiny muted finding-excerpt">${finding.excerpt || 'No excerpt recorded.'}</span></span>
+          <span class="path">${finding.role}/${finding.unit}</span>
+        </button>
+        ${open === finding.name
+          ? body?.name === finding.name && body?.error
+            ? html`<p class="notice stop">${body.error}</p>`
+            : html`<pre class="finding-body">${body?.name === finding.name ? body.markdown : 'Reading…'}</pre>`
+          : null}
+      </div>`,
+    )}
+  <//>`;
 }
 
 function RunCard({ run, onOpen, showProject }) {
@@ -267,6 +389,12 @@ export function RunDetail({ run, onBack }) {
           )}
         <//>`
       : null}
+
+    <${Summary} run=${run} />
+
+    <${UnitProgress} run=${run} />
+
+    <${Findings} run=${run} />
 
     <${Diff} run=${run} />
 

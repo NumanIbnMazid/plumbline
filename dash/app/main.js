@@ -6,17 +6,9 @@ import { RunsView } from './views/runs.js';
 import { DocsView } from './views/docs.js';
 import { SettingsView } from './views/settings.js';
 import { AgentsView } from './views/agents.js';
-
-const GLOBAL_VIEWS = [
-  { key: 'overview', label: 'Overview' },
-  { key: 'runs', label: 'All runs' },
-];
-const PROJECT_VIEWS = [
-  { key: 'project-runs', label: 'Runs' },
-  { key: 'docs', label: 'Rules & docs' },
-  { key: 'agents', label: 'Agents' },
-  { key: 'settings', label: 'Settings' },
-];
+import { ObservatoryView } from './views/observatory.js';
+import { DecisionsView } from './views/decisions.js';
+import { LedgerView } from './views/ledger.js';
 
 function Sidebar({ state, route, go, runs, project, version }) {
   const waiting = runs.filter((run) => run.attention.length > 0).length;
@@ -56,6 +48,9 @@ function Sidebar({ state, route, go, runs, project, version }) {
         )}
       </select>
       ${nav('project-runs', 'Runs', projectRuns.length)}
+      ${nav('observatory', 'Observatory', projectRuns.reduce((sum, run) => sum + (run.agents?.length ?? 0), 0))}
+      ${nav('decisions', 'Decisions', projectRuns.reduce((sum, run) => sum + (run.decisions?.length ?? 0), 0))}
+      ${nav('ledger', 'Ledger')}
       ${nav('docs', 'Rules & docs', project?.docs?.length ?? 0)}
       ${nav('agents', 'Agents', state.agents?.length ?? 0)}
       ${nav('settings', 'Settings')}
@@ -75,6 +70,12 @@ function heading(view, project) {
       return { title: `${project?.name ?? 'Project'} runs`, sub: project?.path };
     case 'docs':
       return { title: 'Rules & docs', sub: 'Edits here land on disk in this project.' };
+    case 'observatory':
+      return { title: 'Agent observatory', sub: 'Live health and recorded activity from events.jsonl.' };
+    case 'decisions':
+      return { title: 'Decisions', sub: 'Every recorded judgement, its evidence, and its reversibility.' };
+    case 'ledger':
+      return { title: 'Ledger', sub: 'Recorded model, tool, skill, agent, token, cost, and duration evidence.' };
     case 'agents':
       return { title: 'Agents', sub: 'Roles installed for every wired tool.' };
     case 'settings':
@@ -112,6 +113,15 @@ function App() {
       break;
     case 'docs':
       view = html`<${DocsView} project=${project} route=${route} go=${go} />`;
+      break;
+    case 'observatory':
+      view = html`<${ObservatoryView} project=${project} />`;
+      break;
+    case 'decisions':
+      view = html`<${DecisionsView} project=${project} />`;
+      break;
+    case 'ledger':
+      view = html`<${LedgerView} project=${project} />`;
       break;
     case 'agents':
       view = html`<${AgentsView} agents=${state.agents} tools=${state.config?.tools} />`;

@@ -416,9 +416,11 @@ plumb dash              # every registered project
 plumb dash --project    # only this one
 ```
 
-Loopback-only. The sidebar keeps two things apart: **Everything** (Overview,
-All runs) spans every registered project, and **Project** (Runs, Rules & docs,
-Agents, Settings) follows whichever project the switcher has selected.
+Loopback-only, with non-loopback HTTP `Host` values refused so a DNS rebinding
+cannot turn the read API into same-origin data. The sidebar keeps two things apart: **Everything** (Overview,
+All runs) spans every registered project, and **Project** (Runs, Observatory,
+Decisions, Ledger, Rules & docs, Agents, Settings) follows whichever project
+the switcher has selected.
 
 Open it and the first thing on the page is the attention queue — every open
 question, from every project, hard stops first. Only below that come the
@@ -429,8 +431,19 @@ The board has three columns — Needs you, In progress, Complete — and a run
 lands in the first one that matches, so an open question is never buried under
 work that merely happens to be running. Switch to **Table** when you want to
 compare many runs at once instead of seeing their shape. Click a run for its
-attention entries, its verification log, whether a supervisor is still
-heartbeating, and the command that resumes it.
+attention entries, evidence-derived session summary, unit-by-unit state and
+exact gate/commit evidence, findings that open in place, verification log,
+whether a supervisor is still heartbeating, and the command that resumes it.
+Missing historical evidence stays “not recorded”; a later run-wide gate is not
+borrowed to make an individual unit look verified.
+
+Use **Observatory** to see the same per-agent health icons as `plumb hud`, plus
+role, current work, elapsed time, tokens, recorded cost, and slowest tool. Use
+**Decisions** to audit every recorded question, choice, reason, evidence,
+confidence, and reversibility. Use **Ledger** for each individual spend record,
+including model/tier, role/agent, tool/skill, tokens, cost, duration, and
+outcome. Empty and older runs say what evidence is absent instead of inventing
+activity or `$0.00` spend.
 
 **You can edit from it.** Mode, watchdog, and budget ceilings save to
 `plumbline.config.json`; rules and docs save to disk. Writes are refused

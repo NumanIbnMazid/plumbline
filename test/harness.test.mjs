@@ -3,6 +3,7 @@ import { execFileSync, execSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { request as httpRequest } from 'node:http';
 import { dirname, isAbsolute, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -83,6 +84,7 @@ import { installService } from '../src/lib/service.mjs';
 import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.mjs';
 import { closeRun, closingReport } from '../src/lib/close.mjs';
 import { buildSessionSummary, renderSessionSummary } from '../src/lib/session-summary.mjs';
+import { buildRunProgress } from '../src/lib/run-progress.mjs';
 import { runDiff, runPatch } from '../src/lib/run-diff.mjs';
 import { parseStamp } from '../src/lib/time.mjs';
 import { ledgerReport } from '../src/lib/budget.mjs';
@@ -107,6 +109,11 @@ import {
 } from '../src/lib/plan.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
 import { runHudDraw, watchRunFiles } from '../src/cli/main.mjs';
+import { HEALTH_ICON } from '../src/lib/events.mjs';
+import { ObservatoryView, observatoryRows } from '../dash/app/views/observatory.js';
+import { DecisionsView, decisionRows } from '../dash/app/views/decisions.js';
+import { LedgerView, ledgerRuns } from '../dash/app/views/ledger.js';
+import { createFindingRequestGate, unitRows } from '../dash/app/views/runs.js';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const INSTALL_MODULE = new URL('../src/lib/install.mjs', import.meta.url).href;
@@ -2437,6 +2444,169 @@ describe('watchdog', () => {
   });
 });
 
+describe('run progress', () => {
+  it('links only unit-owned evidence and feeds empty and populated observatory views', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'progress', goal: 'Show only recorded progress' });
+    writeFileSync(
+      join(dir, 'plan.json'),
+      `${JSON.stringify({
+        units: [
+          { slug: 'alpha', role: 'reviewer' },
+          { slug: 'beta', role: 'implementer' },
+          { slug: 'tests', role: 'verifier' },
+          null,
+        ],
+      }, null, 2)}\n`,
+    );
+    writeFileSync(
+      join(dir, 'checkpoint.md'),
+      [
+        '## Goal',
+        'Show only recorded progress',
+        '',
+        '## Done',
+        '- [alpha] integrated as merge `abcdef1`',
+        '',
+        '## In flight',
+        '- [beta] writing the read model',
+        '',
+        '## Not started',
+        '- [tests] verification comes later',
+        '',
+      ].join('\n'),
+    );
+    writeFinding(dir, { role: 'reviewer', unit: 'alpha', body: '# Ready\n\nThe unit is sound.' });
+    appendDecision(dir, {
+      question: 'Which evidence is linked?',
+      choice: 'Only exact unit records',
+      reason: 'Run-wide gates cannot prove an individual unit.',
+      evidence: 'queue.jsonl names the landed unit.',
+      options: 'Infer from later gates; keep unknown explicit',
+      capability: 'deterministic fixture',
+      confidence: 'high',
+      reversibility: 'cheap',
+    });
+    appendSpend(dir, {
+      unit: 'alpha',
+      tokens: 1200,
+      costUsd: 0.125,
+      ms: 4500,
+      model: 'fixture-model',
+      tier: 'standard',
+      tool: 'node-test',
+      skill: 'none',
+      agent: 'worker-1',
+      role: 'reviewer',
+      phase: 'review',
+      outcome: 'ready',
+    });
+    // A normal gate event puts the gate name in object. A planned unit named
+    // "tests" must not accidentally inherit this run-wide evidence.
+    appendEvent(dir, { verb: 'gate', actor: 'verifier', object: 'tests', detail: 'PASS' });
+    writeFileSync(
+      join(dir, 'queue.jsonl'),
+      `${JSON.stringify({
+        event: 'landed',
+        unit: 'alpha',
+        branch: 'wt/alpha',
+        commit: '0123456789abcdef0123456789abcdef01234567',
+        gates: [{ gate: 'focused', ok: true }],
+      })}\n`,
+    );
+
+    const progress = buildRunProgress(dir);
+    assert.equal(progress.goal, 'Show only recorded progress');
+    assert.deepEqual(progress.counts, { done: 1, 'in-flight': 1, 'not-started': 1, planned: 0 });
+    const alpha = progress.units.find((unit) => unit.unit === 'alpha');
+    const beta = progress.units.find((unit) => unit.unit === 'beta');
+    const tests = progress.units.find((unit) => unit.unit === 'tests');
+    assert.equal(alpha.state, 'done');
+    assert.deepEqual(alpha.gate, { status: 'pass', names: ['focused'], source: 'queue.jsonl' });
+    assert.equal(alpha.commit, '0123456789abcdef0123456789abcdef01234567', 'queue evidence wins over prose');
+    assert.equal(alpha.findings.length, 1);
+    assert.equal(beta.state, 'in-flight');
+    assert.equal(beta.gate.status, 'not-recorded');
+    assert.equal(tests.state, 'not-started');
+    assert.equal(tests.gate.status, 'not-recorded', 'a gate name is not treated as a unit identity');
+    assert.equal(tests.commit, null);
+    assert.ok(progress.agents.length > 0);
+    for (const agent of progress.agents) assert.equal(agent.icon, HEALTH_ICON[agent.health]);
+    assert.equal(progress.ledger.entries.length, 1);
+    assert.equal(progress.ledger.entries[0].model, 'fixture-model');
+    assert.equal(progress.ledger.entries[0].skill, 'none');
+    assert.equal(progress.ledger.costRecorded, true);
+
+    writeFileSync(
+      join(dir, 'queue.jsonl'),
+      `${JSON.stringify({ event: 'landed', unit: 'alpha', commit: 'fedcba1' })}\n`,
+    );
+    assert.equal(
+      buildRunProgress(dir).units.find((unit) => unit.unit === 'alpha').gate.status,
+      'not-recorded',
+      'a legacy landed record does not prove a gate ran',
+    );
+    writeFileSync(
+      join(dir, 'queue.jsonl'),
+      `${JSON.stringify({ event: 'landed', unit: 'alpha', gates: 'tests' })}\n`,
+    );
+    assert.equal(
+      buildRunProgress(dir).units.find((unit) => unit.unit === 'alpha').gate.status,
+      'not-recorded',
+      'malformed queue evidence degrades instead of throwing or passing',
+    );
+    writeFileSync(
+      join(dir, 'queue.jsonl'),
+      `${JSON.stringify({ event: 'landed', unit: 'alpha', gates: [{ gate: 'focused', ok: false }] })}\n`,
+    );
+    assert.deepEqual(
+      buildRunProgress(dir).units.find((unit) => unit.unit === 'alpha').gate,
+      { status: 'fail', names: ['focused'], source: 'queue.jsonl' },
+      'a contradictory landed record fails closed',
+    );
+    writeFileSync(
+      join(dir, 'queue.jsonl'),
+      `${JSON.stringify({ event: 'evicted', reason: 'gate', unit: 'alpha', gates: 'tests' })}\n`,
+    );
+    assert.deepEqual(
+      buildRunProgress(dir).units.find((unit) => unit.unit === 'alpha').gate,
+      { status: 'fail', names: [], source: 'queue.jsonl' },
+      'malformed evicted gate names retain the failure without throwing or inventing a name',
+    );
+
+    const run = {
+      runId,
+      goal: progress.goal,
+      lastActivity: '2026-08-03T00:00:00.000Z',
+      agents: progress.agents,
+      decisions: readDecisions(dir),
+      ledger: progress.ledger,
+      unitProgress: progress.units,
+    };
+    const project = { runs: [run] };
+    assert.ok(observatoryRows(project).length > 0);
+    assert.equal(decisionRows(project).length, 1);
+    assert.equal(ledgerRuns(project).length, 1);
+    assert.equal(unitRows(run).length, 3);
+    assert.ok(ObservatoryView({ project }));
+    assert.ok(DecisionsView({ project }));
+    assert.ok(LedgerView({ project }));
+    assert.ok(ObservatoryView({ project: { runs: [] } }), 'empty observatory renders');
+    assert.ok(DecisionsView({ project: { runs: [] } }), 'empty decisions view renders');
+    assert.ok(LedgerView({ project: { runs: [] } }), 'empty ledger renders');
+
+    const requestGate = createFindingRequestGate();
+    const requestA = requestGate.begin('a.md');
+    const requestB = requestGate.begin('b.md');
+    assert.equal(requestGate.isCurrent(requestA, 'b.md'), false, 'a late A response cannot render under B');
+    assert.equal(requestGate.isCurrent(requestB, 'b.md'), true);
+    requestGate.cancel();
+    assert.equal(requestGate.isCurrent(requestB, 'b.md'), false, 'closing the drawer invalidates its request');
+  });
+});
+
 describe('dashboard state', () => {
   it('shapes the payload the front-end expects', () => {
     const root = scratch();
@@ -2458,6 +2628,9 @@ describe('dashboard state', () => {
     assert.equal(state.runs[0].ticket, 'D-2');
     assert.ok(state.runs[0].progress, 'progress present');
     assert.ok(state.runs[0].budget, 'budget present');
+    assert.ok(Array.isArray(state.runs[0].unitProgress), 'unit progress present');
+    assert.ok(Array.isArray(state.runs[0].agents), 'agent observatory rows present');
+    assert.ok(state.runs[0].ledger, 'full ledger present');
     assert.ok(Array.isArray(state.runs[0].attention));
     assert.equal(state.runs[0].dir, undefined, 'absolute paths are not exposed');
     assert.ok(state.docs.some((doc) => doc.path.endsWith('WORKFLOW.md')));
@@ -2500,6 +2673,9 @@ describe('dashboard across projects', () => {
     assert.equal(other.runs.length, 1);
     assert.equal(other.runs[0].state, 'stopped');
     assert.equal(other.runs[0].attention[0].level, 'A2');
+    assert.ok(Array.isArray(other.runs[0].unitProgress), 'cross-project unit progress travels with the run');
+    assert.ok(Array.isArray(other.runs[0].agents), 'cross-project observatory rows travel with the run');
+    assert.ok(other.runs[0].ledger, 'cross-project full ledger travels with the run');
     assert.ok(other.config.mode, 'config travels with it');
     assert.ok(other.stats, 'stats travel with it');
     assert.equal(other.runs[0].dir, undefined, 'absolute run paths are not exposed');
@@ -2525,6 +2701,9 @@ describe('dashboard assets', () => {
     assert.ok(index.has('/app/main.js'), 'entry module');
     assert.ok(index.has('/app/app.css'), 'stylesheet');
     assert.ok(index.has('/app/views/runs.js'), 'nested view modules are reachable');
+    assert.ok(index.has('/app/views/observatory.js'), 'observatory view is reachable');
+    assert.ok(index.has('/app/views/decisions.js'), 'decisions view is reachable');
+    assert.ok(index.has('/app/views/ledger.js'), 'ledger view is reachable');
     assert.ok(index.has('/vendor/preact.js'), 'view layer');
     for (const route of index.keys()) {
       assert.match(route, /^\/(app|vendor)\/[\w./-]+\.(js|css)$/, `${route} is inside the served tree`);
@@ -2533,6 +2712,16 @@ describe('dashboard assets', () => {
     const root = scratch();
     install(root);
     const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'finding-detail', goal: 'Open one finding safely' });
+    const finding = writeFinding(dir, {
+      role: 'reviewer',
+      unit: 'detail',
+      body: '# Review finding\n\nVisible body.',
+    });
+    const outside = join(root, 'outside-finding.md');
+    writeFileSync(outside, 'must not be served\n');
+    const linkedFinding = process.platform === 'win32' ? null : 'reviewer-linked-outside.md';
+    if (linkedFinding) symlinkSync(outside, join(dir, 'findings', linkedFinding));
     const port = 7413;
     const server = await startDashboard(paths, readConfig(paths.config), { port });
     try {
@@ -2545,6 +2734,62 @@ describe('dashboard assets', () => {
       const module = await fetch(`${server.url}/app/main.js`);
       assert.equal(module.status, 200);
       assert.match(module.headers.get('content-type'), /text\/javascript/);
+
+      const publicState = await (await fetch(`${server.url}/api/state`)).json();
+      const publicRun = publicState.runs.find((entry) => entry.runId === runId);
+      if (linkedFinding) {
+        assert.equal(
+          publicRun.findings.some((entry) => entry.name === linkedFinding),
+          false,
+          'unsafe directory entries are absent from the finding index as well as detail reads',
+        );
+      }
+
+      const detail = await fetch(
+        `${server.url}/api/finding?runId=${encodeURIComponent(runId)}&name=${encodeURIComponent(finding.name)}`,
+      );
+      assert.equal(detail.status, 200);
+      const detailBody = await detail.json();
+      assert.equal(detailBody.role, 'reviewer');
+      assert.equal(detailBody.unit, 'detail');
+      assert.match(detailBody.markdown, /^# Review finding/);
+      assert.doesNotMatch(detailBody.markdown, /plumbline:finding/, 'storage metadata is not rendered');
+      const reboundStatus = await new Promise((resolve, reject) => {
+        const request = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: `/api/finding?runId=${encodeURIComponent(runId)}&name=${encodeURIComponent(finding.name)}`,
+            headers: { Host: `attacker.example:${port}` },
+          },
+          (response) => {
+            response.resume();
+            response.on('end', () => resolve(response.statusCode));
+          },
+        );
+        request.on('error', reject);
+        request.end();
+      });
+      assert.equal(reboundStatus, 403, 'an attacker-controlled Host cannot turn loopback reads into same-origin data');
+      assert.equal(
+        (await fetch(`${server.url}/api/finding?runId=..&name=${encodeURIComponent(finding.name)}`)).status,
+        400,
+      );
+      assert.equal(
+        (await fetch(`${server.url}/api/finding?runId=${encodeURIComponent(runId)}&name=missing.md`)).status,
+        404,
+      );
+      if (linkedFinding) {
+        assert.equal(
+          (
+            await fetch(
+              `${server.url}/api/finding?runId=${encodeURIComponent(runId)}&name=${encodeURIComponent(linkedFinding)}`,
+            )
+          ).status,
+          404,
+          'a finding-shaped symlink cannot disclose a file outside the run',
+        );
+      }
 
       // An allowlist cannot be walked out of, encoded or not.
       for (const attempt of ['/app/../../package.json', '/app/%2e%2e/%2e%2e/package.json', '/vendor/../../../etc/passwd']) {
@@ -2696,6 +2941,12 @@ describe('dashboard settings writes', () => {
     install(here);
     install(there);
     const paths = projectPaths(here);
+    const remoteRun = createRun(projectPaths(there), { slug: 'remote-finding', goal: 'Stay in the remote project' });
+    const remoteFinding = writeFinding(remoteRun.dir, {
+      role: 'reviewer',
+      unit: 'remote',
+      body: 'This body must not cross project scope.',
+    });
     const port = 7413;
     const server = await startDashboard(paths, readConfig(paths.config), { port, scope: 'project' });
     try {
@@ -2706,6 +2957,11 @@ describe('dashboard settings writes', () => {
 
       const other = await fetch(`${server.url}/api/doc?project=${encodeURIComponent(there)}&path=.plumbline/core/60-attention.md`);
       assert.equal(other.status, 403);
+      const otherFinding = await fetch(
+        `${server.url}/api/finding?project=${encodeURIComponent(there)}&runId=${encodeURIComponent(remoteRun.runId)}` +
+          `&name=${encodeURIComponent(remoteFinding.name)}`,
+      );
+      assert.equal(otherFinding.status, 403, 'finding detail obeys the same hard project scope');
     } finally {
       server.close();
     }
@@ -3912,6 +4168,28 @@ describe('findings', () => {
       { role: 'reviewer', unit: 'import', source: 'event', ambiguous: false },
     );
   });
+
+  it(
+    'never follows a finding file or directory outside the run',
+    { skip: process.platform === 'win32' ? 'symlink creation requires platform-specific privileges' : false },
+    () => {
+      const root = scratch();
+      install(root);
+      const { dir } = createRun(projectPaths(root), { slug: 'bounded-findings', goal: 'Keep findings bounded' });
+      const folder = join(dir, 'findings');
+      const outsideFile = join(root, 'outside.md');
+      writeFileSync(outsideFile, 'external file body\n');
+      symlinkSync(outsideFile, join(folder, 'reviewer-external.md'));
+      assert.deepEqual(readFindings(dir), [], 'a linked file is absent from the index');
+
+      rmSync(folder, { recursive: true });
+      const outsideFolder = join(root, 'outside-findings');
+      mkdirSync(outsideFolder);
+      writeFileSync(join(outsideFolder, 'reviewer-external.md'), 'external directory body\n');
+      symlinkSync(outsideFolder, folder, 'dir');
+      assert.deepEqual(readFindings(dir), [], 'a linked findings directory is absent from the index');
+    },
+  );
 });
 
 describe('decisions taken instead of escalated', () => {
@@ -3944,6 +4222,24 @@ describe('decisions taken instead of escalated', () => {
     assert.equal(risky.shouldHaveEscalated, true, 'low confidence plus irreversible is the owner\'s call');
     assert.equal(runStats(listRuns(paths)).decisionsToReview, 1);
     assert.ok(readEvents(dir).some((event) => event.verb === 'decide'));
+  });
+
+  it('keeps missing legacy decision attribution visibly unrecorded', () => {
+    const root = scratch();
+    install(root);
+    const { runId, dir } = createRun(projectPaths(root), { slug: 'legacy-decision', goal: 'Read old records honestly' });
+    writeFileSync(
+      join(dir, 'decisions.jsonl'),
+      `${JSON.stringify({ ts: '', question: 'Old question', choice: 'Old choice', reason: '', evidence: '' })}\n`,
+    );
+    const [decision] = readDecisions(dir);
+    assert.equal(decision.confidence, null);
+    assert.equal(decision.reversibility, null);
+    assert.equal(decision.actor, null);
+    const rendered = JSON.stringify(DecisionsView({ project: { runs: [{ runId, goal: '', decisions: [decision] }] } }));
+    assert.match(rendered, /confidence not recorded/);
+    assert.match(rendered, /reversibility not recorded/);
+    assert.match(rendered, /not recorded/, 'missing actor, reason, evidence, options, and capability stay explicit');
   });
 });
 
@@ -5506,6 +5802,9 @@ describe('the merge queue', () => {
     assert.equal(result.outcome, 'landed');
     assert.equal(readFileSync(join(root, 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'alpha\n');
     assert.equal(pending(dir).length, 0, 'a landed unit leaves the queue');
+    const landed = readQueue(dir).find((entry) => entry.event === 'landed');
+    assert.equal(landed.commit, g(['rev-parse', 'HEAD']).trim(), 'unit progress can cite the landed commit');
+    assert.deepEqual(landed.gates, [{ gate: 'tests', ok: true }], 'unit progress can cite its exact passing gates');
   });
 
   it('evicts on a red gate and records the gate, not just the failure', async () => {

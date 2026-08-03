@@ -31,6 +31,13 @@ export const api = {
       `/api/diff?runId=${encodeURIComponent(runId)}&project=${encodeURIComponent(project ?? '')}` +
         (file ? `&file=${encodeURIComponent(file)}` : ''),
     ),
+  summary: (runId, project) =>
+    request(`/api/summary?runId=${encodeURIComponent(runId)}&project=${encodeURIComponent(project ?? '')}`),
+  finding: (runId, project, name) =>
+    request(
+      `/api/finding?runId=${encodeURIComponent(runId)}&project=${encodeURIComponent(project ?? '')}` +
+        `&name=${encodeURIComponent(name)}`,
+    ),
   doc: (path, project) =>
     request(`/api/doc?path=${encodeURIComponent(path)}&project=${encodeURIComponent(project ?? '')}`),
   saveDoc: (payload) =>

@@ -9,6 +9,8 @@ import { findRun, listRuns, markLessonPromoted, readLessons, runStats } from './
 import { readInstalledManifest } from './install.mjs';
 import { agentCatalog, ruleSurface } from './rules.mjs';
 import { runDiff, runPatch } from './run-diff.mjs';
+import { buildRunProgress } from './run-progress.mjs';
+import { inspectSafePath, readBoundFile } from './safe-fs.mjs';
 import { buildSessionSummary } from './session-summary.mjs';
 
 /**
@@ -45,8 +47,9 @@ export function assetIndex(dir = join(PACKAGE_ROOT, 'dash')) {
  *
  * It reads freely and writes narrowly: rule documents and the inert half of
  * the config. Gate commands are executed by `plumb check`, so they are never
- * writable over HTTP, and every write checks the request's own origin — a page
- * on any other origin in this browser can still reach loopback.
+ * writable over HTTP. Every request requires a loopback Host, and every write
+ * also checks its origin — browser code on another origin can still reach a
+ * loopback socket through DNS rebinding unless both boundaries hold.
  */
 export function startDashboard(paths, config, { port = config.dashboard.port, host = '127.0.0.1', scope = 'all' } = {}) {
   const html = readFileSync(templatePaths.dash, 'utf8');
@@ -54,6 +57,7 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
   const clients = new Set();
 
   const server = createServer((req, res) => {
+    if (!loopbackHost(req, port)) return send(res, 403, { error: 'untrusted host' });
     const url = new URL(req.url, `http://${host}:${port}`);
     if (req.method === 'POST' && url.pathname === '/api/config') {
       return saveConfig(req, res, paths, scope);
@@ -105,6 +109,16 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
         url.searchParams.get('project'),
         url.searchParams.get('runId'),
         url.searchParams.get('since'),
+        scope,
+      );
+    }
+    if (url.pathname === '/api/finding') {
+      return sendFinding(
+        res,
+        paths,
+        url.searchParams.get('project'),
+        url.searchParams.get('runId'),
+        url.searchParams.get('name'),
         scope,
       );
     }
@@ -196,7 +210,7 @@ export function buildState(paths, config, { scope = 'all' } = {}) {
       rules: { core: surface.coreCount, project: surface.projectCount },
       problems: config.problems ?? [],
     },
-    runs: runs.map(({ dir, ...rest }) => rest),
+    runs: runs.map(publicRun),
     stats: runStats(runs),
     docs: docIndex(paths),
     agents: agentCatalog(),
@@ -243,7 +257,7 @@ export function allProjects(currentRoot) {
         },
         // Full run objects, so a project section renders with the same detail
         // as the one the dashboard was started in. Absolute paths are stripped.
-        runs: otherRuns.map(({ dir, ...rest }) => rest),
+        runs: otherRuns.map(publicRun),
         stats: runStats(otherRuns),
         docs: docIndex(otherPaths),
       });
@@ -272,6 +286,18 @@ export function allProjects(currentRoot) {
     describe(entry.path, entry.name, current);
   }
   return summaries;
+}
+
+function publicRun(run) {
+  const { dir, ...rest } = run;
+  const progress = buildRunProgress(dir, { run });
+  return {
+    ...rest,
+    unitProgress: progress.units,
+    progressSources: progress.sources,
+    agents: progress.agents,
+    ledger: progress.ledger,
+  };
 }
 
 function docIndex(paths) {
@@ -344,6 +370,11 @@ function sendDoc(res, paths, requested, project, scope = 'all') {
  * code-execution path — it stays file-only. Everything here is inert data.
  */
 const EDITABLE = ['mode', 'watchdog', 'guard', 'budgets', 'tracker', 'dashboard'];
+
+function loopbackHost(req, port) {
+  const header = String(req.headers.host ?? '').toLowerCase();
+  return [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`].includes(header);
+}
 
 function sameOrigin(req, port) {
   // A page on any other origin in the same browser can reach loopback, so the
@@ -611,6 +642,32 @@ function sendSummary(res, paths, project, runId, since, scope) {
       const status = /since must be a timestamp/.test(error.message) ? 400 : 500;
       send(res, status, { error: error.message });
     });
+}
+
+function sendFinding(res, paths, project, runId, name, scope) {
+  const root = resolveProject(project, paths, scope);
+  if (!root) return send(res, 403, { error: 'unknown project' });
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(String(runId ?? ''))) return send(res, 400, { error: 'bad run id' });
+  let run;
+  try {
+    run = findRun(projectPaths(root), runId);
+  } catch {
+    return send(res, 404, { error: 'no such run' });
+  }
+  const finding = run.findings.find((entry) => entry.name === name);
+  if (!finding) return send(res, 404, { error: 'no such finding in this run' });
+  let markdown;
+  try {
+    const findingsDir = join(run.dir, 'findings');
+    const inspected = inspectSafePath(run.dir, join(findingsDir, finding.name), { final: 'file' });
+    markdown = readBoundFile(run.dir, inspected, { encoding: 'utf8' }).replace(
+      /^<!-- plumbline:finding \{[^\r\n]*\} -->\r?\n/,
+      '',
+    );
+  } catch {
+    return send(res, 404, { error: 'finding is not a safe regular file' });
+  }
+  return send(res, 200, { name: finding.name, role: finding.role, unit: finding.unit, markdown });
 }
 
 function openStream(res, clients) {

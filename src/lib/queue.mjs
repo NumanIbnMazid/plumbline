@@ -167,7 +167,14 @@ export async function queueRun(paths, config, dir, { integration = 'main', runGa
       results.push({ unit: entry.unit, outcome: 'evicted', why: 'merge refused' });
       continue;
     }
-    append(dir, { event: 'landed', unit: entry.unit, branch: entry.branch });
+    const landedCommit = tryGit(paths.root, ['rev-parse', 'HEAD']);
+    append(dir, {
+      event: 'landed',
+      unit: entry.unit,
+      branch: entry.branch,
+      commit: landedCommit.ok ? landedCommit.out : null,
+      gates: gates.map((gate) => ({ gate: gate.gate, ok: gate.ok === true })),
+    });
     appendEvent(dir, { verb: 'done', object: entry.unit, detail: 'landed' });
     results.push({ unit: entry.unit, outcome: 'landed' });
     landedThisPass.push(entry.unit);
