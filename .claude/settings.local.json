@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git add:*)",
+      "Bash(git branch:*)",
+      "Bash(git checkout:*)",
+      "Bash(git commit:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git push:*)",
+      "Bash(git status:*)",
+      "Bash(git switch:*)",
+      "Bash(node --test:*)",
+      "Bash(node bin/plumb.mjs:*)",
+      "Bash(node scripts/run-tests.mjs)",
+      "Bash(npm run verify)",
+      "Bash(npm test)"
+    ]
+  }
+}
