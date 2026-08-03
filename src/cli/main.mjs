@@ -25,7 +25,7 @@ import {
   writeFinding,
 } from '../lib/runs.mjs';
 import { HEALTH_ICON, VERBS } from '../lib/events.mjs';
-import { DEFAULT_WIDTH, statusLine, toolContext } from '../lib/status-line.mjs';
+import { DEFAULT_WIDTH, openRuns, statusLine, toolContext } from '../lib/status-line.mjs';
 import { RUN_MODES, describeMode, supervisionGap } from '../lib/modes.mjs';
 import { DEFAULT_TTL_MINUTES, listClaims, reapClaims, releaseClaim, takeClaim } from '../lib/claims.mjs';
 import { classifyTree, recordTree, resumeAdvice } from '../lib/reconcile.mjs';
@@ -1177,7 +1177,7 @@ function cmdDecide(paths, rest) {
 function cmdHud(paths, config, rest) {
   if (rest.includes('--watch')) return watchHud(paths, config, rest.filter((arg) => arg !== '--watch'));
 
-  const runs = listRuns(paths).filter((run) => ['active', 'parked', 'stopped'].includes(run.state));
+  const runs = openRuns(listRuns(paths));
   if (rest.includes('--line')) {
     out(statusLine(runs, config, { width: widthFlag(rest) ?? terminalWidth() }));
     return 0;

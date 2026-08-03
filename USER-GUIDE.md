@@ -119,7 +119,7 @@ upgrading safe.
 
 ```
 .plumbline/
-  core/        11 files. Managed by Plumbline. Replaced on upgrade.
+  core/        managed rule files. Replaced on upgrade.
   project/     4 starter files. Yours. Never touched by upgrade.
 ```
 
@@ -167,6 +167,31 @@ create a run *before* implementing. So it does:
 
 Trivial edits and plain questions skip all of this. The rule is to prefer a run
 whenever work spans more than one file or one sitting.
+
+### What one governed turn looks like
+
+The session digest prints one ready-made line for the open run. A reply that
+works on that run copies the line once, at the start or end; a conversational
+answer that touches no run omits it. If progress changed during the turn,
+`plumb hud --line` refreshes the same canonical rendering:
+
+```text
+⚖ acme-api · 20260803-csv-column-order · 🟢 1 active · 0/2 done · cost n/r · M2 watched
+```
+
+Work boundaries also enter the event log once. Purpose-built commands such as
+`plumb claim`, `plumb finding`, `plumb rotate`, and `plumb run gate` already
+write their events. For a boundary with no owning command, the agent uses the
+fixed D5 vocabulary directly:
+
+```bash
+plumb event handoff --run 20260803-csv-column-order \
+  --actor orchestrator --object csv-export --detail "review ready"
+```
+
+The result is one compact signal in the conversation and one durable event for
+the status line, dashboard, and notifications. It is not per-tool-call
+narration.
 
 ### If you prefer explicit commands
 

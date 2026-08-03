@@ -22,7 +22,7 @@ Keeping them in separate directories is what makes `plumb upgrade` safe to run w
 
 ## What belongs in core
 
-Core is what Plumbline installs and later replaces. Eleven files ship today:
+Core is what Plumbline installs and later replaces. These files ship today:
 
 | File | Covers |
 |---|---|
@@ -30,6 +30,7 @@ Core is what Plumbline installs and later replaces. Eleven files ship today:
 | `10-process.md` | Work tracked before it's done, status reflecting reality, mandatory capability discovery, writing for the owner, and the definition of done. |
 | `20-prompt-refinement.md` | Classifying a prompt, finding the gaps in an underspecified one, and rewriting it into a structured brief before spending on it. |
 | `30-orchestration.md` | Tiers of delegation (T0–T3), loop safety, and the organizational model for multi-agent work. |
+| `35-activity.md` | The one-line governed-turn indicator, conversational suppression, and boundary-event obligation. |
 | `40-budget.md` | Model routing by task shape, context discipline, the budget ledger, and the wind-down rule. |
 | `50-runs-and-resume.md` | Operating modes (M0/M1/M2), the run directory, the checkpoint contract, and usage-limit resume. |
 | `60-attention.md` | The A0/A1/A2 severity levels and the entry format for escalating a decision to the owner. |

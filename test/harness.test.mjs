@@ -71,7 +71,7 @@ import {
   safeAppendMissingLines,
   safeExclusiveCreate,
 } from '../src/lib/safe-fs.mjs';
-import { statusLine, toolContext, visualWidth } from '../src/lib/status-line.mjs';
+import { DEFAULT_WIDTH, openRuns, statusLine, toolContext, visualWidth } from '../src/lib/status-line.mjs';
 import { agentCatalog, commandNames, readTemplate } from '../src/lib/rules.mjs';
 import { updateStatus } from '../src/lib/selfupdate.mjs';
 import { checkpointStaleness, fanOutCeiling, modePolicy, supervisionGap } from '../src/lib/modes.mjs';
@@ -2138,6 +2138,49 @@ describe('session digest', () => {
     const digest = sessionDigest(paths, readConfig(paths.config));
     assert.match(digest, /UNFINISHED RUNS/);
     assert.match(digest, /AWAITING OWNER: Ship now\?/);
+  });
+
+  it('keeps context and hud on one bounded line for every open-run state', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const bin = join(PKG, 'bin', 'plumb.mjs');
+    const cli = (...args) => execFileSync(process.execPath, [bin, ...args], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, COLUMNS: String(DEFAULT_WIDTH) },
+    }).trimEnd();
+    const indicator = (digest) => {
+      const lines = digest.split('\n');
+      const index = lines.indexOf('UNFINISHED RUNS — resume from the checkpoint, do not restart:');
+      return index > 0 ? lines[index - 1] : '';
+    };
+    const assertParity = (label) => {
+      const context = cli('context');
+      const line = indicator(context);
+      assert.ok(line.startsWith('⚖ '), `${label}: context carries the ready-made line`);
+      assert.equal(line, cli('hud', '--line'), `${label}: context and hud share one renderer`);
+      assert.ok(visualWidth(line) <= DEFAULT_WIDTH, `${label}: the indicator stays bounded`);
+      assert.equal(context.split('\n').filter((entry) => entry.startsWith('⚖ ')).length, 1,
+        `${label}: the paid digest adds exactly one activity line`);
+    };
+
+    assert.equal(indicator(cli('context')), '', 'no open run means no reply indicator');
+
+    const active = createRun(paths, { slug: 'visible-turn', goal: 'Make governed work visible' });
+    assertParity('active');
+
+    const regular = JSON.parse(readFileSync(paths.config, 'utf8'));
+    writeFileSync(paths.config, `${JSON.stringify({ ...regular, mode: 'regular' }, null, 2)}\n`);
+    assertParity('regular open');
+
+    writeAttention(active.dir, { level: 'A2', question: 'Stop?', why: 'unsafe', needed: 'decide' });
+    assert.equal(openRuns(listRuns(paths))[0].state, 'stopped');
+    assertParity('stopped A2');
+
+    createRun(paths, { slug: 'second-turn', goal: 'Keep another run visible' });
+    assert.match(cli('hud', '--line'), /\(\+1\)/, 'mixed open runs disclose the additional run');
+    assertParity('mixed');
   });
 
   it('tells an ungoverned project what to run', () => {
