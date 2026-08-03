@@ -83,7 +83,9 @@ export function orchestrationCheck(dir) {
 
   // 4. Findings move sideways as files. A handoff that left no artifact cannot
   //    be reviewed, resumed, or debugged after the fact.
-  const findingUnits = new Set(readFindings(dir).map((entry) => entry.unit));
+  const findingUnits = new Set(
+    readFindings(dir).filter((entry) => !entry.ambiguous).map((entry) => entry.unit),
+  );
   for (const event of events) {
     if (event.verb !== 'handoff' || !event.object) continue;
     // `handoff` carries housekeeping as well as real exchanges: a mode change

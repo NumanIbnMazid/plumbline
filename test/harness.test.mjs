@@ -3537,6 +3537,114 @@ describe('findings', () => {
     assert.equal(listRuns(paths)[0].findings.length, 1);
     assert.ok(readEvents(dir).some((event) => event.verb === 'finding'));
   });
+
+  it('round-trips hyphenated role and unit identities without parsing the filename', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'f', goal: 'g' });
+    writeFinding(dir, { role: 'reviewer', unit: 'status-line', body: 'status review' });
+    writeFinding(dir, { role: 'security-reviewer', unit: 'auth-flow', body: 'security review' });
+    writeFinding(dir, { role: 'explorer', unit: 'oh-my-claudecode', body: 'comparison' });
+
+    const identities = Object.fromEntries(
+      readFindings(dir).map((entry) => [entry.excerpt, {
+        role: entry.role,
+        unit: entry.unit,
+        source: entry.identitySource,
+        ambiguous: entry.ambiguous,
+      }]),
+    );
+    assert.deepEqual(identities['status review'], {
+      role: 'reviewer', unit: 'status-line', source: 'metadata', ambiguous: false,
+    });
+    assert.deepEqual(identities['security review'], {
+      role: 'security-reviewer', unit: 'auth-flow', source: 'metadata', ambiguous: false,
+    });
+    assert.deepEqual(identities.comparison, {
+      role: 'explorer', unit: 'oh-my-claudecode', source: 'metadata', ambiguous: false,
+    });
+    assert.deepEqual(
+      listRuns(paths)[0].findings.map(({ role, unit, identitySource, ambiguous }) => ({
+        role, unit, identitySource, ambiguous,
+      })),
+      readFindings(dir).map(({ role, unit, identitySource, ambiguous }) => ({
+        role, unit, identitySource, ambiguous,
+      })),
+      'the run/dashboard reader preserves the same identity as the finding command path',
+    );
+  });
+
+  it('recovers legacy identity from its exact event and never guesses an ambiguous filename', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'f', goal: 'g' });
+    const folder = join(dir, 'findings');
+    writeFileSync(join(folder, 'security-reviewer-auth-flow.md'), 'event-backed legacy\n');
+    appendEvent(dir, {
+      verb: 'finding',
+      actor: 'security-reviewer',
+      object: 'auth-flow',
+      detail: 'findings/security-reviewer-auth-flow.md',
+    });
+    writeFileSync(join(folder, 'reviewer-status-line.md'), 'ambiguous legacy\n');
+
+    const findings = Object.fromEntries(readFindings(dir).map((entry) => [entry.name, entry]));
+    assert.deepEqual(
+      {
+        role: findings['security-reviewer-auth-flow.md'].role,
+        unit: findings['security-reviewer-auth-flow.md'].unit,
+        source: findings['security-reviewer-auth-flow.md'].identitySource,
+        ambiguous: findings['security-reviewer-auth-flow.md'].ambiguous,
+      },
+      { role: 'security-reviewer', unit: 'auth-flow', source: 'event', ambiguous: false },
+    );
+    assert.deepEqual(
+      {
+        role: findings['reviewer-status-line.md'].role,
+        unit: findings['reviewer-status-line.md'].unit,
+        source: findings['reviewer-status-line.md'].identitySource,
+        ambiguous: findings['reviewer-status-line.md'].ambiguous,
+      },
+      { role: 'unknown', unit: 'unknown', source: 'unknown', ambiguous: true },
+    );
+    assert.equal(findings['reviewer-status-line.md'].excerpt, 'ambiguous legacy');
+  });
+
+  it('accepts duplicate legacy evidence but marks conflicting exact events unknown', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'f', goal: 'g' });
+    const folder = join(dir, 'findings');
+    writeFileSync(join(folder, 'reviewer-export.md'), 'legacy\n');
+    for (const [actor, object] of [
+      ['reviewer', 'export'],
+      ['reviewer', 'export'],
+      ['security-reviewer', 'auth-flow'],
+    ]) {
+      appendEvent(dir, {
+        verb: 'finding', actor, object, detail: 'findings/reviewer-export.md',
+      });
+    }
+
+    const [finding] = readFindings(dir);
+    assert.deepEqual(
+      { role: finding.role, unit: finding.unit, source: finding.identitySource, ambiguous: finding.ambiguous },
+      { role: 'unknown', unit: 'unknown', source: 'unknown', ambiguous: true },
+    );
+
+    writeFileSync(join(folder, 'reviewer-import.md'), 'duplicate evidence\n');
+    for (let i = 0; i < 2; i += 1) {
+      appendEvent(dir, {
+        verb: 'finding', actor: 'reviewer', object: 'import', detail: 'findings/reviewer-import.md',
+      });
+    }
+    const duplicate = readFindings(dir).find((entry) => entry.name === 'reviewer-import.md');
+    assert.deepEqual(
+      { role: duplicate.role, unit: duplicate.unit, source: duplicate.identitySource, ambiguous: duplicate.ambiguous },
+      { role: 'reviewer', unit: 'import', source: 'event', ambiguous: false },
+    );
+  });
 });
 
 describe('decisions taken instead of escalated', () => {
@@ -4355,6 +4463,23 @@ describe('orchestration conformance', () => {
     assert.equal(kinds(dir).includes('unrecorded-handoff'), false);
   });
 
+  it('joins a hyphenated handoff to its exact finding identity', () => {
+    const dir = setup();
+    appendEvent(dir, { verb: 'handoff', agentId: 'w1', object: 'status-line', detail: 'review ready' });
+    writeFinding(dir, { role: 'security-reviewer', unit: 'status-line', body: 'looks safe' });
+    assert.equal(kinds(dir).includes('unrecorded-handoff'), false);
+
+    appendEvent(dir, { verb: 'handoff', agentId: 'w1', object: 'missing-unit', detail: 'nothing written' });
+    assert.ok(kinds(dir).includes('unrecorded-handoff'));
+  });
+
+  it('never lets an ambiguous finding satisfy a real unit named unknown', () => {
+    const dir = setup();
+    writeFileSync(join(dir, 'findings', 'reviewer-status-line.md'), 'ambiguous legacy\n');
+    appendEvent(dir, { verb: 'handoff', agentId: 'w1', object: 'unknown', detail: 'real unit' });
+    assert.ok(kinds(dir).includes('unrecorded-handoff'));
+  });
+
   it('does not mistake a mode change or a claim release for a handoff', () => {
     const dir = setup();
     appendEvent(dir, { verb: 'handoff', object: 'mode M2', detail: 'was M1' });
@@ -4783,6 +4908,38 @@ describe('quality-gate hooks', () => {
 
     writeFinding(dir, { role: 'explorer', unit: 'export', body: 'what I found' });
     assert.equal(teammateIdleGuard(paths, guarded(root), { agent: 'w1' }).block, false);
+  });
+
+  it('does not let ambiguous legacy identity satisfy the idle guard', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'ambiguous', goal: 'g' });
+    appendEvent(dir, { verb: 'spawn', actor: 'explorer', agentId: 'w1', object: 'unknown' });
+    writeFileSync(join(dir, 'findings', 'reviewer-status-line.md'), 'ambiguous legacy\n');
+
+    const verdict = teammateIdleGuard(paths, guarded(root), { agent: 'w1' });
+    assert.equal(verdict.block, true);
+    assert.match(verdict.message, /unknown was started and has no finding written/);
+  });
+
+  it('does not let conflicting finding events satisfy the idle guard', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'conflicting', goal: 'g' });
+    appendEvent(dir, { verb: 'spawn', actor: 'explorer', agentId: 'w1', object: 'auth-flow' });
+    writeFileSync(join(dir, 'findings', 'reviewer-auth.md'), 'conflicting legacy evidence\n');
+    appendEvent(dir, {
+      verb: 'finding', actor: 'reviewer', object: 'auth-flow', detail: 'findings/reviewer-auth.md',
+    });
+    appendEvent(dir, {
+      verb: 'finding', actor: 'security-reviewer', object: 'other-flow', detail: 'findings/reviewer-auth.md',
+    });
+
+    const verdict = teammateIdleGuard(paths, guarded(root), { agent: 'w1' });
+    assert.equal(verdict.block, true);
+    assert.match(verdict.message, /auth-flow was started and has no finding written/);
   });
 
   it('does nothing at all while the guard is off', () => {

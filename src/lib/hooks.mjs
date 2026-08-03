@@ -65,14 +65,16 @@ export function teammateIdleGuard(paths, config, { agent = '' } = {}) {
       };
     }
 
-    const findings = new Set(readFindings(run.dir).map((entry) => entry.unit));
+    const findings = new Set(
+      readFindings(run.dir).filter((entry) => !entry.ambiguous).map((entry) => entry.unit),
+    );
     const events = readEvents(run.dir);
     const started = events.filter(
       (event) => event.verb === 'spawn' && event.object && (!agent || event.agentId === agent),
     );
     for (const event of started) {
       const finished = events.some(
-        (other) => other.object === event.object && (other.verb === 'done' || other.verb === 'finding'),
+        (other) => other.object === event.object && other.verb === 'done',
       );
       if (!finished && !findings.has(event.object)) {
         return {

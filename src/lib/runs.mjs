@@ -20,6 +20,7 @@ export { dayStamp, stamp };
 export { appendEvent, liveAgents, readEvents };
 
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const FINDING_METADATA = /^<!-- plumbline:finding (\{[^\r\n]*\}) -->\r?\n/;
 
 /** The commit HEAD points at, or null outside a git repository. */
 function headCommit(root) {
@@ -119,7 +120,8 @@ export function writeFinding(dir, { role, unit, body }) {
   // Never overwrite: a second pass is a second finding, and losing the first
   // one would defeat the reason findings are files at all.
   for (let n = 2; existsSync(join(folder, name)); n += 1) name = `${role}-${unit}-${n}.md`;
-  writeFileSync(join(folder, name), `${String(body).trimEnd()}\n`);
+  const metadata = JSON.stringify({ version: 1, role, unit });
+  writeFileSync(join(folder, name), `<!-- plumbline:finding ${metadata} -->\n${String(body).trimEnd()}\n`);
   appendEvent(dir, { verb: 'finding', actor: role, object: unit, detail: `findings/${name}` });
   return { file: join(folder, name), name };
 }
@@ -127,24 +129,75 @@ export function writeFinding(dir, { role, unit, body }) {
 export function readFindings(dir) {
   const folder = join(dir, 'findings');
   if (!existsSync(folder)) return [];
+  const eventsByName = new Map();
+  for (const event of readEvents(dir)) {
+    if (
+      event.verb !== 'finding' ||
+      typeof event.actor !== 'string' ||
+      typeof event.object !== 'string' ||
+      !SLUG.test(event.actor) ||
+      !SLUG.test(event.object)
+    ) continue;
+    const match = /^findings\/([^/]+\.md)$/.exec(event.detail ?? '');
+    if (!match) continue;
+    const identities = eventsByName.get(match[1]) ?? [];
+    identities.push({ role: event.actor, unit: event.object });
+    eventsByName.set(match[1], identities);
+  }
   return readdirSync(folder)
     .filter((name) => name.endsWith('.md'))
     .sort()
     .map((name) => {
       const file = join(folder, name);
       const text = readFileSync(file, 'utf8');
-      const [role = '', unit = ''] = name.replace(/\.md$/, '').split('-');
+      const metadata = findingMetadata(text);
+      const identity = metadata ?? legacyFindingIdentity(name, eventsByName.get(name) ?? []);
+      const body = metadata ? text.slice(metadata.headerLength) : text;
       return {
         name,
-        role,
-        unit,
+        role: identity.role,
+        unit: identity.unit,
+        identitySource: identity.source,
+        ambiguous: identity.source === 'unknown',
         bytes: text.length,
         ts: stamp(statSync(file).mtime),
         // Enough to recognise it in a list without opening it; the file is the
         // artifact, this is only the label.
-        excerpt: (text.split(/\n\s*\n/)[0] ?? '').trim().slice(0, 280),
+        excerpt: (body.split(/\n\s*\n/)[0] ?? '').trim().slice(0, 280),
       };
     });
+}
+
+/** Explicit metadata is authoritative; filenames remain labels, not identity. */
+function findingMetadata(text) {
+  const match = FINDING_METADATA.exec(text);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]);
+    if (
+      parsed?.version !== 1 ||
+      typeof parsed.role !== 'string' ||
+      typeof parsed.unit !== 'string' ||
+      !SLUG.test(parsed.role) ||
+      !SLUG.test(parsed.unit)
+    ) return null;
+    return { role: parsed.role, unit: parsed.unit, source: 'metadata', headerLength: match[0].length };
+  } catch {
+    return null;
+  }
+}
+
+/** Recover old files only from unambiguous evidence; never invent a split. */
+function legacyFindingIdentity(name, events) {
+  const unique = new Map(events.map((entry) => [`${entry.role}\0${entry.unit}`, entry]));
+  if (unique.size === 1) return { ...unique.values().next().value, source: 'event' };
+  if (events.length > 0) return { role: 'unknown', unit: 'unknown', source: 'unknown' };
+
+  const parts = name.replace(/\.md$/, '').split('-');
+  if (parts.length === 2 && parts.every((part) => SLUG.test(part))) {
+    return { role: parts[0], unit: parts[1], source: 'filename' };
+  }
+  return { role: 'unknown', unit: 'unknown', source: 'unknown' };
 }
 
 export const CONFIDENCE = ['high', 'medium', 'low'];
