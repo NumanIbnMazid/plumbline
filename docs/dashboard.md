@@ -24,11 +24,18 @@ Ctrl+C (SIGINT) or SIGTERM both trigger the same shutdown: every filesystem watc
 
 ## Loopback-only
 
-The server always binds to `127.0.0.1`. There is no `--host` flag and no config field that widens it: a plain `plumb dash` is never reachable from another machine on the network, only from the machine running it.
+The server always binds to `127.0.0.1` (and mirrors on `::1` when available).
+There is no `--host` flag and no config field that widens it: a plain
+`plumb dash` is never reachable from another machine on the network, only from
+the machine running it. Every request also requires a loopback `Host` value
+(`127.0.0.1`, `localhost`, or `[::1]` on the dashboard port). This closes the
+DNS-rebinding case where an attacker-controlled hostname resolves to loopback
+and makes read endpoints same-origin to hostile browser code.
 
 ## What it may write
 
-The dashboard reads freely and writes narrowly. Two `POST` endpoints exist, and everything else is `GET`; any other method gets a `405`.
+The dashboard reads freely and writes narrowly. Three `POST` endpoints exist,
+and everything else is `GET`; any other method gets a `405`.
 
 It **may** write:
 
@@ -72,6 +79,10 @@ Static routes are served from an allowlist built by listing `dash/app/` and `das
 | `/api/doc` | GET | `path` (required), `project` | `{"path", "markdown", "hash", "managed"}` for one file inside `.plumbline/` |
 | `/api/doc` | POST | — | write that file back; same-origin, hash-checked, managed files gated |
 | `/api/config` | POST | — | write the inert config fields; same-origin, validated, `gates` refused |
+| `/api/lesson` | POST | — | promote one existing run lesson into the owner-managed project rule layer |
+| `/api/diff` | GET | `runId`, `project`, optional `file` | the run diff index or one bounded patch |
+| `/api/summary` | GET | `runId`, `project`, optional `since` | the deterministic session-summary schema assembled from run files |
+| `/api/finding` | GET | `runId`, `project`, `name` | one finding body already listed for that run; metadata is removed and symlinks are refused |
 | `/api/stream` | GET | — | `text/event-stream`; a `state` event on every change under `.plumbline/` |
 | anything else | GET | — | `404 {"error":"not found"}` |
 
@@ -115,6 +126,14 @@ owner attention across all runs.
 | `10-stack-and-commands.md` (project) | Project — Stack and commands |
 
 In README terms, this is what lets the page show live run progress, budget meters against the wind-down threshold, anything awaiting you, the configuration in force, your rule documents, statistics, and whether an upgrade is available.
+
+Each public run also carries `unitProgress`, `agents`, and `ledger`. Unit
+progress joins `plan.json`, `checkpoint.md`, `queue.jsonl`, and finding
+metadata. A gate or commit is attached only when a queue record names that
+exact unit; a later run-wide pass is never presented as unit evidence. Agent
+health and icons come from the same `liveAgents()` fold as `plumb hud`. The
+ledger preserves every `budget.jsonl` entry and keeps missing cost, model,
+role, tool, skill, or agent attribution explicitly unrecorded.
 
 ### `/api/doc`
 
@@ -266,8 +285,9 @@ whole point:
    statistics and above the board, and it is drawn from all projects, because a
    run stopped on an A2 in another repository is exactly what a project-scoped
    view would hide.
-2. **Project** — the project switcher, then Runs, Rules & docs, Agents, and
-   Settings. These always describe the selected project.
+2. **Project** — the project switcher, then Runs, Observatory, Decisions,
+   Ledger, Rules & docs, Agents, and Settings. These always describe the
+   selected project.
 
 Keeping the global destinations out of the scoped group is what makes the
 switcher's effect legible — otherwise "All runs" reads as one more page about
@@ -293,9 +313,28 @@ The **Table** toggle is the same data at higher density: one row per run with
 backlog, recorded spend, gate results, and last activity. Use the board to see
 shape, the table to compare many runs at once.
 
-Selecting a run opens its detail: the full attention entries with their
-recommendations, the verification log, supervisor heartbeat, and the command
-that resumes it.
+Selecting a run opens its detail with the goal kept above the unit table. The
+page shows the evidence-derived session summary; unit state, owner role, exact
+gate, findings, and landed commit; findings that open in place; the run diff;
+full attention entries and recommendations; verification log; supervisor
+heartbeat; and the command that resumes it. Missing historical evidence says
+“not recorded” instead of being inferred.
+
+## Observatory, decisions, and ledger
+
+The **Observatory** is one row per agent recorded in `events.jsonl`: shared
+health icon, role, run and goal, current object, elapsed time, event count,
+tokens, cost, slowest tool, and last event. Older or barely-started runs with no
+events get an explicit empty state; the page never invents activity.
+
+**Decisions** renders every `decisions.jsonl` field needed to audit an
+autonomous judgement: question, choice, reason, evidence, alternatives,
+capability, confidence, reversibility, actor, and timestamp. Low-confidence,
+expensive-to-reverse records retain their escalation-boundary warning.
+
+**Ledger** renders every individual budget entry as well as its run total. Its
+columns preserve tier/model, role/agent, tool/skill, tokens, cost, duration,
+and outcome. An absent cost is “not recorded”, never `$0.00`.
 
 ## Agents
 

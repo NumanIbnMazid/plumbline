@@ -13,6 +13,7 @@ import { dayStamp, stamp } from './time.mjs';
 import { appendEvent, liveAgents, readEvents } from './events.mjs';
 import { checkpointStaleness, modePolicy } from './modes.mjs';
 import { describeLock } from './lock.mjs';
+import { inspectSafePath, readBoundFile } from './safe-fs.mjs';
 
 // Re-exported so every existing caller keeps one import for run state, and so
 // the timestamp format cannot fork between the modules that write run files.
@@ -129,6 +130,12 @@ export function writeFinding(dir, { role, unit, body }) {
 export function readFindings(dir) {
   const folder = join(dir, 'findings');
   if (!existsSync(folder)) return [];
+  let safeFolder;
+  try {
+    safeFolder = inspectSafePath(dir, folder, { final: 'directory' }).target;
+  } catch {
+    return [];
+  }
   const eventsByName = new Map();
   for (const event of readEvents(dir)) {
     if (
@@ -144,27 +151,33 @@ export function readFindings(dir) {
     identities.push({ role: event.actor, unit: event.object });
     eventsByName.set(match[1], identities);
   }
-  return readdirSync(folder)
+  return readdirSync(safeFolder)
     .filter((name) => name.endsWith('.md'))
     .sort()
-    .map((name) => {
-      const file = join(folder, name);
-      const text = readFileSync(file, 'utf8');
+    .flatMap((name) => {
+      let inspected;
+      let text;
+      try {
+        inspected = inspectSafePath(dir, join(folder, name), { final: 'file' });
+        text = readBoundFile(dir, inspected, { encoding: 'utf8' });
+      } catch {
+        return [];
+      }
       const metadata = findingMetadata(text);
       const identity = metadata ?? legacyFindingIdentity(name, eventsByName.get(name) ?? []);
       const body = metadata ? text.slice(metadata.headerLength) : text;
-      return {
+      return [{
         name,
         role: identity.role,
         unit: identity.unit,
         identitySource: identity.source,
         ambiguous: identity.source === 'unknown',
         bytes: text.length,
-        ts: stamp(statSync(file).mtime),
+        ts: stamp(inspected.stat.mtime),
         // Enough to recognise it in a list without opening it; the file is the
         // artifact, this is only the label.
         excerpt: (body.split(/\n\s*\n/)[0] ?? '').trim().slice(0, 280),
-      };
+      }];
     });
 }
 
@@ -262,9 +275,9 @@ export function readDecisions(dir) {
     evidence: line.evidence ?? '',
     options: line.options ?? '',
     capability: line.capability ?? '',
-    confidence: CONFIDENCE.includes(line.confidence) ? line.confidence : 'medium',
-    reversibility: REVERSIBILITY.includes(line.reversibility) ? line.reversibility : 'cheap',
-    actor: line.actor ?? 'orchestrator',
+    confidence: CONFIDENCE.includes(line.confidence) ? line.confidence : null,
+    reversibility: REVERSIBILITY.includes(line.reversibility) ? line.reversibility : null,
+    actor: typeof line.actor === 'string' && line.actor.trim() ? line.actor.trim() : null,
     authorization: line.authorization ?? '',
     costUsd: Number(line.costUsd) || 0,
     tokens: Number(line.tokens) || 0,
