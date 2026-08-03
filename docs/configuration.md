@@ -15,6 +15,7 @@ This page documents every field in `plumbline.config.json`, the fail-safe behavi
   "budgets": { "maxCostUsd": 25, "maxHours": 8, "maxIterations": 40, "windDownPct": 80 },
   "gates": [{ "name": "tests", "command": ["npm", "test"] }],
   "tools": { "claude": true, "cursor": true, "codex": true, "gemini": false },
+  "telemetry": { "claude": "off" },
   "dashboard": { "port": 7317 }
 }
 ```
@@ -38,9 +39,51 @@ It's an ordinary file in the repository — `.gitignore` excludes only `.plumbli
 | `tools.cursor` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `.cursor/rules/plumbline.mdc`. |
 | `tools.codex` | boolean | `true` | Present for status reporting (`plumb doctor`); does not gate any wiring step. `AGENTS.md`, which Codex CLI reads, is written unconditionally regardless of this switch. See [tool integration](tools.md). |
 | `tools.gemini` | boolean | `false` | Whether `plumb init`/`plumb upgrade` create `.gemini/settings.json` when it is missing and untracked. Existing settings are byte-preserved and reported as requiring manual refresh. Off by default. |
+| `telemetry.claude` | `"on"` \| `"off"` | `"off"` | Opts into a Claude Code `PostToolUse` hook that stores bounded per-session/per-tool counts and timings. It never stores tool input, output, transcript, working directory, or raw calls. See [tool integration](tools.md#tool-telemetry). |
 | `dashboard.port` | integer 1024–65535 | `7317` | Port `plumb dash` binds on `127.0.0.1`. Overridable per-invocation with `plumb dash --port N` without editing the file. |
 
 There is no `tools.kimi` switch. Kimi, like Codex CLI, reads `AGENTS.md` natively and has no tool-specific file Plumbline could gate.
+
+## Tool telemetry
+
+Tool telemetry is a separate opt-in from tool governance:
+
+```json
+{
+  "telemetry": { "claude": "on" }
+}
+```
+
+With `tools.claude: true`, a fresh `plumb init` or `plumb upgrade` can then
+create a machine-local Claude Code `PostToolUse` hook. The hook runs through
+the same content-verified private runtime as the session digest and status
+line. It aggregates native events into the active run's
+`tool-telemetry.json`; the dashboard reads that bounded aggregate.
+
+The default is `"off"` because the hook executes after every matching tool
+call. Malformed values also fall back to off. Plumbline's creation-only
+settings policy still applies: it never rewrites an existing
+`.claude/settings.local.json`. If you turn telemetry on after that file already
+exists, `plumb upgrade` and `plumb doctor` report that a manual refresh is
+needed. If you turn it off while an earlier hook remains, the preserved command
+becomes inert immediately; remove the hook manually when convenient.
+
+Run `plumb doctor` and read **Tool telemetry** to see the live state for each
+configured tool. Claude Code is the only native automatic adapter currently
+shipped. An explicit file can be imported independently of the switch:
+
+```bash
+plumb event ingest --from post-tool-use.jsonl --format claude-post-tool-use
+```
+
+The importer accepts one JSON object, a JSON array, or JSON Lines. Input is
+limited to 8 MiB and source files must be regular files, not symbolic links.
+Only a hashed session identity, tool name, counts, optional timing totals, and
+timestamps survive ingestion. Tool inputs, outputs, transcript paths, working
+directories, tool-use IDs, and the raw event stream do not. The aggregate is
+created mode `0600`; durations over 30 days are counted as calls but not as
+timing evidence. Automatic capture requires both `tools.claude: true` and
+`telemetry.claude: "on"`.
 
 ## Problem messages you might see
 
@@ -58,6 +101,7 @@ Every field is validated independently at read time. This is the exact vocabular
 | `gate tests command must be an array of strings; skipped` | `command` contains something other than strings | that gate is dropped |
 | `gate tests may not wrap a shell; pass the program directly` | `command[0]` is `sh`, `bash`, `zsh`, `fish`, `env`, or `eval` | that gate is dropped |
 | `tools.claude must be a boolean` | a `tools.*` value isn't `true`/`false` | that switch falls back to its default |
+| `telemetry.claude must be on or off; using off` | `telemetry.claude` is not the string `"on"` or `"off"` | telemetry stays off |
 | `dashboard port must be an integer 1024-65535; using 7317` | `dashboard.port` is out of range or not an integer | falls back to the default port |
 
 ## Fail-safe behavior on malformed config

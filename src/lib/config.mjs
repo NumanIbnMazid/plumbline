@@ -49,6 +49,9 @@ export function defaultConfig(projectName) {
     // "relentless" cannot quietly come to mean "no ceilings".
     persistence: 'steady',
     tools: { claude: true, cursor: true, codex: true, gemini: false },
+    // Tool-call capture can run after every native tool invocation. It is
+    // useful, but it is real local process overhead, so owners opt in.
+    telemetry: { claude: 'off' },
     // Empty means "inherit whatever the session is using", which is the only
     // safe default: Plumbline cannot know which models this owner has access
     // to, and guessing an identifier breaks the agent outright. Fill these in
@@ -182,6 +185,14 @@ export function normalizeConfig(input) {
     else if (value !== undefined) problems.push(`tools.${key} must be a boolean`);
   }
 
+  const telemetry = { ...base.telemetry };
+  for (const key of Object.keys(base.telemetry)) {
+    const value = input?.telemetry?.[key];
+    if (value === undefined) continue;
+    if (SWITCHES.includes(value)) telemetry[key] = value;
+    else problems.push(`telemetry.${key} must be on or off; using ${base.telemetry[key]}`);
+  }
+
   let port = base.dashboard.port;
   const rawPort = input?.dashboard?.port;
   if (rawPort !== undefined) {
@@ -203,6 +214,7 @@ export function normalizeConfig(input) {
     autonomy: { ...autonomy, persistence: autonomy.persistence ?? base.persistence },
     persistence: autonomy.persistence ?? base.persistence,
     tools,
+    telemetry,
     models,
     tracker,
     dashboard: { port },

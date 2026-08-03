@@ -262,6 +262,12 @@ async function verifierBootstrap() {
   const args = process.argv.slice(8);
   let fresh = null;
   const fail = (message) => {
+    // Optional high-frequency hooks must still refuse unverified code, but a
+    // damaged snapshot should not turn every tool call into a recurring error.
+    if (args.includes('--best-effort')) {
+      process.exitCode = 0;
+      return;
+    }
     process.stderr.write(`plumb: runtime integrity check failed (${message}); run plumb upgrade\n`);
     process.exitCode = 1;
   };
@@ -373,6 +379,16 @@ export function runtimeCommandSet(identity, { win = process.platform === 'win32'
     claudeContext: command(['context']),
     geminiContext: command(['context', '--format', 'gemini-hook']),
     statusLine: command(['status-line']),
+    telemetry: {
+      claudePostToolUse: command([
+        'event',
+        'ingest',
+        '--format',
+        'claude-post-tool-use',
+        '--stdin',
+        '--best-effort',
+      ]),
+    },
     guards: {
       Stop: command(['guard', 'stop']),
       TaskCompleted: command(['guard', 'task-completed']),

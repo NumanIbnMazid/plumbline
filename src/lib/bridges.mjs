@@ -109,6 +109,20 @@ function claudeHookCommand(entry) {
     : null;
 }
 
+function claudeTelemetryCommand(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  if (Object.keys(entry).sort().join(',') !== 'hooks,matcher' || entry.matcher !== '*') return null;
+  if (!Array.isArray(entry.hooks) || entry.hooks.length !== 1) return null;
+  const hook = entry.hooks[0];
+  if (!hook || typeof hook !== 'object' || Array.isArray(hook)) return null;
+  if (
+    Object.keys(hook).sort().join(',') !== 'command,timeout,type'
+    || hook.type !== 'command'
+    || hook.timeout !== 5
+  ) return null;
+  return typeof hook.command === 'string' ? hook.command : null;
+}
+
 function geminiHookCommand(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
   if (Object.keys(entry).length !== 1 || !Array.isArray(entry.hooks) || entry.hooks.length !== 1) return null;
@@ -148,6 +162,7 @@ function previousCommand(ownership, kind, event) {
   const previous = trustedCommands(ownership);
   if (!previous) return null;
   if (kind === 'guard') return typeof previous.guards?.[event] === 'string' ? previous.guards[event] : null;
+  if (kind === 'telemetry') return typeof previous.telemetry?.[event] === 'string' ? previous.telemetry[event] : null;
   return typeof previous[kind] === 'string' ? previous[kind] : null;
 }
 
@@ -207,6 +222,22 @@ function countClaudeHooks(settings, commands, ownership) {
   return { authenticated, current, stale: authenticated - current, removed: 0 };
 }
 
+function countClaudeTelemetry(settings, commands, ownership) {
+  let authenticated = 0;
+  let current = 0;
+  for (const entry of eventEntries(settings, 'PostToolUse')) {
+    const command = claudeTelemetryCommand(entry);
+    if (command === commands.telemetry?.claudePostToolUse) {
+      current += 1;
+      authenticated += 1;
+    } else if (
+      command !== null
+      && command === previousCommand(ownership, 'telemetry', 'claudePostToolUse')
+    ) authenticated += 1;
+  }
+  return { authenticated, current, stale: authenticated - current, removed: 0 };
+}
+
 function countStatusLine(settings, commands, ownership) {
   const entry = settings?.statusLine;
   const current = entry?.type === 'command' && entry.command === commands.statusLine ? 1 : 0;
@@ -229,7 +260,7 @@ function countGeminiHooks(settings, commands, ownership) {
   return { authenticated, current, stale: authenticated - current, removed: 0 };
 }
 
-function newClaudeSettings(commands, guard) {
+function newClaudeSettings(commands, guard, telemetry) {
   const hooks = {
     SessionStart: [{ hooks: [{ type: 'command', command: commands.claudeContext }] }],
   };
@@ -237,6 +268,12 @@ function newClaudeSettings(commands, guard) {
     for (const { event } of GUARD_HOOKS) {
       hooks[event] = [{ hooks: [{ type: 'command', command: commands.guards[event] }] }];
     }
+  }
+  if (telemetry) {
+    hooks.PostToolUse = [{
+      matcher: '*',
+      hooks: [{ type: 'command', command: commands.telemetry.claudePostToolUse, timeout: 5 }],
+    }];
   }
   return { hooks, statusLine: configuredStatusLine(null, commands.statusLine) };
 }
@@ -255,17 +292,22 @@ export function planStatusLine(root, options = {}) {
 }
 
 /** Creation-only Claude disposition consumed by plan and apply. */
-export function claudeWiringDisposition(root, { guard = false, commandOptions = {}, ownership } = {}) {
+export function claudeWiringDisposition(
+  root,
+  { guard = false, telemetry = false, commandOptions = {}, ownership } = {},
+) {
   const workspace = workspacePathDisposition(root, '.claude/settings.local.json');
   const local = readJson(root, '.claude/settings.local.json');
   const shared = readJson(root, '.claude/settings.json');
   const commands = automaticCommands(root, commandOptions);
   if (!local.exists && workspace.unknown) throw new Error(workspace.reason);
   const publish = !local.exists && !workspace.tracked;
-  const next = publish ? newClaudeSettings(commands, guard) : local.value;
+  const next = publish ? newClaudeSettings(commands, guard, telemetry) : local.value;
   const localHooks = countClaudeHooks(local.value, commands, ownership);
+  const localTelemetry = countClaudeTelemetry(local.value, commands, ownership);
   const localStatus = countStatusLine(local.value, commands, ownership);
   const sharedHooks = countClaudeHooks(shared.value, commands, ownership);
+  const sharedTelemetry = countClaudeTelemetry(shared.value, commands, ownership);
   const sharedStatus = countStatusLine(shared.value, commands, ownership);
   const missingTracked = !local.exists && workspace.tracked;
   const hookAction = publish
@@ -278,7 +320,20 @@ export function claudeWiringDisposition(root, { guard = false, commandOptions = 
     : missingTracked
       ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
       : preservedAction(localStatus.stale, 'status command');
-  const sharedStale = sharedHooks.stale + sharedStatus.stale;
+  const telemetryAction = publish
+    ? telemetry ? 'create' : 'disabled (config off)'
+    : missingTracked
+      ? telemetry
+        ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
+        : 'disabled (config off)'
+      : telemetry
+        ? localTelemetry.current === 1 && localTelemetry.stale === 0
+          ? 'unchanged'
+          : preservedAction(localTelemetry.stale, 'tool telemetry hook')
+        : localTelemetry.authenticated > 0
+          ? 'degraded (switch off; existing settings preserved; manual removal required)'
+          : 'disabled (config off)';
+  const sharedStale = sharedHooks.stale + sharedStatus.stale + sharedTelemetry.authenticated;
   return {
     workspace,
     local: {
@@ -286,19 +341,20 @@ export function claudeWiringDisposition(root, { guard = false, commandOptions = 
       next,
       publish,
       changed: publish,
-      counts: { hooks: localHooks, status: localStatus },
+      counts: { hooks: localHooks, status: localStatus, telemetry: localTelemetry },
     },
     shared: {
       ...shared,
       next: shared.value,
       publish: false,
       changed: false,
-      counts: { hooks: sharedHooks, status: sharedStatus },
+      counts: { hooks: sharedHooks, status: sharedStatus, telemetry: sharedTelemetry },
       action: shared.exists ? preservedAction(sharedStale, 'command') : 'unchanged',
     },
     actions: [
       { item: '.claude/settings.local.json', action: hookAction },
       { item: '.claude/settings.local.json (status line)', action: statusAction },
+      { item: '.claude/settings.local.json (tool telemetry)', action: telemetryAction },
       { item: '.claude/settings.json', action: shared.exists ? preservedAction(sharedStale, 'command') : 'unchanged' },
     ],
   };
@@ -418,6 +474,64 @@ export function automaticWiringHealth(root, { ownershipState } = {}) {
     },
     gemini: geminiHealth(root, commands, ownership),
   };
+}
+
+/** PostToolUse availability is separate from governance-hook health and is opt-in. */
+export function claudeTelemetryHealth(root, { ownershipState, enabled = false } = {}) {
+  let ownership;
+  try {
+    ownership = ownershipState ?? readOwnershipState(root);
+  } catch (error) {
+    return { available: false, degraded: enabled, state: enabled ? error.message : 'off in config' };
+  }
+  if (ownership.status !== 'valid' || ownership.source !== 'private') {
+    return {
+      available: false,
+      degraded: enabled,
+      state: enabled ? `invalid private installation state (${ownership.status})` : 'off in config',
+    };
+  }
+  const local = readJson(root, '.claude/settings.local.json');
+  const shared = readJson(root, '.claude/settings.json');
+  const localCounts = countClaudeTelemetry(local.value, ownership.commands, ownership);
+  const sharedCounts = countClaudeTelemetry(shared.value, ownership.commands, ownership);
+  const current = localCounts.current === 1 && localCounts.stale === 0 && sharedCounts.authenticated === 0;
+  if (!enabled) {
+    return current || localCounts.authenticated > 0 || sharedCounts.authenticated > 0
+      ? {
+          available: false,
+          degraded: true,
+          state: 'off in config; preserved hook is inert and needs manual removal from existing settings',
+        }
+      : { available: false, degraded: false, state: 'off in config' };
+  }
+  const workspace = workspacePathDisposition(root, '.claude/settings.local.json');
+  if (workspace.unknown) return { available: false, degraded: true, state: workspace.reason };
+  if (workspace.tracked) {
+    return { available: false, degraded: true, state: 'not wired because local settings are tracked' };
+  }
+  if (!local.exists) return { available: false, degraded: false, state: 'local settings are missing; run "plumb init"' };
+  if (local.invalid) {
+    return {
+      available: false,
+      degraded: true,
+      state: `existing settings preserved; manual refresh required (invalid JSON: ${local.reason})`,
+    };
+  }
+  if (shared.invalid) {
+    return {
+      available: false,
+      degraded: true,
+      state: `existing shared settings preserved; manual refresh required (invalid JSON: ${shared.reason})`,
+    };
+  }
+  return current
+    ? { available: true, degraded: false, state: 'Claude PostToolUse capture wired locally' }
+    : {
+        available: false,
+        degraded: true,
+        state: 'PostToolUse hook not wired locally; existing settings preserved; manual refresh required',
+      };
 }
 
 function geminiHealth(root, commands, ownership) {

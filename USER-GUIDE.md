@@ -193,6 +193,26 @@ The result is one compact signal in the conversation and one durable event for
 the status line, dashboard, and notifications. It is not per-tool-call
 narration.
 
+If you want native per-tool counts and timings from Claude Code, opt in:
+
+```json
+{
+  "telemetry": { "claude": "on" }
+}
+```
+
+Run `plumb init` or `plumb upgrade` while
+`.claude/settings.local.json` is still missing, then confirm the result under
+**Tool telemetry** in `plumb doctor`. Plumbline will not rewrite an existing
+settings file; in that case doctor tells you a manual refresh is required.
+The hook records only a hashed session identity, tool name, counts, timing
+totals, and timestamps. It never keeps tool content, transcripts, working
+directories, or a raw call stream. Turning the switch off makes any preserved
+old hook inert immediately. The aggregate is private (`0600`); overflow remains
+visible but explicitly unattributed. Automatic capture uses the one active run,
+ignores parked work, and reports rather than guesses when several runs are
+active.
+
 ### If you prefer explicit commands
 
 Six slash commands are installed in your tool:
@@ -457,8 +477,10 @@ a command, gate, program, arguments, shell, path, filename, or agent launch
 from the browser.
 
 Use **Observatory** to see the same per-agent health icons as `plumb hud`, plus
-role, current work, elapsed time, tokens, recorded cost, and slowest tool. Use
-**Decisions** to audit every recorded question, choice, reason, evidence,
+role, current work, elapsed time, tool-call count, tokens, recorded cost, and
+slowest timed tool. Native tool data comes from the bounded per-run aggregate,
+not from an agent narrating itself; without an enabled adapter it says “not
+recorded.” Use **Decisions** to audit every recorded question, choice, reason, evidence,
 confidence, and reversibility. Use **Ledger** for each individual spend record,
 including model/tier, role/agent, tool/skill, tokens, cost, duration, and
 outcome. Empty and older runs say what evidence is absent instead of inventing
@@ -629,6 +651,7 @@ files and the rules are read from disk.
 | `plumb summary <runId> [--json] [--since <stamp>]` | one evidence-derived run page |
 | `plumb hud [--line\|--watch]` | show the live terminal observatory |
 | `plumb status-line` | render the row installed into Claude Code |
+| `plumb event ingest --from F --format claude-post-tool-use` | aggregate a native Claude Code tool-event file without retaining raw calls |
 | `plumb watch <runId> -- <cmd>` | supervise an unattended run |
 | `plumb service install\|list\|uninstall` | survive reboots |
 | `plumb dash [--port N] [--project]` | the dashboard |

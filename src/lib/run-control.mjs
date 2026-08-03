@@ -12,7 +12,8 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { readFileSnapshot } from './safe-fs.mjs';
 
-const FENCE_DIRECTORY = '.dashboard-control.lock';
+const RUN_CONTROL_FENCE = '.dashboard-control.lock';
+const FENCE_NAME = /^\.[a-z0-9]+(?:-[a-z0-9]+)*\.lock$/;
 const HOLDER_PREFIX = 'holder-';
 const HOLDER_SUFFIX = '.json';
 const FENCE_RETRY_MS = 10;
@@ -28,8 +29,9 @@ function alive(pid) {
   }
 }
 
-function fenceDirectory(dir) {
-  return join(dir, FENCE_DIRECTORY);
+function fenceDirectory(dir, fenceName) {
+  if (!FENCE_NAME.test(fenceName)) throw new Error('fence name must be a hidden lowercase kebab-case .lock directory');
+  return join(dir, fenceName);
 }
 
 function holderName(holder) {
@@ -55,7 +57,8 @@ function controlConflict(message = 'a run control transition is in progress; ret
 }
 
 function readFence(dir, options = {}) {
-  const fence = fenceDirectory(dir);
+  const fenceName = options.fenceName ?? RUN_CONTROL_FENCE;
+  const fence = fenceDirectory(dir, fenceName);
   let stat;
   try {
     stat = lstatSync(fence);
@@ -119,9 +122,10 @@ function reapDeadFence(dir, options) {
 }
 
 /** Acquire the run's short transition fence, reclaiming only a proven dead same-host holder. */
-export function acquireRunControlFence(
+export function acquireRecoverableFence(
   dir,
   {
+    fenceName = RUN_CONTROL_FENCE,
     actor = 'run-control',
     pid = process.pid,
     host = hostname(),
@@ -132,8 +136,8 @@ export function acquireRunControlFence(
     retryMs = FENCE_RETRY_MS,
   } = {},
 ) {
-  const holder = { pid, host, nonce, actor, startedMs: now };
-  const fence = fenceDirectory(dir);
+  const holder = { pid, host, nonce, actor, startedMs: now, fenceName };
+  const fence = fenceDirectory(dir, fenceName);
   const requestedWaitMs = Number(waitMs);
   const requestedRetryMs = Number(retryMs);
   const boundedWaitMs = Number.isFinite(requestedWaitMs) ? Math.max(0, requestedWaitMs) : 0;
@@ -147,7 +151,7 @@ export function acquireRunControlFence(
         mkdirSync(fence, { mode: 0o700 });
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
-        if (attempt === 0 && reapDeadFence(dir, { host, alive: isAlive })) continue;
+        if (attempt === 0 && reapDeadFence(dir, { fenceName, host, alive: isAlive })) continue;
         break;
       }
       const file = join(fence, holderName(holder));
@@ -171,36 +175,38 @@ export function acquireRunControlFence(
 }
 
 /** Whether a caller still owns the exact live fence instance it was given. */
-export function ownsRunControlFence(dir, holder) {
-  return sameHolder(readFence(dir), holder);
+export function ownsRecoverableFence(dir, holder) {
+  return sameHolder(readFence(dir, { fenceName: holder?.fenceName ?? RUN_CONTROL_FENCE }), holder);
 }
 
 /** Run one synchronous transition under the shared recoverable run fence. */
-export function withRunControlFence(
+export function withRecoverableFence(
   dir,
-  { holder = null, actor = 'run-control', waitMs = 1_000 } = {},
+  { fenceName = RUN_CONTROL_FENCE, holder = null, actor = 'run-control', waitMs = 1_000 } = {},
   transition,
 ) {
   if (typeof transition !== 'function') throw new TypeError('a run control transition callback is required');
   let acquired = false;
   let active = holder;
   if (active) {
-    if (!ownsRunControlFence(dir, active)) throw controlConflict('the supplied run control fence is not current');
+    if (active.fenceName !== fenceName || !ownsRecoverableFence(dir, active)) {
+      throw controlConflict('the supplied run control fence is not current');
+    }
   } else {
-    active = acquireRunControlFence(dir, { actor, waitMs });
+    active = acquireRecoverableFence(dir, { fenceName, actor, waitMs });
     if (!active) throw controlConflict();
     acquired = true;
   }
   try {
     return transition(active);
   } finally {
-    if (acquired) releaseRunControlFence(dir, active);
+    if (acquired) releaseRecoverableFence(dir, active);
   }
 }
 
-/** Release only the exact holder instance returned by acquireRunControlFence(). */
-export function releaseRunControlFence(dir, holder) {
-  const current = readFence(dir);
+/** Release only the exact holder instance returned by acquireRecoverableFence(). */
+export function releaseRecoverableFence(dir, holder) {
+  const current = readFence(dir, { fenceName: holder?.fenceName ?? RUN_CONTROL_FENCE });
   if (!sameHolder(current, holder)) return false;
   try {
     unlinkSync(current.file);
@@ -210,4 +216,21 @@ export function releaseRunControlFence(dir, holder) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
+}
+
+/** The run-control namespace keeps its stable API while other bounded writers reuse the proven fence. */
+export function acquireRunControlFence(dir, options = {}) {
+  return acquireRecoverableFence(dir, { ...options, fenceName: RUN_CONTROL_FENCE });
+}
+
+export function ownsRunControlFence(dir, holder) {
+  return ownsRecoverableFence(dir, holder);
+}
+
+export function withRunControlFence(dir, options, transition) {
+  return withRecoverableFence(dir, { ...options, fenceName: RUN_CONTROL_FENCE }, transition);
+}
+
+export function releaseRunControlFence(dir, holder) {
+  return releaseRecoverableFence(dir, holder);
 }

@@ -160,9 +160,18 @@ function canonicalDir(path, label) {
 function sameCommands(actual, expected, { legacy = false } = {}) {
   if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false;
   const keys = Object.keys(actual).sort().join(',');
-  if (keys !== (legacy ? 'claudeContext,cli,geminiContext,guards,statusLine' : 'claudeContext,geminiContext,guards,statusLine')) return false;
+  const releasedKeys = legacy
+    ? 'claudeContext,cli,geminiContext,guards,statusLine'
+    : 'claudeContext,geminiContext,guards,statusLine';
+  const currentKeys = 'claudeContext,geminiContext,guards,statusLine,telemetry';
+  if (keys !== releasedKeys && (!legacy && keys !== currentKeys)) return false;
   if (!actual.guards || Object.keys(actual.guards).sort().join(',') !== 'Stop,TaskCompleted,TeammateIdle') return false;
-  return JSON.stringify(actual) === JSON.stringify(expected);
+  if (keys === currentKeys) {
+    if (!actual.telemetry || Object.keys(actual.telemetry).join(',') !== 'claudePostToolUse') return false;
+    return JSON.stringify(actual) === JSON.stringify(expected);
+  }
+  const { telemetry: _telemetry, ...releasedExpected } = expected;
+  return JSON.stringify(actual) === JSON.stringify(releasedExpected);
 }
 
 function normalizedAbsolute(path, label) {

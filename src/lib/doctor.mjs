@@ -4,7 +4,7 @@ import { describeLock } from './lock.mjs';
 import { orchestrationCheck } from './hierarchy.mjs';
 import { wiredHooks } from './hooks.mjs';
 import { tierStatus } from './routing.mjs';
-import { automaticWiringHealth } from './bridges.mjs';
+import { automaticWiringHealth, claudeTelemetryHealth } from './bridges.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
 import { HOME_DIR, PACKAGE_ROOT, packageVersion } from './paths.mjs';
@@ -123,6 +123,18 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
       : `hooks: ${hooks.map((hook) => `${hook.name}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
   );
   sections.push({ title: 'Tool wiring', lines: toolLines });
+
+  const claudeTelemetry = claudeTelemetryHealth(paths.root, {
+    ownershipState: installState,
+    enabled: config.tools.claude && config.telemetry.claude === 'on',
+  });
+  const telemetryLines = Object.entries(config.tools).map(([tool, enabled]) => {
+    if (!enabled) return `${tool}: unavailable (tool disabled in config)`;
+    if (tool === 'claude') return `${tool}: ${claudeTelemetry.state}`;
+    return `${tool}: unavailable (no native telemetry adapter)`;
+  });
+  telemetryLines.push('supported ingest formats: claude-post-tool-use');
+  sections.push({ title: 'Tool telemetry', lines: telemetryLines });
 
   const tiers = tierStatus(config);
   if (tiers.unmapped.length > 0) {

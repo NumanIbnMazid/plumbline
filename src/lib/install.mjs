@@ -99,7 +99,12 @@ function manifestDisposition(ownership, manifest) {
 function planAutomaticWiring(root, { config, ownership, commandOptions = {}, layout = privateLayout(root) }) {
   const wiring = {
     claude: config.tools.claude
-      ? claudeWiringDisposition(root, { guard: config.guard === 'on', commandOptions, ownership })
+      ? claudeWiringDisposition(root, {
+          guard: config.guard === 'on',
+          telemetry: config.telemetry.claude === 'on',
+          commandOptions,
+          ownership,
+        })
       : null,
     gemini: config.tools.gemini ? geminiWiringDisposition(root, { commandOptions, ownership }) : null,
   };
@@ -285,6 +290,7 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
     claudeContext: commands.claudeContext,
     geminiContext: commands.geminiContext,
     statusLine: commands.statusLine,
+    telemetry: commands.telemetry,
     guards: commands.guards,
   };
   const installedAt = ownership.status === 'valid' && ownership.source === 'private'

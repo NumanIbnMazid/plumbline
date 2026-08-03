@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, watch as watchFiles, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readSync, readdirSync, watch as watchFiles, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { join, relative } from 'node:path';
 import { readConfig } from '../lib/config.mjs';
@@ -56,6 +56,12 @@ import { stopGuard } from '../lib/guard.mjs';
 import { taskCompletedGuard, teammateIdleGuard } from '../lib/hooks.mjs';
 import { selfUpdate, updateStatus } from '../lib/selfupdate.mjs';
 import { forgetProject, listProjects, pruneProjects, registryPath } from '../lib/registry.mjs';
+import {
+  MAX_TELEMETRY_INPUT_BYTES,
+  TOOL_TELEMETRY_FORMATS,
+  ingestToolTelemetry,
+  readTelemetrySource,
+} from '../lib/tool-telemetry.mjs';
 
 const HELP = `plumbline ${packageVersion()} — governance harness for autonomous AI coding agents
 
@@ -81,6 +87,9 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID]
                              record what an agent is doing, so the status line
                              and the dashboard can show it
+  plumb event ingest (--from F | --stdin) --format NAME
+                             aggregate tool-native telemetry without retaining
+                             tool inputs, outputs, transcripts, or raw calls
   plumb finding --role R --unit U [--file F]
                              write down what a worker found, before it returns
   plumb decide --question Q --choice C --reason R --evidence E
@@ -189,7 +198,7 @@ export async function main(argv) {
     case 'authority':
       return cmdAuthority(paths, rest);
     case 'event':
-      return cmdEvent(paths, rest);
+      return cmdEvent(paths, config, rest);
     case 'finding':
       return cmdFinding(paths, rest);
     case 'decide':
@@ -541,6 +550,19 @@ function resolveRun(paths, requested) {
   }
   throw new Error(
     `more than one run is open; name it with --run <runId>: ${live.map((run) => run.runId).join(', ')}`,
+  );
+}
+
+function resolveTelemetryRun(paths, requested) {
+  if (requested) return findRun(paths, requested);
+  const runs = listRuns(paths);
+  const active = runs.filter((run) => run.state === 'active');
+  if (active.length === 1) return active[0];
+  if (active.length === 0) {
+    throw new Error('no active run here — automatic telemetry is not attached to parked work');
+  }
+  throw new Error(
+    `more than one active run is open; automatic telemetry needs an explicit run association: ${active.map((run) => run.runId).join(', ')}`,
   );
 }
 
@@ -1122,9 +1144,10 @@ async function cmdQueue(paths, config, rest) {
   return results.some((result) => result.outcome === 'evicted') ? 1 : 0;
 }
 
-function cmdEvent(paths, rest) {
+function cmdEvent(paths, config, rest) {
   const verb = rest.find((arg) => !arg.startsWith('--'));
   if (!verb) throw new Error(`usage: plumb event <verb>   (verbs: ${VERBS.join(' ')})`);
+  if (verb === 'ingest') return cmdEventIngest(paths, config, rest);
   const run = resolveRun(paths, flag(rest, '--run'));
   const line = appendEvent(run.dir, {
     verb,
@@ -1142,6 +1165,60 @@ function cmdEvent(paths, rest) {
   });
   out(`${run.runId}  ${line.verb}  ${line.actor}${line.object ? `  ${line.object}` : ''}`);
   return 0;
+}
+
+function cmdEventIngest(paths, config, rest) {
+  const bestEffort = rest.includes('--best-effort');
+  try {
+    // The installed hook may remain in an owner-preserved settings file after
+    // the switch changes. The current config still makes it inert immediately.
+    if (bestEffort && (!config.tools.claude || config.telemetry.claude !== 'on')) return 0;
+    const format = flag(rest, '--format');
+    const source = flag(rest, '--from');
+    const stdin = rest.includes('--stdin');
+    if (!format) {
+      throw new Error(`usage: plumb event ingest (--from <path> | --stdin) --format <${TOOL_TELEMETRY_FORMATS.join('|')}>`);
+    }
+    if (Boolean(source) === stdin) throw new Error('choose exactly one telemetry source: --from <path> or --stdin');
+    let run;
+    try {
+      run = bestEffort
+        ? resolveTelemetryRun(paths, flag(rest, '--run'))
+        : resolveRun(paths, flag(rest, '--run'));
+    } catch (error) {
+      if (bestEffort && /more than one active run/.test(error.message)) {
+        err(`plumb: telemetry skipped (${error.message})`);
+        return 0;
+      }
+      throw error;
+    }
+    const text = source ? readTelemetrySource(source) : readStdinBounded(MAX_TELEMETRY_INPUT_BYTES);
+    const result = ingestToolTelemetry(run.dir, { format, text });
+    if (!bestEffort) {
+      out(
+        `${run.runId}  telemetry  ${result.accepted} accepted, ${result.rejected} rejected, `
+        + `${result.aggregates} aggregate(s)`,
+      );
+    }
+    return 0;
+  } catch (error) {
+    if (bestEffort) return 0;
+    throw error;
+  }
+}
+
+function readStdinBounded(maxBytes) {
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
+    const count = readSync(0, buffer, 0, buffer.length, null);
+    if (count === 0) break;
+    total += count;
+    if (total > maxBytes) throw new Error(`telemetry input exceeds ${maxBytes} bytes`);
+    chunks.push(buffer.subarray(0, count));
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function cmdFinding(paths, rest) {
