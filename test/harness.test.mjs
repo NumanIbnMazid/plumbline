@@ -3167,7 +3167,10 @@ describe('cli', () => {
       await waitFor(/claim status-line/);
       const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
       child.kill('SIGTERM');
-      assert.deepEqual(await exited, { code: 0, signal: null });
+      assert.deepEqual(
+        await exited,
+        process.platform === 'win32' ? { code: null, signal: 'SIGTERM' } : { code: 0, signal: null },
+      );
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
