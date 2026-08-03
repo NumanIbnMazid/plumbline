@@ -208,6 +208,8 @@ button { font: inherit; color: inherit; }
 .btn:hover { background: var(--panel-2); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.08); }
+.btn.stop-action { border-color: var(--stop); color: var(--stop); }
+.btn.stop-action:hover { background: var(--stop-soft); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
 .btn.ghost:hover { background: var(--panel-3); color: var(--ink); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -355,6 +357,27 @@ textarea.editor:focus { outline: 0; box-shadow: inset 0 0 0 2px var(--accent-sof
 .notice.warn { background: var(--warn-soft); color: var(--warn); }
 .notice.stop { background: var(--stop-soft); color: var(--stop); }
 .notice.ok { background: var(--ok-soft); color: var(--ok); }
+
+/* --------------------------------------------------------------- controls */
+
+.control-copy { margin: 0 0 12px; }
+.control-form { display: grid; gap: 5px; margin-top: 10px; }
+.control-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.control-row input[type="text"] {
+  min-width: min(100%, 320px);
+  flex: 1 1 320px;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 9px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+}
+.control-row input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.stop-control { border-top: 1px solid var(--line); padding-top: 12px; }
+.stop-control > label { font-weight: 600; font-size: 13px; }
+.control-status { margin: 10px 0 0; }
 
 /* --------------------------------------------------------------- settings */
 

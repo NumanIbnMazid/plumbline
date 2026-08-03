@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -69,6 +69,7 @@ import {
   readBoundFile,
   readFileSnapshot,
   restoreFileSnapshot,
+  safeAppendFile,
   safeAppendMissingLines,
   safeExclusiveCreate,
 } from '../src/lib/safe-fs.mjs';
@@ -85,6 +86,13 @@ import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.
 import { closeRun, closingReport } from '../src/lib/close.mjs';
 import { buildSessionSummary, renderSessionSummary } from '../src/lib/session-summary.mjs';
 import { buildRunProgress } from '../src/lib/run-progress.mjs';
+import {
+  acquireRunControlFence,
+  DASH_CONTROL_ACTIONS,
+  dispatchDashboardControl,
+  releaseRunControlFence,
+  validateDashboardControl,
+} from '../src/lib/dash-control.mjs';
 import { runDiff, runPatch } from '../src/lib/run-diff.mjs';
 import { parseStamp } from '../src/lib/time.mjs';
 import { ledgerReport } from '../src/lib/budget.mjs';
@@ -117,6 +125,8 @@ import { createFindingRequestGate, unitRows } from '../dash/app/views/runs.js';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
 const INSTALL_MODULE = new URL('../src/lib/install.mjs', import.meta.url).href;
+const RUN_CONTROL_MODULE = new URL('../src/lib/run-control.mjs', import.meta.url).href;
+const RUNS_MODULE = new URL('../src/lib/runs.mjs', import.meta.url).href;
 const temps = [];
 
 // Repetitive wiring/install fixtures need a real closure shape, not another
@@ -2351,6 +2361,203 @@ describe('watchdog', () => {
     assert.equal(listRuns(paths).find((r) => r.runId === runId).state, 'stopped');
   });
 
+  it('watchdog pause waits without consuming an attempt and resumes the same run', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'paused-watch', goal: 'Wait without spending an attempt' });
+    const counter = join(dir, 'agent-ran.txt');
+    const agent = join(root, 'paused-agent.mjs');
+    writeFileSync(
+      agent,
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(counter)}, 'yes');\nwriteFileSync(${JSON.stringify(join(dir, 'completion.json'))}, '{}');\n`,
+    );
+    const base = { project: '', runId };
+    dispatchDashboardControl(dir, { ...base, action: 'pause' });
+    const logs = [];
+    const timer = setTimeout(() => dispatchDashboardControl(dir, { ...base, action: 'resume' }), 20);
+    try {
+      const code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
+        pausePollMs: 2,
+        minWaitMs: 1,
+        log: (line) => logs.push(line),
+      });
+      assert.equal(code, 0);
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(readFileSync(counter, 'utf8'), 'yes');
+    assert.equal(listRuns(paths)[0].attempts, 1, 'paused polls did not become attempts');
+    assert.match(logs.join('\n'), /waiting without consuming an attempt/);
+    assert.match(logs.join('\n'), /owner resumed/);
+  });
+
+  it('watchdog pause observes a dashboard stop without launching', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'paused-stop', goal: 'Stop before another launch' });
+    const counter = join(dir, 'must-not-run.txt');
+    const agent = join(root, 'must-not-run.mjs');
+    writeFileSync(agent, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(counter)}, 'ran');\n`);
+    const base = { project: '', runId };
+    dispatchDashboardControl(dir, { ...base, action: 'pause' });
+    const timer = setTimeout(
+      () => dispatchDashboardControl(dir, { ...base, action: 'stop', reason: 'Owner ended this attempt window.' }),
+      20,
+    );
+    let code;
+    try {
+      code = await watch(paths, readConfig(paths.config), runId, [process.execPath, agent], {
+        pausePollMs: 2,
+        minWaitMs: 1,
+        log: () => {},
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(code, 2);
+    assert.equal(existsSync(counter), false, 'the agent never launched');
+    const stopped = listRuns(paths)[0];
+    assert.equal(stopped.attempts, 0);
+    assert.equal(stopped.state, 'stopped');
+    assert.equal(stopped.attention[0].raisedBy, 'owner');
+  });
+
+  it('watchdog rechecks pause and stop in the synchronous pre-spawn boundary', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+
+    const paused = createRun(paths, { slug: 'pause-race', goal: 'Do not launch through a late pause' });
+    const pausedCounter = join(paused.dir, 'launches.txt');
+    const pausedAgent = join(root, 'pause-race-agent.mjs');
+    writeFileSync(
+      pausedAgent,
+      `import { appendFileSync, writeFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(pausedCounter)}, 'launched\\n');\nwriteFileSync(${JSON.stringify(join(paused.dir, 'completion.json'))}, '{}');\n`,
+    );
+    let pauseInjected = false;
+    let resumeTimer;
+    const pauseNow = () => {
+      const beat = existsSync(join(paused.dir, 'heartbeat.json'))
+        ? JSON.parse(readFileSync(join(paused.dir, 'heartbeat.json'), 'utf8'))
+        : null;
+      if (!pauseInjected && beat?.state === 'running') {
+        pauseInjected = true;
+        dispatchDashboardControl(paused.dir, { action: 'pause', project: '', runId: paused.runId });
+        resumeTimer = setTimeout(
+          () => dispatchDashboardControl(paused.dir, { action: 'resume', project: '', runId: paused.runId }),
+          5,
+        );
+      }
+      return new Date('2026-08-03T08:00:00Z');
+    };
+    try {
+      assert.equal(
+        await watch(paths, readConfig(paths.config), paused.runId, [process.execPath, pausedAgent], {
+          now: pauseNow,
+          pausePollMs: 1,
+          minWaitMs: 1,
+          log: () => {},
+        }),
+        0,
+      );
+    } finally {
+      clearTimeout(resumeTimer);
+    }
+    assert.equal(readFileSync(pausedCounter, 'utf8'), 'launched\n', 'only the post-resume attempt launched');
+    assert.equal(listRuns(paths).find((entry) => entry.runId === paused.runId).attempts, 1);
+
+    const stopped = createRun(paths, { slug: 'stop-race', goal: 'Do not launch through a late stop' });
+    const stoppedCounter = join(stopped.dir, 'must-not-launch.txt');
+    const stoppedAgent = join(root, 'stop-race-agent.mjs');
+    writeFileSync(stoppedAgent, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(stoppedCounter)}, 'launched');\n`);
+    let stopInjected = false;
+    const stopNow = () => {
+      const beat = existsSync(join(stopped.dir, 'heartbeat.json'))
+        ? JSON.parse(readFileSync(join(stopped.dir, 'heartbeat.json'), 'utf8'))
+        : null;
+      if (!stopInjected && beat?.state === 'running') {
+        stopInjected = true;
+        dispatchDashboardControl(
+          stopped.dir,
+          { action: 'stop', project: '', runId: stopped.runId, reason: 'Stop at the final launch boundary.' },
+        );
+      }
+      return new Date('2026-08-03T08:00:00Z');
+    };
+    assert.equal(
+      await watch(paths, readConfig(paths.config), stopped.runId, [process.execPath, stoppedAgent], {
+        now: stopNow,
+        minWaitMs: 1,
+        log: () => {},
+      }),
+      2,
+    );
+    assert.equal(existsSync(stoppedCounter), false);
+    assert.equal(listRuns(paths).find((entry) => entry.runId === stopped.runId).attempts, 0);
+  });
+
+  it('enforces horizon, time, and recorded-cost ceilings while paused', async () => {
+    const cases = [
+      {
+        slug: 'paused-horizon',
+        configure: (config) => config,
+        options: { maxDays: 0, now: () => new Date('2026-08-03T08:00:00Z') },
+        expected: /horizon/,
+      },
+      {
+        slug: 'paused-time',
+        configure: (config) => ({ ...config, budgets: { ...config.budgets, maxHours: 0.5 } }),
+        options: (() => {
+          let calls = 0;
+          return { now: () => new Date(Date.parse('2026-08-03T08:00:00Z') + (calls++ === 0 ? 0 : 60 * 60 * 1000)) };
+        })(),
+        expected: /time ceiling/,
+      },
+      {
+        slug: 'paused-cost',
+        configure: (config) => ({ ...config, budgets: { ...config.budgets, maxCostUsd: 0.5 } }),
+        before: (dir) => appendBudget(dir, { unit: 'measured work', costUsd: 0.75, costRecorded: true }),
+        options: {},
+        expected: /cost ceiling/,
+      },
+    ];
+
+    for (const scenario of cases) {
+      const root = scratch();
+      install(root);
+      const paths = projectPaths(root);
+      const run = createRun(paths, { slug: scenario.slug, goal: 'Pause without escaping boundaries' });
+      dispatchDashboardControl(run.dir, { action: 'pause', project: '', runId: run.runId });
+      scenario.before?.(run.dir);
+      const agent = join(root, `${scenario.slug}.mjs`);
+      writeFileSync(agent, "throw new Error('must not launch');\n");
+      const code = await watch(paths, scenario.configure(readConfig(paths.config)), run.runId, [process.execPath, agent], {
+        pausePollMs: 1,
+        minWaitMs: 1,
+        log: () => {},
+        ...scenario.options,
+      });
+      assert.equal(code, 2, scenario.slug);
+      const current = listRuns(paths).find((entry) => entry.runId === run.runId);
+      assert.equal(current.attempts, 0, `${scenario.slug} consumed no attempt`);
+      assert.match(readFileSync(join(run.dir, 'ATTENTION.md'), 'utf8'), scenario.expected);
+    }
+  });
+
+  it('removes process listeners when a watchdog invocation ends', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'listener-cleanup', goal: 'Leave no supervisor handlers behind' });
+    const agent = join(root, 'listener-cleanup-agent.mjs');
+    writeFileSync(agent, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(join(run.dir, 'completion.json'))}, '{}');\n`);
+    const before = Object.fromEntries(['exit', 'SIGINT', 'SIGTERM'].map((name) => [name, process.listenerCount(name)]));
+    assert.equal(await watch(paths, readConfig(paths.config), run.runId, [process.execPath, agent], { log: () => {} }), 0);
+    for (const name of Object.keys(before)) assert.equal(process.listenerCount(name), before[name], `${name} listener released`);
+  });
+
   it('writes a heartbeat so the dashboard can show liveness', async () => {
     const root = scratch();
     install(root);
@@ -2962,6 +3169,420 @@ describe('dashboard settings writes', () => {
           `&name=${encodeURIComponent(remoteFinding.name)}`,
       );
       assert.equal(otherFinding.status, 403, 'finding detail obeys the same hard project scope');
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe('dashboard control', () => {
+  const payload = (runId, action, fields = {}) => ({ action, project: '', runId, ...fields });
+  const post = async (server, body, headers = {}) => {
+    const res = await fetch(`${server.url}/api/control`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  it('keeps one closed inert action vocabulary and records owner provenance', () => {
+    assert.deepEqual(Object.keys(DASH_CONTROL_ACTIONS), ['answer', 'pause', 'resume', 'stop']);
+    const forbidden = ['command', 'gate', 'program', 'argv', 'shell', 'path', 'filename', 'agent'];
+    const fields = new Set(Object.values(DASH_CONTROL_ACTIONS).flat());
+    for (const name of forbidden) assert.equal(fields.has(name), false, `${name} never crosses the HTTP action surface`);
+    assert.match(readFileSync(join(PKG, 'dash/app/state.js'), 'utf8'), /controlRun:[\s\S]*\/api\/control/);
+    assert.match(readFileSync(join(PKG, 'dash/app/views/overview.js'), 'utf8'), /AttentionAnswer/);
+    const runView = readFileSync(join(PKG, 'dash/app/views/runs.js'), 'utf8');
+    for (const label of ['Record answer', 'Pause after this attempt', 'Resume run', 'Stop run']) {
+      assert.match(runView, new RegExp(label), `${label} is wired into run detail`);
+    }
+
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'controlled', goal: 'Let the owner steer safely' });
+    writeAttention(run.dir, {
+      level: 'A1',
+      question: 'Which database should this run use?',
+      why: 'The choice changes the fixture',
+      needed: 'Name the database',
+    });
+
+    const firstPause = dispatchDashboardControl(run.dir, payload(run.runId, 'pause'));
+    const secondPause = dispatchDashboardControl(run.dir, payload(run.runId, 'pause'));
+    assert.deepEqual([firstPause.changed, secondPause.changed], [true, false], 'pause is idempotent');
+    assert.equal(existsSync(join(run.dir, 'pause')), true);
+    assert.equal(listRuns(paths)[0].paused, true, 'paused state is public even while attention still parks the run');
+
+    const resumed = dispatchDashboardControl(run.dir, payload(run.runId, 'resume'));
+    assert.equal(resumed.changed, true);
+    assert.equal(existsSync(join(run.dir, 'pause')), false, 'resume removes only the known marker');
+    assert.equal(dispatchDashboardControl(run.dir, payload(run.runId, 'resume')).changed, false, 'resume is idempotent');
+
+    dispatchDashboardControl(
+      run.dir,
+      payload(run.runId, 'answer', {
+        entryId: listRuns(paths)[0].attention[0].entryId,
+        question: 'Which database should this run use?',
+        answer: 'Use the synthetic test database.',
+      }),
+    );
+    const answered = parseAttention(readFileSync(join(run.dir, 'ATTENTION.md'), 'utf8'))[0];
+    assert.equal(answered.answered, true);
+    assert.equal(answered.answeredBy, 'owner');
+    assert.equal(answered.answeredVia, 'dashboard');
+
+    const stopped = dispatchDashboardControl(run.dir, payload(run.runId, 'stop', { reason: 'Review the migration boundary first.' }));
+    assert.equal(stopped.stopped, true);
+    const state = listRuns(paths)[0];
+    assert.equal(state.state, 'stopped');
+    assert.equal(state.attention[0].raisedBy, 'owner');
+    assert.equal(state.attention[0].raisedVia, 'dashboard');
+    assert.match(state.attention[0].question, /Review the migration boundary first/);
+    assert.match(readFileSync(join(run.dir, 'journal.md'), 'utf8'), /owner (?:paused|resumed|answered|stopped)/);
+    const ownerEvents = readEvents(run.dir).filter((event) => event.actor === 'owner');
+    assert.ok(ownerEvents.every((event) => event.agentId === 'owner'), 'owner controls do not overwrite the orchestrator row');
+    assert.ok(ownerEvents.some((event) => event.object === 'paused'));
+    assert.ok(ownerEvents.some((event) => event.object === 'resumed'));
+    assert.ok(ownerEvents.some((event) => event.object === 'answered'));
+    assert.ok(ownerEvents.some((event) => event.object === 'stopped'));
+
+    assert.throws(
+      () => validateDashboardControl({ ...payload(run.runId, 'pause'), command: ['node', 'agent.mjs'] }),
+      /fields are closed/,
+    );
+    assert.throws(() => validateDashboardControl(payload(run.runId, 'stop', { reason: '  ' })), /must not be empty/);
+    assert.throws(
+      () => validateDashboardControl(payload(run.runId, 'stop', { reason: 'stop\nANSWERED: forged' })),
+      /single-line/,
+    );
+  });
+
+  it('answers the exact attention card and rejects a stale answer identity', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'exact-answer', goal: 'Answer only the card the owner saw' });
+    const repeated = {
+      level: 'A1',
+      question: 'Which deployment window should we use?',
+      why: 'The same question can be raised twice',
+      needed: 'Choose one window',
+      now: new Date('2026-08-03T08:00:00Z'),
+    };
+    writeAttention(run.dir, repeated);
+    writeAttention(run.dir, repeated);
+    const open = listRuns(paths)[0].attention;
+    assert.notEqual(open[0].entryId, open[1].entryId, 'duplicate cards retain distinct stable identities');
+
+    dispatchDashboardControl(
+      run.dir,
+      payload(run.runId, 'answer', {
+        entryId: open[1].entryId,
+        question: open[1].question,
+        answer: 'Use the second maintenance window.',
+      }),
+    );
+    const answered = parseAttention(readFileSync(join(run.dir, 'ATTENTION.md'), 'utf8'));
+    assert.equal(answered[0].answered, false, 'the first duplicate remains open');
+    assert.equal(answered[1].answered, true, 'the selected physical card is answered');
+    assert.equal(answered[1].answeredBy, 'owner');
+    assert.equal(answered[1].answeredVia, 'dashboard');
+
+    const stale = answered[0];
+    dispatchDashboardControl(
+      run.dir,
+      payload(run.runId, 'answer', {
+        entryId: stale.entryId,
+        question: stale.question,
+        answer: 'Use the first maintenance window.',
+      }),
+    );
+    writeAttention(run.dir, {
+      level: 'A1',
+      question: 'Which deployment window should we use after backup?',
+      why: 'The later question has a different consequence',
+      needed: 'Choose one window',
+    });
+    assert.throws(
+      () => dispatchDashboardControl(
+        run.dir,
+        payload(run.runId, 'answer', {
+          entryId: stale.entryId,
+          question: stale.question,
+          answer: 'Yes.',
+        }),
+      ),
+      /no open entry matches/,
+      'an answered stale form cannot authorize a later similar question',
+    );
+    assert.equal(listRuns(paths)[0].attention.at(-1).answered, false);
+  });
+
+  it(
+    'fails closed on linked run directories and unexpected pause markers',
+    { skip: process.platform === 'win32' ? 'symlink creation requires platform-specific privileges' : false },
+    async () => {
+      const here = scratch();
+      const there = scratch();
+      install(here);
+      install(there);
+      const paths = projectPaths(here);
+      const remote = createRun(projectPaths(there), { slug: 'remote-control', goal: 'Remain in the remote project' });
+      symlinkSync(remote.dir, join(paths.runs, 'alias-run'), 'dir');
+      const port = 7424;
+      const server = await startDashboard(paths, readConfig(paths.config), { port, scope: 'project' });
+      try {
+        const linked = await post(server, payload('alias-run', 'pause'), { Origin: `http://127.0.0.1:${port}` });
+        assert.equal(linked.status, 404);
+        assert.equal(existsSync(join(remote.dir, 'pause')), false, 'the other project remains untouched');
+      } finally {
+        server.close();
+      }
+
+      const local = createRun(paths, { slug: 'linked-pause', goal: 'Treat an unexpected marker as unsafe' });
+      symlinkSync(join(local.dir, 'missing-pause-target'), join(local.dir, 'pause'));
+      assert.equal(listRuns(paths).find((entry) => entry.runId === local.runId).paused, true, 'marker presence fails closed');
+      assert.throws(() => dispatchDashboardControl(local.dir, payload(local.runId, 'pause')), /not a regular/);
+      assert.throws(() => dispatchDashboardControl(local.dir, payload(local.runId, 'resume')), /not a regular/);
+      assert.equal(lstatSync(join(local.dir, 'pause')).isSymbolicLink(), true, 'the unexpected entry is not silently removed');
+    },
+  );
+
+  it(
+    'refuses linked run-store anchors and linked internal evidence before any control write',
+    { skip: process.platform === 'win32' ? 'symlink creation requires platform-specific privileges' : false },
+    async () => {
+      const anchorHere = scratch();
+      const anchorThere = scratch();
+      install(anchorHere);
+      install(anchorThere);
+      const anchorPaths = projectPaths(anchorHere);
+      const remote = createRun(projectPaths(anchorThere), {
+        slug: 'linked-anchor',
+        goal: 'Never cross a linked run-store anchor',
+      });
+      rmSync(anchorPaths.runs, { recursive: true });
+      symlinkSync(projectPaths(anchorThere).runs, anchorPaths.runs, 'dir');
+      const server = await startDashboard(anchorPaths, readConfig(anchorPaths.config), {
+        port: 7425,
+        scope: 'project',
+      });
+      try {
+        const result = await post(
+          server,
+          payload(remote.runId, 'pause'),
+          { Origin: 'http://127.0.0.1:7425' },
+        );
+        assert.equal(result.status, 404, 'a linked .plumbline/runs anchor exposes no controllable run');
+        assert.equal(existsSync(join(remote.dir, 'pause')), false, 'the linked project remains untouched');
+      } finally {
+        server.close();
+      }
+
+      for (const evidenceName of ['journal.md', 'events.jsonl', 'ATTENTION.md']) {
+        const root = scratch();
+        install(root);
+        const paths = projectPaths(root);
+        const run = createRun(paths, {
+          slug: `linked-${evidenceName.split('.')[0].toLowerCase()}`,
+          goal: 'Reject linked control evidence',
+        });
+        writeAttention(run.dir, {
+          level: 'A1',
+          question: 'Is the evidence path safe?',
+          why: 'Controls must not follow links',
+          needed: 'Keep the evidence local',
+        });
+        const evidencePaths = ['journal.md', 'events.jsonl', 'ATTENTION.md'].map((name) => join(run.dir, name));
+        const before = new Map(
+          evidencePaths
+            .filter((file) => file !== join(run.dir, evidenceName))
+            .map((file) => [file, readFileSync(file, 'utf8')]),
+        );
+        const outside = join(root, `outside-${evidenceName}`);
+        writeFileSync(outside, 'owner sentinel\n');
+        rmSync(join(run.dir, evidenceName));
+        symlinkSync(outside, join(run.dir, evidenceName));
+
+        assert.throws(
+          () => dispatchDashboardControl(
+            run.dir,
+            payload(run.runId, 'stop', { reason: 'This must fail before recording evidence.' }),
+          ),
+          /symbolic-link/,
+          evidenceName,
+        );
+        assert.equal(readFileSync(outside, 'utf8'), 'owner sentinel\n', `${evidenceName} target is untouched`);
+        for (const [file, content] of before) {
+          assert.equal(readFileSync(file, 'utf8'), content, `${evidenceName} caused no partial evidence write`);
+        }
+      }
+    },
+  );
+
+  it('serializes dashboard transitions with the watchdog launch boundary', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'control-fence', goal: 'Linearize control and launch' });
+    const counter = join(run.dir, 'agent-ran.txt');
+    const agent = join(root, 'control-fence-agent.mjs');
+    writeFileSync(
+      agent,
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(counter)}, 'yes');\nwriteFileSync(${JSON.stringify(join(run.dir, 'completion.json'))}, '{}');\n`,
+    );
+
+    const fence = acquireRunControlFence(run.dir, { actor: 'test-holder' });
+    assert.ok(fence);
+    assert.throws(
+      () => dispatchDashboardControl(run.dir, payload(run.runId, 'pause')),
+      /transition is in progress/,
+    );
+    assert.equal(existsSync(join(run.dir, 'pause')), false, 'a contended transition reports no false success');
+    assert.equal(
+      releaseRunControlFence(run.dir, { ...fence, nonce: 'different-holder' }),
+      false,
+      'a non-holder cannot release the fence',
+    );
+    assert.equal(existsSync(join(run.dir, '.dashboard-control.lock')), true);
+
+    const timer = setTimeout(() => releaseRunControlFence(run.dir, fence), 20);
+    try {
+      assert.equal(
+        await watch(paths, readConfig(paths.config), run.runId, [process.execPath, agent], {
+          pausePollMs: 2,
+          minWaitMs: 1,
+          log: () => {},
+        }),
+        0,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(readFileSync(counter, 'utf8'), 'yes');
+    assert.equal(listRuns(paths)[0].attempts, 1, 'fence contention consumes no attempt');
+  });
+
+  it('reclaims only proven dead same-host transition holders', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const holderScript = join(root, 'dead-control-holder.mjs');
+    writeFileSync(
+      holderScript,
+      [
+        `import { acquireRunControlFence } from ${JSON.stringify(RUN_CONTROL_MODULE)};`,
+        "const holder = acquireRunControlFence(process.argv[2], { actor: process.argv[3] });",
+        "if (!holder) process.exit(2);",
+      ].join('\n'),
+    );
+
+    const dashboardRun = createRun(paths, { slug: 'dead-dashboard-fence', goal: 'Recover owner controls' });
+    execFileSync(process.execPath, [holderScript, dashboardRun.dir, 'dashboard']);
+    assert.equal(existsSync(join(dashboardRun.dir, '.dashboard-control.lock')), true);
+    const paused = dispatchDashboardControl(
+      dashboardRun.dir,
+      payload(dashboardRun.runId, 'pause'),
+    );
+    assert.equal(paused.paused, true, 'a dead dashboard holder is reclaimed');
+    dispatchDashboardControl(dashboardRun.dir, payload(dashboardRun.runId, 'resume'));
+
+    const watchdogRun = createRun(paths, { slug: 'dead-watchdog-fence', goal: 'Recover agent launch' });
+    execFileSync(process.execPath, [holderScript, watchdogRun.dir, 'watchdog']);
+    const agent = join(root, 'dead-fence-agent.mjs');
+    writeFileSync(
+      agent,
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(join(watchdogRun.dir, 'completion.json'))}, '{}');\n`,
+    );
+    assert.equal(
+      await watch(paths, readConfig(paths.config), watchdogRun.runId, [process.execPath, agent], {
+        pausePollMs: 2,
+        minWaitMs: 1,
+        log: () => {},
+      }),
+      0,
+    );
+    assert.equal(listRuns(paths).find((entry) => entry.runId === watchdogRun.runId).attempts, 1);
+    assert.equal(existsSync(join(watchdogRun.dir, '.dashboard-control.lock')), false);
+  });
+
+  it('enforces host, origin, project, run, field, and body boundaries over HTTP', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'web-control', goal: 'Control through the local dashboard' });
+    const port = 7422;
+    const server = await startDashboard(paths, readConfig(paths.config), { port, scope: 'project' });
+    const origin = { Origin: `http://127.0.0.1:${port}` };
+    try {
+      assert.equal((await post(server, payload(run.runId, 'pause'), { Origin: 'http://evil.test' })).status, 403);
+      assert.equal((await post(server, payload(run.runId, 'pause'))).status, 403, 'an absent origin is refused');
+      const malformedReferer = await new Promise((resolve, reject) => {
+        const request = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/control',
+            method: 'POST',
+            headers: {
+              Host: `127.0.0.1:${port}`,
+              Referer: '::::',
+              'Content-Type': 'application/json',
+            },
+          },
+          (response) => {
+            response.resume();
+            response.on('end', () => resolve(response.statusCode));
+          },
+        );
+        request.on('error', reject);
+        request.end(JSON.stringify(payload(run.runId, 'pause')));
+      });
+      assert.equal(malformedReferer, 403, 'a malformed Referer fails closed');
+      assert.equal((await fetch(`${server.url}/api/state`)).status, 200, 'the server remains usable');
+      assert.equal((await post(server, { ...payload(run.runId, 'pause'), project: '/etc' }, origin)).status, 403);
+      assert.equal((await post(server, payload('../../etc', 'pause'), origin)).status, 400);
+      assert.equal((await post(server, { ...payload(run.runId, 'pause'), shell: 'bash' }, origin)).status, 403);
+
+      const oversized = await post(
+        server,
+        payload(run.runId, 'answer', { question: 'q', answer: 'x'.repeat(20 * 1024) }),
+        origin,
+      );
+      assert.equal(oversized.status, 413, 'the new POST has a byte cap');
+
+      const ok = await post(server, payload(run.runId, 'pause'), origin);
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body.paused, true);
+      const state = await (await fetch(`${server.url}/api/state`)).json();
+      assert.equal(state.runs[0].paused, true);
+
+      const reboundBody = JSON.stringify(payload(run.runId, 'resume'));
+      const reboundStatus = await new Promise((resolve, reject) => {
+        const request = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/control',
+            method: 'POST',
+            headers: {
+              Host: 'attacker.test',
+              Origin: `http://127.0.0.1:${port}`,
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(reboundBody),
+            },
+          },
+          (response) => {
+            response.resume();
+            response.on('end', () => resolve(response.statusCode));
+          },
+        );
+        request.on('error', reject);
+        request.end(reboundBody);
+      });
+      assert.equal(reboundStatus, 403, 'an attacker-controlled Host cannot write through loopback');
     } finally {
       server.close();
     }
@@ -5230,6 +5851,119 @@ describe('owner authority', () => {
     assert.ok(parsed.every((item) => item.answered));
     assert.ok(parsed[0].sourceEnd <= parsed[1].sourceStart);
     assert.equal(readEvents(dir).filter((event) => event.verb === 'attention' && event.object === 'answered').length, 2);
+  });
+
+  it('never erases attention appended after an answer selected its snapshot', () => {
+    const dir = setup();
+    assert.equal(
+      answerAttention(dir, {
+        question: 'Should we publish the package to the public registry?',
+        answer: 'yes',
+        beforeCommit: () => safeAppendFile(
+          dir,
+          join(dir, 'ATTENTION.md'),
+          '\n## [A2] Stop because a legacy writer found a new safety boundary?   2026-08-03 15:55:00\n' +
+            'WHY IT MATTERS: The new stop must outrank the stale answer\n' +
+            'NEEDED FROM YOU: Review the new boundary\n',
+        ),
+      }).answer,
+      'yes',
+    );
+    const entries = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'));
+    assert.equal(entries[0].answered, true, 'the append-only answer remains associated with the original entry');
+    assert.equal(entries[1].level, 'A2');
+    assert.match(entries[1].question, /new safety boundary/);
+  });
+
+  it('serializes an attention append across the answer commit window', async () => {
+    const dir = setup();
+    const started = join(dir, 'attention-writer-started');
+    const writerScript = join(dir, 'attention-writer.mjs');
+    writeFileSync(
+      writerScript,
+      [
+        `import { writeFileSync } from 'node:fs';`,
+        `import { writeAttention } from ${JSON.stringify(RUNS_MODULE)};`,
+        `writeFileSync(${JSON.stringify(started)}, 'started');`,
+        `writeAttention(${JSON.stringify(dir)}, {`,
+        `  level: 'A2',`,
+        `  question: 'Stop because a concurrent writer found a safety boundary?',`,
+        `  why: 'The stop must remain reachable after the answer commits',`,
+        `  needed: 'Review the new boundary',`,
+        `});`,
+      ].join('\n'),
+    );
+
+    let writerExit;
+    answerAttention(dir, {
+      question: 'Should we publish the package to the public registry?',
+      answer: 'yes',
+      beforeCommit: () => {
+        const writer = spawn(process.execPath, [writerScript], { stdio: 'ignore' });
+        writerExit = new Promise((resolve) => writer.once('exit', resolve));
+        const deadline = Date.now() + 2_000;
+        const waitCell = new Int32Array(new SharedArrayBuffer(4));
+        while (!existsSync(started) && Date.now() < deadline) Atomics.wait(waitCell, 0, 0, 5);
+        assert.equal(existsSync(started), true, 'the competing production writer reached the locked transition');
+        Atomics.wait(waitCell, 0, 0, 50);
+      },
+    });
+
+    assert.equal(await writerExit, 0, 'the competing writer retries after the answer releases its fence');
+    const entries = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'));
+    assert.equal(entries[0].answered, true);
+    assert.equal(entries[1].level, 'A2');
+    assert.match(entries[1].question, /concurrent writer/);
+    assert.equal(existsSync(join(dir, '.dashboard-control.lock')), false);
+  });
+
+  it('keeps an append-only answer attached to a legacy heading without a timestamp', () => {
+    const dir = setup();
+    safeAppendFile(
+      dir,
+      join(dir, 'ATTENTION.md'),
+      '\n## [A1] Should the legacy task continue?\n' +
+        'WHY IT MATTERS: Older records can omit a timestamp\n' +
+        'NEEDED FROM YOU: Decide\n',
+    );
+    const before = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8')).at(-1);
+    assert.equal(before.ts, '');
+    answerAttention(dir, {
+      entryId: before.entryId,
+      question: before.question,
+      answer: 'Continue carefully',
+    });
+    const after = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8')).at(-1);
+    assert.equal(after.entryId, before.entryId);
+    assert.equal(after.answered, true);
+    assert.equal(after.answer, 'Continue carefully');
+  });
+
+  it('preserves internal spaces in attention questions and their identities', () => {
+    const dir = setup();
+    const shared = {
+      level: 'A1',
+      why: 'Spacing is part of the exact owner decision',
+      needed: 'Choose the intended deployment',
+    };
+    writeAttention(dir, { ...shared, question: 'Deploy  production now?' });
+    writeAttention(dir, { ...shared, question: 'Deploy production now?' });
+
+    const entries = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8')).slice(-2);
+    assert.deepEqual(entries.map((entry) => entry.question), [
+      'Deploy  production now?',
+      'Deploy production now?',
+    ]);
+    assert.notEqual(entries[0].entryId, entries[1].entryId);
+
+    answerAttention(dir, {
+      entryId: entries[0].entryId,
+      question: entries[0].question,
+      answer: 'Use the exact double-spaced entry',
+    });
+    const answered = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8')).slice(-2);
+    assert.equal(answered[0].answered, true);
+    assert.equal(answered[1].answered, false);
   });
 
   it('does not let one answer authorize a different thing', () => {

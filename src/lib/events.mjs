@@ -1,6 +1,7 @@
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseStamp, stamp } from './time.mjs';
+import { safeAppendFile } from './safe-fs.mjs';
 
 /**
  * What a run's agents actually did, moment by moment.
@@ -111,7 +112,7 @@ export function appendEvent(dir, entry = {}) {
     const value = text(entry[key]);
     if (value) line[key] = value;
   }
-  appendFileSync(eventsFile(dir), `${JSON.stringify(line)}\n`);
+  safeAppendFile(dir, eventsFile(dir), `${JSON.stringify(line)}\n`);
   return line;
 }
 

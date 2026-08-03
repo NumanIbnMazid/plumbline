@@ -1,5 +1,5 @@
 import { Card, Empty, Pill, StatePill, Term, ago, byUrgency, html, plural } from '../ui.js';
-import { RunBoard } from './runs.js';
+import { AttentionAnswer, RunBoard } from './runs.js';
 
 function Stat({ label, value, note, tone = '' }) {
   return html`<div class="card stat">
@@ -19,7 +19,7 @@ function Stat({ label, value, note, tone = '' }) {
 export function OverviewView({ state, runs, onOpenRuns, onOpenProject }) {
   const waiting = runs.filter((run) => run.attention.length > 0).sort(byUrgency);
   const open = waiting.reduce((sum, run) => sum + run.attention.length, 0);
-  const active = runs.filter((run) => run.state === 'active').length;
+  const active = runs.filter((run) => run.state !== 'complete').length;
   const projects = (state.projects ?? []).filter((project) => !project.unreadable);
   const unreadable = (state.projects ?? []).filter((project) => project.unreadable);
   const spend = projects.reduce((sum, project) => sum + (project.stats?.spendUsd7d ?? 0), 0);
@@ -37,6 +37,7 @@ export function OverviewView({ state, runs, onOpenRuns, onOpenProject }) {
                 <div class="where">
                   <${Term} k=${entry.level} /> · ${run.runId} · ${run.projectName ?? run.project} · ${ago(entry.ts || run.lastActivity)}
                 </div>
+                <${AttentionAnswer} run=${run} entry=${entry} index=${index} />
               </div>`,
             ),
           )}
@@ -79,15 +80,17 @@ export function OverviewView({ state, runs, onOpenRuns, onOpenProject }) {
                       <td><${Term} k=${project.config.mode}>${project.config.mode}<//></td>
                       <td class="tiny">${project.config.watchdog}</td>
                       <td class="tiny mono">${project.config.rules.core}+${project.config.rules.project}</td>
-                      <td class="tiny mono">${(project.runs ?? []).filter((run) => run.state === 'active').length}</td>
+                      <td class="tiny mono">${(project.runs ?? []).filter((run) => run.state !== 'complete').length}</td>
                       <td>
                         ${(project.runs ?? []).some((run) => run.state === 'stopped')
                           ? html`<${StatePill} state="stopped" />`
                           : (project.runs ?? []).some((run) => run.state === 'parked')
                             ? html`<${StatePill} state="parked" />`
-                            : (project.runs ?? []).some((run) => run.state === 'active')
-                              ? html`<${StatePill} state="active" />`
-                              : html`<${StatePill} state="idle" />`}
+                            : (project.runs ?? []).some((run) => run.state === 'paused')
+                              ? html`<${StatePill} state="paused" />`
+                              : (project.runs ?? []).some((run) => run.state === 'active')
+                                ? html`<${StatePill} state="active" />`
+                                : html`<${StatePill} state="idle" />`}
                       </td>
                     `}
               </tr>`,

@@ -52,6 +52,12 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  controlRun: (payload) =>
+    request('/api/control', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   saveConfig: (payload) =>
     request('/api/config', {
       method: 'POST',

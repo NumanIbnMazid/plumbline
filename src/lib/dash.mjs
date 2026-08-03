@@ -12,6 +12,7 @@ import { runDiff, runPatch } from './run-diff.mjs';
 import { buildRunProgress } from './run-progress.mjs';
 import { inspectSafePath, readBoundFile } from './safe-fs.mjs';
 import { buildSessionSummary } from './session-summary.mjs';
+import { dispatchDashboardControl, validateDashboardControl } from './dash-control.mjs';
 
 /**
  * Every file the dashboard is allowed to serve, listed once at startup.
@@ -67,6 +68,9 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
     }
     if (req.method === 'POST' && url.pathname === '/api/lesson') {
       return promoteLesson(req, res, paths, scope);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/control') {
+      return controlRun(req, res, paths, scope);
     }
     if (req.method !== 'GET') return send(res, 405, { error: 'not supported' });
 
@@ -380,7 +384,14 @@ function sameOrigin(req, port) {
   // A page on any other origin in the same browser can reach loopback, so the
   // write path checks who is asking. Absent headers are refused rather than
   // assumed friendly.
-  const origin = req.headers.origin ?? (req.headers.referer ? new URL(req.headers.referer).origin : null);
+  let origin = req.headers.origin ?? null;
+  if (!origin && req.headers.referer) {
+    try {
+      origin = new URL(req.headers.referer).origin;
+    } catch {
+      return false;
+    }
+  }
   if (!origin) return false;
   return [`http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`].includes(origin);
 }
@@ -452,24 +463,59 @@ function saveConfig(req, res, paths, scope) {
   });
 }
 
-function readBody(req, res, then) {
+function readBody(req, res, then, limit = 512 * 1024) {
   let body = '';
+  let bytes = 0;
   let tooBig = false;
   req.on('data', (chunk) => {
-    body += chunk;
-    if (body.length > 512 * 1024) {
+    bytes += chunk.length;
+    if (bytes > limit) {
       tooBig = true;
-      req.destroy();
+      body = '';
+      return;
     }
+    if (!tooBig) body += chunk;
   });
   req.on('end', () => {
     if (tooBig) return send(res, 413, { error: 'payload too large' });
+    let payload;
     try {
-      return then(JSON.parse(body));
+      payload = JSON.parse(body);
     } catch {
       return send(res, 400, { error: 'body must be JSON' });
     }
+    try {
+      return then(payload);
+    } catch (error) {
+      return send(res, Number(error.status) || 400, { error: error.message });
+    }
   });
+}
+
+function controlRun(req, res, paths, scope) {
+  const port = Number(req.headers.host?.split(':').pop());
+  if (!sameOrigin(req, port)) return send(res, 403, { error: 'cross-origin writes are refused' });
+
+  return readBody(req, res, (payload) => {
+    try {
+      validateDashboardControl(payload);
+      const root = resolveProject(payload.project, paths, scope);
+      if (!root) return send(res, 403, { error: 'unknown project' });
+      const target = projectPaths(root);
+      let run;
+      try {
+        run = findRun(target, payload.runId);
+      } catch {
+        return send(res, 404, { error: 'no such run' });
+      }
+      return send(res, 200, dispatchDashboardControl(run.dir, payload));
+    } catch (error) {
+      const status = error.code === 'PLUMBLINE_PUBLICATION_CONFLICT'
+        ? 409
+        : Number(error.status) || 400;
+      return send(res, status, { error: error.message });
+    }
+  }, 16 * 1024);
 }
 
 /** Resolve a request's project, or null when it is not one we may touch. */

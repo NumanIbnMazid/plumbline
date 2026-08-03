@@ -4,7 +4,7 @@ import { api } from '../state.js';
 
 const COLUMNS = [
   { key: 'needs-you', label: 'Needs you', match: (run) => run.attention.length > 0 },
-  { key: 'active', label: 'In progress', match: (run) => run.state === 'active' },
+  { key: 'active', label: 'In progress', match: (run) => ['active', 'paused'].includes(run.state) },
   { key: 'complete', label: 'Complete', match: (run) => run.state === 'complete' },
 ];
 
@@ -132,6 +132,103 @@ function Findings({ run }) {
           : null}
       </div>`,
     )}
+  <//>`;
+}
+
+export function AttentionAnswer({ run, entry, index = 0 }) {
+  const [answer, setAnswer] = useState('');
+  const [status, setStatus] = useState('');
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!answer.trim()) return;
+    setStatus('Saving…');
+    try {
+      await api.controlRun({
+        action: 'answer',
+        project: run.project ?? '',
+        runId: run.runId,
+        entryId: entry.entryId,
+        question: entry.question,
+        answer,
+      });
+      setAnswer('');
+      setStatus('Answer recorded.');
+    } catch (error) {
+      setStatus(error.message);
+    }
+  };
+  const inputId = `answer-${encodeURIComponent(run.project ?? '')}-${run.runId}-${index}`;
+  return html`<form class="control-form" onSubmit=${submit}>
+    <label class="tiny" for=${inputId}>Your answer</label>
+    <div class="control-row">
+      <input
+        id=${inputId}
+        type="text"
+        maxlength="4096"
+        value=${answer}
+        onInput=${(event) => setAnswer(event.currentTarget.value)}
+      />
+      <button type="submit" class="btn primary sm" disabled=${!answer.trim() || status === 'Saving…'}>Record answer</button>
+    </div>
+    ${status ? html`<span class="tiny muted" role="status">${status}</span>` : null}
+  </form>`;
+}
+
+function RunControls({ run }) {
+  const [reason, setReason] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const stopInputId = `stop-${encodeURIComponent(run.project ?? '')}-${run.runId}`;
+  const act = async (action, fields = {}) => {
+    setBusy(true);
+    setStatus('Saving…');
+    try {
+      const result = await api.controlRun({ action, project: run.project ?? '', runId: run.runId, ...fields });
+      setStatus(
+        action === 'pause'
+          ? result.changed ? 'Run paused.' : 'Run was already paused.'
+          : action === 'resume'
+            ? result.changed ? 'Run resumed.' : 'Run was not paused.'
+            : 'Stop recorded. The supervisor will not relaunch this run.',
+      );
+      if (action === 'stop') setReason('');
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (run.state === 'complete') return null;
+  return html`<${Card} title="Run controls">
+    <p class="small muted control-copy">
+      These controls write inert run state. They cannot start an agent or send a command.
+    </p>
+    <div class="control-row">
+      ${run.paused
+        ? html`<button type="button" class="btn primary" disabled=${busy} onClick=${() => act('resume')}>Resume run</button>`
+        : run.state !== 'stopped'
+          ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => act('pause')}>Pause after this attempt</button>`
+          : null}
+      <${Pill} tone=${run.paused ? 'warn' : run.state === 'stopped' ? 'stop' : ''}>${run.paused ? 'paused' : run.state}<//>
+    </div>
+    ${run.state !== 'stopped'
+      ? html`<form class="control-form stop-control" onSubmit=${(event) => { event.preventDefault(); if (reason.trim()) act('stop', { reason }); }}>
+          <label for=${stopInputId}>Stop reason</label>
+          <div class="control-row">
+            <input
+              id=${stopInputId}
+              type="text"
+              maxlength="4096"
+              value=${reason}
+              placeholder="What must change before this run continues?"
+              onInput=${(event) => setReason(event.currentTarget.value)}
+            />
+            <button type="submit" class="btn stop-action" disabled=${busy || !reason.trim()}>Stop run</button>
+          </div>
+        </form>`
+      : null}
+    ${status ? html`<p class="small muted control-status" role="status">${status}</p>` : null}
   <//>`;
 }
 
@@ -384,11 +481,14 @@ export function RunDetail({ run, onBack }) {
               ${entry.why ? html`<p class="small" style="margin:6px 0 0">${entry.why}</p>` : null}
               ${entry.recommendation ? html`<p class="small" style="margin:4px 0 0"><strong>Recommended:</strong> ${entry.recommendation}</p>` : null}
               ${entry.needed ? html`<p class="small" style="margin:4px 0 0"><strong>Needed from you:</strong> ${entry.needed}</p>` : null}
-              <div class="where">${entry.level} · ${entry.ts}</div>
+              <div class="where">${entry.level} · ${entry.ts}${entry.raisedBy ? ` · raised by ${entry.raisedBy} via ${entry.raisedVia || 'unknown'}` : ''}</div>
+              <${AttentionAnswer} run=${run} entry=${entry} index=${index} />
             </div>`,
           )}
         <//>`
       : null}
+
+    <${RunControls} run=${run} />
 
     <${Summary} run=${run} />
 

@@ -17,6 +17,7 @@ export const GLOSSARY = {
   M1: 'M1 supervised — you are reachable within hours. Checkpoints after each unit; watchdog optional.',
   M2: 'M2 unattended — you are away. It never waits on a question, checkpoints constantly, and the watchdog is required.',
   active: 'active — work is in progress and nothing is waiting on you.',
+  paused: 'paused — the owner paused this run. The watchdog waits before another launch and does not consume an attempt.',
   parked: 'parked — an A1 is open, so one thread waits while the rest continues.',
   stopped: 'stopped — an A2 halted the run, or a ceiling was reached. It needs you.',
   complete: 'complete — the backlog is empty and completion was recorded with gate evidence.',
@@ -42,7 +43,7 @@ export function Term({ k, children }) {
   return html`<span class="term" tabindex="0" role="note" data-tip=${tip}>${children ?? k}</span>`;
 }
 
-export const TONE = { complete: 'ok', stopped: 'stop', parked: 'park', active: 'accent', idle: '' };
+export const TONE = { complete: 'ok', stopped: 'stop', parked: 'park', paused: 'warn', active: 'accent', idle: '' };
 
 export function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
@@ -64,8 +65,9 @@ export function byUrgency(a, b) {
   const rank = (run) => {
     if (run.attention.some((entry) => entry.level === 'A2')) return 0;
     if (run.attention.length > 0) return 1;
-    if (run.state === 'active') return 2;
-    return 3;
+    if (run.state === 'paused') return 2;
+    if (run.state === 'active') return 3;
+    return 4;
   };
   return rank(a) - rank(b) || String(b.lastActivity).localeCompare(String(a.lastActivity));
 }
