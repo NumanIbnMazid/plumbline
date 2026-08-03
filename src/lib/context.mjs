@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { listRuns } from './runs.mjs';
 import { cliCommand } from './bridges.mjs';
 import { commandNames, ruleSurface } from './rules.mjs';
+import { DEFAULT_WIDTH, openRuns, statusLine } from './status-line.mjs';
 
 /**
  * The session digest.
@@ -73,11 +74,12 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
   }
 
   const runs = existsSync(paths.runs) ? listRuns(paths) : [];
-  const live = runs.filter((run) => run.state === 'active' || run.state === 'parked');
-  if (live.length > 0) {
+  const open = openRuns(runs);
+  if (open.length > 0) {
     lines.push('');
+    lines.push(statusLine(open, config, { width: DEFAULT_WIDTH }));
     lines.push('UNFINISHED RUNS — resume from the checkpoint, do not restart:');
-    for (const run of live.slice(0, 5)) {
+    for (const run of open.slice(0, 5)) {
       lines.push(
         `  - ${run.runId} (${run.state}, ${run.progress.done} done / ${run.progress.notStarted} left) ${run.goal}`,
       );

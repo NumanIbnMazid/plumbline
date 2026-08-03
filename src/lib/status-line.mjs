@@ -35,6 +35,16 @@ const DROP_ORDER = ['model', 'mode', 'budget', 'progress'];
 /** Terminals lie about width less often than they omit it. 80 is the safe floor. */
 export const DEFAULT_WIDTH = 80;
 
+const OPEN_RUN_STATES = new Set(['active', 'parked', 'stopped']);
+
+/** One definition of open, shared by every surface that renders run activity. */
+export function openRuns(runs) {
+  return runs.filter((run) =>
+    OPEN_RUN_STATES.has(run.state)
+      || run.attention?.some((entry) => entry.level === 'A1' || entry.level === 'A2'),
+  );
+}
+
 /**
  * What the tool told us about the session it is drawing this line for.
  *
@@ -67,15 +77,13 @@ export function toolContext(raw) {
 /**
  * Build the segments for the runs that are still open.
  *
- * Pure over already-read runs on purpose: the caller decides what "open" means
- * and pays for the disk reads. That pure boundary keeps composition testable
- * without a repository or a process-wide filesystem fixture.
+ * Pure over already-read runs on purpose: `openRuns` owns what "open" means,
+ * while the caller pays for the disk reads. That pure boundary keeps
+ * composition testable without a repository or a process-wide filesystem
+ * fixture.
  */
 export function statusSegments(runs, config, { tool = {}, now = Date.now() } = {}) {
-  const open = runs.filter((run) =>
-    ['active', 'parked', 'stopped'].includes(run.state)
-      || run.attention?.some((entry) => entry.level === 'A1' || entry.level === 'A2'),
-  );
+  const open = openRuns(runs);
   const project = text(config?.projectName) || 'project';
   const segments = [{ key: 'project', text: `⚖ ${project}`, keep: true }];
 

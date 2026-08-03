@@ -53,7 +53,7 @@ all mtimes alone.
 ```
 plumbline.config.json        the switches — yours, never edited by Plumbline itself
 .plumbline/
-  core/                      11 managed rule files — replaced on upgrade
+  core/                      managed rule files — replaced on upgrade
   project/                   starter rule files — created once, yours forever
   WORKFLOW.md                the workflow manual, managed like core/
   runs/                      one directory per run (created empty)
@@ -73,7 +73,7 @@ worktrees share content objects without sharing ownership records.
 
 See [configuration](configuration.md) for what each `tools.*` switch controls, and [tool integration](tools.md) for what each tool actually does with its file.
 
-`.plumbline/core/` ships eleven files covering golden rules, work process and capability discovery, prompt refinement, orchestration, budget, runs and resume, owner attention, verification, what to do when hosted CI itself is unavailable, security, and the failure playbook — see [rules](rules.md) for what's in each. `.plumbline/project/` starts with four files (an overlay README, a stack-and-commands placeholder, a git/authorship policy, and a work-tracker policy shipped configured for GitHub Projects) that you're expected to edit or replace with your own.
+`.plumbline/core/` ships managed files covering golden rules, work process and capability discovery, prompt refinement, orchestration, governed-turn activity, budget, runs and resume, owner attention, verification, what to do when hosted CI itself is unavailable, security, and the failure playbook — see [rules](rules.md) for what's in each. `.plumbline/project/` starts with four files (an overlay README, a stack-and-commands placeholder, a git/authorship policy, and a work-tracker policy shipped configured for GitHub Projects) that you're expected to edit or replace with your own.
 
 ## The first 15 minutes
 
@@ -101,7 +101,7 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
    plumb check --gates
    ```
 
-   With no findings, this prints `OK — governance is in force (11 managed rules, 4 project rules).` and then runs your gates. Any problem it reports — a missing bridge file, an unwired hook, a hand-edited managed rule — comes with the exact fix to run.
+   With no findings, this prints `OK — governance is in force (...)` with the current managed and project rule counts, then runs your gates. Any problem it reports — a missing bridge file, an unwired hook, a hand-edited managed rule — comes with the exact fix to run.
 
 5. **Start a run.**
 

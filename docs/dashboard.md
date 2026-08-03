@@ -173,7 +173,7 @@ The connection opens with the retry hint, then sends nothing until something cha
 
 For an `M2` run started with `plumb watch`: `state` starts `active` with an empty `attention` array and `budget.pct` at `0`. As `budget.jsonl` gains entries, `spentUsd` and `pct` climb on every `/api/state` poll or pushed refresh. If the agent hits something it can't decide alone, an `A1` entry appears in `attention` and `state` becomes `parked` — the run keeps going on independent work, but the dashboard now shows the open question. If the watchdog exhausts its restarts or the agent fails twice, `state` becomes `stopped` and the entry is `A2`. Once `completion.json` exists, `state` becomes `complete` regardless of anything else in `attention`.
 
-## The full document index for an eleven-rule install
+## The full document index for a managed install
 
 `docs` in `/api/state` lists every rule document Plumbline knows about, core first, then project — for example:
 
@@ -188,7 +188,7 @@ For an `M2` run started with `plumb watch`: `state` starts `active` with an empt
 ]
 ```
 
-(truncated here for space — a real install returns all eleven core entries plus every file under `project/`, in the order [rules](rules.md) documents). Every one of these is fetchable individually through `/api/doc?path=...`.
+(truncated here for space — a real install returns every core entry plus every file under `project/`, in the order [rules](rules.md) documents). Every one of these is fetchable individually through `/api/doc?path=...`.
 
 ## Security posture
 
