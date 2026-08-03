@@ -4,6 +4,9 @@ How to use it, what actually happens when you do, and worked examples.
 
 If you want the reasoning behind the design, read [PHILOSOPHY.md](PHILOSOPHY.md).
 If you want a reference, the [docs](docs/) directory has one page per subject.
+If a Plumbline-specific term is unfamiliar, use the
+[terminology guide](docs/GLOSSARY.md) for its definition, workflow impact, and
+common mistakes.
 This guide is the narrative version: start to finish, in order.
 
 ---
