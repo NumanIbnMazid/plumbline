@@ -212,6 +212,41 @@ export function safeReadFile(anchor, file, { encoding = null, missingValue } = {
   return encoding === null ? snapshot.bytes : snapshot.text;
 }
 
+/** Append through a no-follow descriptor, or exclusively create the first line. */
+export function safeAppendFile(anchorPath, filePath, content, { privateMode = false, mode } = {}) {
+  const initial = readFileSnapshot(anchorPath, filePath);
+  if (!initial.exists) {
+    return safeExclusiveCreate(anchorPath, filePath, content, { privateMode, mode }).action;
+  }
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content));
+  let fd;
+  try {
+    fd = openSync(initial.file, constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(fd);
+    if (
+      initial.identity.dev !== opened.dev ||
+      initial.identity.ino !== opened.ino ||
+      !opened.isFile()
+    ) {
+      throw publicationConflict(initial.file, 'append target changed while being opened');
+    }
+    const beforeWrite = inspectSafePath(anchorPath, initial.file, { final: 'file' });
+    if (!beforeWrite.exists || !sameEntry(beforeWrite.stat, opened)) {
+      throw publicationConflict(initial.file, 'append target or parent changed before write');
+    }
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+    const completed = fstatSync(fd);
+    const afterWrite = inspectSafePath(anchorPath, initial.file, { final: 'file' });
+    if (!afterWrite.exists || !sameEntry(afterWrite.stat, completed)) {
+      throw publicationConflict(initial.file, 'append target or parent changed after write');
+    }
+    return 'appended';
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 function flushDirectory(path) {
   let fd;
   try {

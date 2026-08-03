@@ -1,19 +1,22 @@
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { dayStamp, stamp } from './time.mjs';
 import { appendEvent, liveAgents, readEvents } from './events.mjs';
 import { checkpointStaleness, modePolicy } from './modes.mjs';
 import { describeLock } from './lock.mjs';
-import { inspectSafePath, readBoundFile } from './safe-fs.mjs';
+import { inspectSafePath, readBoundFile, safeAppendFile } from './safe-fs.mjs';
+import { withRunControlFence } from './run-control.mjs';
 
 // Re-exported so every existing caller keeps one import for run state, and so
 // the timestamp format cannot fork between the modules that write run files.
@@ -290,7 +293,7 @@ export function readDecisions(dir) {
 }
 
 export function appendJournal(dir, line) {
-  appendFileSync(join(dir, 'journal.md'), `${stamp()} ${line}\n`);
+  safeAppendFile(dir, join(dir, 'journal.md'), `${stamp()} ${line}\n`);
 }
 
 /**
@@ -397,8 +400,9 @@ export function parseCheckpoint(text) {
   };
 }
 
-const RESERVED_ATTENTION_FIELD = /^(?:##|WHY IT MATTERS:|RECOMMENDATION:|ALTERNATIVES:|NEEDED FROM YOU:|PARKED:|CONTINUING:|ANSWERED(?: BY| AT| VIA)?:)/i;
+const RESERVED_ATTENTION_FIELD = /^(?:##|WHY IT MATTERS:|RECOMMENDATION:|ALTERNATIVES:|NEEDED FROM YOU:|PARKED:|CONTINUING:|RAISED (?:BY|VIA):|ANSWERED(?: BY| AT| VIA)?:)/i;
 const INERT_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const APPENDED_ANSWER = /^<!-- plumbline:answer ([a-f0-9]{20}-[1-9][0-9]*) -->\r?\n  ANSWERED: ([^\r\n]+)\r?\n  ANSWERED BY: ([^\r\n]+)\r?\n  ANSWERED AT: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\r?\n  ANSWERED VIA: ([^\r\n]+)$/gm;
 
 /** A value safe to interpolate into the line-oriented attention record. */
 export function inertAttentionField(value, label, { required = false } = {}) {
@@ -414,30 +418,69 @@ export function inertAttentionField(value, label, { required = false } = {}) {
 
 export function parseAttention(text) {
   const entries = [];
-  const headings = [...text.matchAll(/^##\s+\[(A[012])\]\s*(.*?)\s*(?:\s{2,}|\r?\n)/gm)];
+  const identityCounts = new Map();
+  const appendedAnswers = new Map();
+  for (const answer of text.matchAll(APPENDED_ANSWER)) {
+    if (appendedAnswers.has(answer[1])) continue;
+    appendedAnswers.set(answer[1], {
+      answer: answer[2].trim(),
+      by: answer[3].trim(),
+      at: answer[4],
+      via: answer[5].trim(),
+    });
+  }
+  const headings = [...text.matchAll(/^##[ \t]+\[(A[012])\][ \t]*(.*?)\r?$/gm)];
   for (const [index, heading] of headings.entries()) {
     const start = heading.index;
     const end = headings[index + 1]?.index ?? text.length;
     const block = text.slice(start, end);
     const level = heading[1];
     const field = (label) => {
-      const match = new RegExp(`^${label}:\\s*(.*)$`, 'm').exec(block);
+      const match = new RegExp(`^${label}:[ \\t]*(.*)$`, 'm').exec(block);
       return match ? match[1].trim() : '';
     };
-    const tsMatch = /(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(block);
-    const answerRecord = /^ANSWERED: ([^\r\n]+)\r?\nANSWERED BY: ([^\r\n]+)\r?\nANSWERED AT: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\r?\nANSWERED VIA: ([^\r\n]+)$/m.exec(block);
+    const rawHeading = heading[2] ?? '';
+    const timestampSuffix = /^(.*?)[ \t]{3}(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/.exec(rawHeading);
+    const inlineAnswer = /^ANSWERED: ([^\r\n]+)\r?\nANSWERED BY: ([^\r\n]+)\r?\nANSWERED AT: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\r?\nANSWERED VIA: ([^\r\n]+)$/m.exec(block);
+    const question = (timestampSuffix?.[1] ?? rawHeading).trim();
+    const why = field('WHY IT MATTERS');
+    const recommendation = field('RECOMMENDATION');
+    const alternatives = field('ALTERNATIVES');
+    const needed = field('NEEDED FROM YOU');
+    const parked = field('PARKED');
+    const continuing = field('CONTINUING');
+    const raisedBy = field('RAISED BY');
+    const raisedVia = field('RAISED VIA');
+    const ts = timestampSuffix?.[2] ?? '';
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ level, question, ts, why, recommendation, alternatives, needed, parked, continuing, raisedBy, raisedVia }))
+      .digest('hex')
+      .slice(0, 20);
+    const occurrence = (identityCounts.get(digest) ?? 0) + 1;
+    identityCounts.set(digest, occurrence);
+    const entryId = `${digest}-${occurrence}`;
+    const appendedAnswer = appendedAnswers.get(entryId);
+    const answerRecord = inlineAnswer
+      ? { answer: inlineAnswer[1].trim(), by: inlineAnswer[2].trim(), at: inlineAnswer[3], via: inlineAnswer[4].trim() }
+      : appendedAnswer;
     entries.push({
+      entryId,
       level,
-      question: (heading[2] ?? '').trim(),
-      why: field('WHY IT MATTERS'),
-      recommendation: field('RECOMMENDATION'),
-      needed: field('NEEDED FROM YOU'),
-      ts: tsMatch ? tsMatch[1] : '',
+      question,
+      why,
+      recommendation,
+      alternatives,
+      needed,
+      parked,
+      continuing,
+      raisedBy,
+      raisedVia,
+      ts,
       answered: Boolean(answerRecord),
-      answer: answerRecord?.[1].trim() ?? '',
-      answeredBy: answerRecord?.[2].trim() ?? '',
-      answeredAt: answerRecord?.[3] ?? '',
-      answeredVia: answerRecord?.[4].trim() ?? '',
+      answer: answerRecord?.answer ?? '',
+      answeredBy: answerRecord?.by ?? '',
+      answeredAt: answerRecord?.at ?? '',
+      answeredVia: answerRecord?.via ?? '',
       sourceStart: start,
       sourceEnd: end,
     });
@@ -445,7 +488,7 @@ export function parseAttention(text) {
   return entries;
 }
 
-export function writeAttention(dir, entry) {
+export function writeAttention(dir, entry, { controlFence = null, fenceWaitMs = 1_000 } = {}) {
   const level = String(entry.level ?? '');
   if (!['A0', 'A1', 'A2'].includes(level)) throw new Error('attention level must be A0, A1, or A2');
   const question = inertAttentionField(entry.question, 'attention question', { required: true });
@@ -455,17 +498,25 @@ export function writeAttention(dir, entry) {
   const needed = inertAttentionField(entry.needed, 'NEEDED FROM YOU', { required: true });
   const parked = inertAttentionField(entry.parked, 'PARKED');
   const continuing = inertAttentionField(entry.continuing, 'CONTINUING');
+  const raisedBy = inertAttentionField(entry.raisedBy, 'RAISED BY');
+  const raisedVia = inertAttentionField(entry.raisedVia, 'RAISED VIA');
   const body = [
-    `## [${level}] ${question}   ${stamp()}`,
+    `## [${level}] ${question}   ${stamp(entry.now instanceof Date ? entry.now : new Date())}`,
     `WHY IT MATTERS: ${why}`,
     `RECOMMENDATION: ${recommendation}`,
     `ALTERNATIVES: ${alternatives}`,
     `NEEDED FROM YOU: ${needed}`,
     `PARKED: ${parked}`,
     `CONTINUING: ${continuing}`,
+    ...(raisedBy ? [`RAISED BY: ${raisedBy}`] : []),
+    ...(raisedVia ? [`RAISED VIA: ${raisedVia}`] : []),
     '',
   ].join('\n');
-  appendFileSync(join(dir, 'ATTENTION.md'), `\n${body}`);
+  withRunControlFence(
+    dir,
+    { holder: controlFence, actor: 'attention-append', waitMs: fenceWaitMs },
+    () => safeAppendFile(dir, join(dir, 'ATTENTION.md'), `\n${body}`),
+  );
 }
 
 /**
@@ -567,6 +618,16 @@ export function readRun(dir) {
 
   const lessons = readLessons(dir);
   const complete = existsSync(join(dir, 'completion.json'));
+  let paused = false;
+  try {
+    // Any directory entry at the marker path fails closed as paused. Mutating
+    // controls separately require the regular marker shape before claiming
+    // success or removing it.
+    lstatSync(join(dir, 'pause'));
+    paused = true;
+  } catch (error) {
+    if (error.code !== 'ENOENT') paused = true;
+  }
   // Only A1 parks. An A0 is a note that says "keep working" — treating it as
   // attention labelled a resolved decision as though it were still blocking,
   // which teaches the owner to skim the queue that exists to be read.
@@ -579,7 +640,9 @@ export function readRun(dir) {
       ? 'parked'
       : complete
         ? 'complete'
-        : 'active';
+        : paused
+          ? 'paused'
+          : 'active';
 
   let lastActivity = manifest.started ?? '';
   for (const name of ['journal.md', 'checkpoint.md', 'budget.jsonl', 'ATTENTION.md']) {
@@ -597,6 +660,7 @@ export function readRun(dir) {
     goal: manifest.goal ?? '',
     started: manifest.started ?? '',
     state,
+    paused,
     progress,
     budget: {
       spentUsd: Number(spentUsd.toFixed(2)),
@@ -626,9 +690,22 @@ export function readRun(dir) {
 }
 
 export function listRuns(paths) {
-  if (!existsSync(paths.runs)) return [];
-  return readdirSync(paths.runs)
-    .map((name) => readRun(join(paths.runs, name)))
+  let runsDir;
+  try {
+    const inspected = inspectSafePath(runStoreAnchor(paths), paths.runs, { final: 'directory' });
+    if (!inspected.exists) return [];
+    runsDir = inspected.target;
+  } catch {
+    return [];
+  }
+  return readdirSync(runsDir)
+    .map((name) => {
+      try {
+        return findRun(paths, name);
+      } catch {
+        return null;
+      }
+    })
     .filter(Boolean)
     .sort((a, b) => (a.runId < b.runId ? 1 : -1));
 }
@@ -660,8 +737,19 @@ export function runStats(runs, now = new Date()) {
 }
 
 export function findRun(paths, runId) {
+  if (!SLUG.test(String(runId ?? ''))) throw new Error('bad run id');
   const dir = join(paths.runs, runId);
-  const run = readRun(dir);
+  const anchor = runStoreAnchor(paths);
+  const inspected = inspectSafePath(anchor, dir, { final: 'directory' });
+  if (!inspected.exists) throw new Error(`no run named ${runId} under ${paths.runs}`);
+  const manifest = inspectSafePath(anchor, join(inspected.target, 'manifest.json'), { final: 'file' });
+  if (!manifest.exists) throw new Error(`no run named ${runId} under ${paths.runs}`);
+  const run = readRun(inspected.target);
   if (!run) throw new Error(`no run named ${runId} under ${paths.runs}`);
+  if (run.runId !== runId) throw new Error(`run manifest identity does not match ${runId}`);
   return run;
+}
+
+function runStoreAnchor(paths) {
+  return paths.root ?? dirname(dirname(paths.runs));
 }

@@ -1,8 +1,10 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { stamp } from './time.mjs';
 import { appendEvent } from './events.mjs';
 import { inertAttentionField, parseAttention } from './runs.mjs';
+import { readFileSnapshot, safeAppendFile, safeReadFile } from './safe-fs.mjs';
+import { withRunControlFence } from './run-control.mjs';
 
 /**
  * Owner authority is identified by where it lives, not by who reports it.
@@ -23,43 +25,82 @@ import { inertAttentionField, parseAttention } from './runs.mjs';
  */
 
 /** Record an owner's answer against an open entry. */
-export function answerAttention(dir, { question, answer, by = 'owner', via = 'cli', now = Date.now() }) {
+export function answerAttention(
+  dir,
+  {
+    entryId = '',
+    question,
+    answer,
+    by = 'owner',
+    via = 'cli',
+    now = Date.now(),
+    beforeCommit,
+    controlFence = null,
+    fenceWaitMs = 1_000,
+  },
+) {
   const file = join(dir, 'ATTENTION.md');
-  if (!existsSync(file)) throw new Error('no ATTENTION.md in this run — there is nothing to answer');
   if (!String(answer ?? '').trim()) throw new Error('an answer with no content authorizes nothing');
   const questionText = inertAttentionField(question, 'attention question', { required: true });
+  const exactId = inertAttentionField(entryId, 'attention entry identity');
   const answerText = inertAttentionField(answer, 'answer', { required: true });
   const answeredBy = inertAttentionField(by, 'ANSWERED BY', { required: true });
   const answeredVia = inertAttentionField(via, 'ANSWERED VIA', { required: true });
 
-  const text = readFileSync(file, 'utf8');
-  const entries = parseAttention(text);
-  const target = entries.find((entry) => !entry.answered && matches(entry.question, questionText));
-  if (!target) {
-    throw new Error(
-      `no open entry matches ${JSON.stringify(questionText)}. Open questions: ` +
-        (entries.filter((entry) => !entry.answered).map((entry) => entry.question).join(' | ') || '(none)'),
-    );
-  }
+  const result = withRunControlFence(
+    dir,
+    { holder: controlFence, actor: 'attention-answer', waitMs: fenceWaitMs },
+    () => {
+      if (!existsSync(file)) throw new Error('no ATTENTION.md in this run — there is nothing to answer');
+      const snapshot = readFileSnapshot(dir, file, { encoding: 'utf8' });
+      const text = snapshot.text;
+      const entries = parseAttention(text);
+      const target = exactId
+        ? entries.find(
+            (entry) => !entry.answered && entry.entryId === exactId && entry.question === questionText,
+          )
+        : entries.find((entry) => !entry.answered && matches(entry.question, questionText));
+      if (!target) {
+        throw new Error(
+          `no open entry matches ${JSON.stringify(questionText)}${exactId ? ` with identity ${JSON.stringify(exactId)}` : ''}. Open questions: ` +
+            (entries.filter((entry) => !entry.answered).map((entry) => entry.question).join(' | ') || '(none)'),
+        );
+      }
 
-  // Appended under the entry it answers, so the question and its answer live
-  // together. An answer filed anywhere else is an answer nobody will find.
-  const end = target.sourceEnd;
-  const block =
-    `ANSWERED: ${answerText}\n` +
-    `ANSWERED BY: ${answeredBy}\n` +
-    `ANSWERED AT: ${stamp(new Date(now))}\n` +
-    `ANSWERED VIA: ${answeredVia}\n`;
-  writeFileSync(file, `${text.slice(0, end).replace(/\n*$/, '\n')}${block}${text.slice(end)}`);
-  appendEvent(dir, { verb: 'attention', actor: answeredBy, object: 'answered', detail: target.question });
-  return { question: target.question, answer: answerText, by: answeredBy, via: answeredVia };
+      // Answers append by exact identity instead of replacing the attention
+      // ledger, so a direct or older writer cannot lose a newly appended stop.
+      const block =
+        `\n<!-- plumbline:answer ${target.entryId} -->\n` +
+        `  ANSWERED: ${answerText}\n` +
+        `  ANSWERED BY: ${answeredBy}\n` +
+        `  ANSWERED AT: ${stamp(new Date(now))}\n` +
+        `  ANSWERED VIA: ${answeredVia}\n`;
+      beforeCommit?.();
+      safeAppendFile(dir, file, block);
+      return {
+        entryId: target.entryId,
+        question: target.question,
+        answer: answerText,
+        by: answeredBy,
+        via: answeredVia,
+      };
+    },
+  );
+  appendEvent(dir, {
+    verb: 'attention',
+    actor: answeredBy,
+    agentId: answeredBy === 'owner' ? 'owner' : 'main',
+    object: 'answered',
+    detail: result.question,
+  });
+  return result;
 }
 
 /** Every entry that carries a recorded answer. */
 export function answeredEntries(dir) {
   const file = join(dir, 'ATTENTION.md');
   if (!existsSync(file)) return [];
-  return parseAttention(readFileSync(file, 'utf8'))
+  return parseAttention(safeReadFile(dir, file, { encoding: 'utf8' }))
     .filter((entry) => entry.answered)
     .map((entry) => ({
       level: entry.level,

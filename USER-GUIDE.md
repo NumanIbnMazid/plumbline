@@ -437,6 +437,25 @@ whether a supervisor is still heartbeating, and the command that resumes it.
 Missing historical evidence stays “not recorded”; a later run-wide gate is not
 borrowed to make an individual unit look verified.
 
+Answer an attention entry directly on Overview or run detail. Run detail also
+has pause, resume, and stop controls. Every answer names the exact current
+attention entry, so duplicate cards stay separate and a stale page cannot
+answer a later similar question. Pause is rechecked while the watchdog holds a
+per-run transition fence through the actual spawn syscall and does not spend an
+attempt; a simultaneous control retries after a transient `409`, and ceilings
+still apply while it waits. The fence records a random holder identity and only
+reclaims a proven-dead same-host process; unknown ownership fails closed for
+inspection. Every current attention append and answer shares that recoverable
+fence, including watchdog writes during the launch boundary. Answers are also
+append-only records keyed to the exact entry identity, so a direct or older
+writer's newly appended stop is never replaced. Run-store and
+journal/event/attention paths remain no-follow boundaries. Resume removes only
+a valid known pause marker and refuses an unexpected link or file shape. Stop
+requires a reason and records an owner-attributed A2, so the same hard-stop
+mechanism used by the CLI prevents another launch. These controls never accept
+a command, gate, program, arguments, shell, path, filename, or agent launch
+from the browser.
+
 Use **Observatory** to see the same per-agent health icons as `plumb hud`, plus
 role, current work, elapsed time, tokens, recorded cost, and slowest tool. Use
 **Decisions** to audit every recorded question, choice, reason, evidence,
@@ -445,7 +464,8 @@ including model/tier, role/agent, tool/skill, tokens, cost, duration, and
 outcome. Empty and older runs say what evidence is absent instead of inventing
 activity or `$0.00` spend.
 
-**You can edit from it.** Mode, watchdog, and budget ceilings save to
+**You can act from it.** Answers and run controls write the run's evidence;
+mode, watchdog, guard, and budget ceilings save to
 `plumbline.config.json`; rules and docs save to disk. Writes are refused
 cross-origin, values are validated rather than coerced, managed files warn
 *before* the save lands, and a file that changed on disk since you opened it

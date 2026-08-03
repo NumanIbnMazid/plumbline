@@ -34,17 +34,20 @@ and makes read endpoints same-origin to hostile browser code.
 
 ## What it may write
 
-The dashboard reads freely and writes narrowly. Three `POST` endpoints exist,
+The dashboard reads freely and writes narrowly. Four `POST` endpoints exist,
 and everything else is `GET`; any other method gets a `405`.
 
 It **may** write:
 
 - rule and workflow documents under `.plumbline/`, resolved so a path cannot escape that directory, and only ending in `.md`;
-- the inert half of `plumbline.config.json` — `mode`, `watchdog`, `budgets`, `tracker`, `dashboard`.
+- the inert half of `plumbline.config.json` — `mode`, `watchdog`, `guard`, `budgets`, `tracker`, `dashboard`;
+- one recorded lesson promoted into the owner-managed project rule layer;
+- the closed run-control vocabulary: answer, pause, resume, and stop.
 
 It **may not** write:
 
 - `gates`. A gate is a command that `plumb check --gates` executes, so a browser-reachable way to define one is a code-execution path. The field is refused with `403` and shown read-only in the interface, so its absence is visible rather than mysterious.
+- a command, gate, program, argument vector, shell, path, filename, agent launch, or arbitrary control action. Pause and stop are inert run files the supervisor reads; the browser never chooses a process.
 - anything outside `.plumbline/` and the fields listed above.
 
 Every write also checks the request's own origin, because a page on any other origin in the same browser can reach loopback. A missing `Origin`/`Referer` is refused rather than assumed friendly.
@@ -80,6 +83,7 @@ Static routes are served from an allowlist built by listing `dash/app/` and `das
 | `/api/doc` | POST | — | write that file back; same-origin, hash-checked, managed files gated |
 | `/api/config` | POST | — | write the inert config fields; same-origin, validated, `gates` refused |
 | `/api/lesson` | POST | — | promote one existing run lesson into the owner-managed project rule layer |
+| `/api/control` | POST | — | answer an exact current attention entry, or pause, resume, or stop one run through the closed inert-field dispatcher |
 | `/api/diff` | GET | `runId`, `project`, optional `file` | the run diff index or one bounded patch |
 | `/api/summary` | GET | `runId`, `project`, optional `since` | the deterministic session-summary schema assembled from run files |
 | `/api/finding` | GET | `runId`, `project`, `name` | one finding body already listed for that run; metadata is removed and symlinks are refused |
@@ -190,7 +194,7 @@ The connection opens with the retry hint, then sends nothing until something cha
 
 ## A run's dashboard state, minute by minute
 
-For an `M2` run started with `plumb watch`: `state` starts `active` with an empty `attention` array and `budget.pct` at `0`. As `budget.jsonl` gains entries, `spentUsd` and `pct` climb on every `/api/state` poll or pushed refresh. If the agent hits something it can't decide alone, an `A1` entry appears in `attention` and `state` becomes `parked` — the run keeps going on independent work, but the dashboard now shows the open question. If the watchdog exhausts its restarts or the agent fails twice, `state` becomes `stopped` and the entry is `A2`. Once `completion.json` exists, `state` becomes `complete` regardless of anything else in `attention`.
+For an `M2` run started with `plumb watch`: `state` starts `active` with an empty `attention` array and `budget.pct` at `0`. As `budget.jsonl` gains entries, `spentUsd` and `pct` climb on every `/api/state` poll or pushed refresh. Pause creates the run's single regular `pause` marker and exposes `paused: true`; before another launch the watchdog re-reads pause and A2 state while holding the run's transition fence through the actual spawn syscall, then waits without incrementing its attempt counter. A simultaneous dashboard action receives `409` and retries instead of reporting success across that boundary. The fence carries a random holder identity and is reclaimed only when its same-host process is proven gone; an unreadable or foreign-host fence stays fail-closed for inspection. Every current attention append and answer uses the same recoverable fence, and already-fenced dashboard/watchdog paths pass their exact holder through instead of acquiring recursively. Horizon, time, iteration, and recorded-cost ceilings still apply while paused. Resume removes only a valid marker; an unexpected link or file shape fails closed for inspection instead of being followed or silently removed. The run-store anchor and journal, event, and attention evidence paths are also no-follow boundaries. If the agent hits something it can't decide alone, an `A1` entry appears in `attention` and `state` becomes `parked` — the run keeps going on independent work, but the dashboard now shows the open question. Each answer appends an exact identity-keyed record instead of replacing the ledger, so duplicate cards remain distinct, a stale form cannot answer a later similar question, and even a direct or older appender's concurrent A2 remains reachable. A reasoned dashboard stop writes an owner-attributed `A2`; `state` becomes `stopped` and the watchdog refuses another launch. Open A1/A2 attention outranks a contradictory completion record, so the least safe state is never hidden as complete.
 
 ## The full document index for a managed install
 
@@ -239,6 +243,7 @@ other.
 | `GET /api/doc?path=&project=` | one markdown document, guarded per project |
 | `GET /api/stream` | Server-Sent Events; the page refetches state on any message and falls back to polling |
 | `POST /api/config` | the owner's settings save — same-origin only, validated, `gates` refused |
+| `POST /api/control` | answer an exact current entry, or pause, resume, or stop a named run; same-origin, exact-field, and no-follow run scope only |
 
 Any other method returns `405`.
 
@@ -317,7 +322,10 @@ Selecting a run opens its detail with the goal kept above the unit table. The
 page shows the evidence-derived session summary; unit state, owner role, exact
 gate, findings, and landed commit; findings that open in place; the run diff;
 full attention entries and recommendations; verification log; supervisor
-heartbeat; and the command that resumes it. Missing historical evidence says
+heartbeat; owner controls; and the command that resumes it. Answer forms appear
+with attention both here and on the global Overview. Pause takes effect before
+the next launch and consumes no attempt; resume removes only the pause marker;
+stop requires a reason and records an owner-raised A2. Missing historical evidence says
 “not recorded” instead of being inferred.
 
 ## Observatory, decisions, and ledger
@@ -356,6 +364,7 @@ Three deliberate limits:
 | Cross-origin writes refused | Any page open in your browser can reach loopback. The write path checks `Origin`/`Referer` and refuses when it is absent or foreign. |
 | Values validated, not coerced | A bad value returns `400` with the problem listed, rather than being normalised onto disk where you would not see it. |
 | `gates` never editable over HTTP | Gate commands are **executed** by `plumb check --gates`. A browser-reachable way to define an executed command is a code-execution path, so gates stay file-only. |
+| Run controls have a closed surface | `/api/control` accepts only `action`, `project`, `runId`, and the exact inert fields for that action; answers also require the current stable entry identity. Its 16 KiB body cap, per-field caps, fail-closed Origin/Referer parsing, no-follow run-store/evidence boundaries, shared attention/launch-transition fence, and append-only answer records apply before any run file changes. A transient fence collision is `409`, never false success. |
 
 Fields Plumbline does not manage are preserved on save, and agents still only
 ever read this file — the rule that agents never edit configuration is
@@ -364,7 +373,7 @@ unchanged. This is the owner editing their own switches.
 ## Glossary
 
 Terms carry their definition on hover **and on keyboard focus**: `A0`/`A1`/`A2`,
-`M0`/`M1`/`M2`, the run states (`active`, `parked`, `stopped`, `complete`,
+`M0`/`M1`/`M2`, the run states (`active`, `paused`, `parked`, `stopped`, `complete`,
 `idle`), `agentic` and `regular` mode, watchdog, wind-down, resumes, gates, and
 recorded spend.
 
