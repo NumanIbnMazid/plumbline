@@ -169,6 +169,65 @@ local `hooks.SessionStart` must contain exactly the reconstructed command shape,
 and no authenticated stale shared hook may remain. A matching marker in a
 status line or guard cannot make a missing SessionStart look healthy.
 
+## Tool telemetry
+
+Plumbline can ingest tool-native events without asking an agent to narrate its
+own behavior. The first automatic adapter is Claude Code `PostToolUse`, enabled
+explicitly in `plumbline.config.json`:
+
+```json
+{
+  "telemetry": { "claude": "on" }
+}
+```
+
+On a fresh, missing `.claude/settings.local.json`, installation adds one exact
+`PostToolUse` matcher and sends each event to the content-verified private
+runtime over stdin. Existing settings are never rewritten. Enablement after a
+settings file exists therefore requires a manual refresh; disabling the switch
+makes a preserved old hook inert immediately and reports that manual removal is
+still needed.
+
+The adapter accepts Claude Code's native JSON fields but retains only:
+
+- the source adapter name;
+- a ten-hex-character SHA-256-derived session identity, never the session ID;
+- the inert tool name;
+- call count, timed-call count, and total duration;
+- first and last timestamps.
+
+It deliberately discards `tool_input`, `tool_response`, `transcript_path`,
+`cwd`, `tool_use_id`, and every other native field. It writes no raw call log.
+At most 256 session/tool aggregates are retained per run; later distinct keys
+are represented by an explicitly unattributed overflow row and its count/timing
+totals. The aggregate is mode `0600`. Input is capped at 8 MiB, individual
+durations above 30 days are treated as untimed, writes are serialized by a
+crash-recoverable per-run fence, and linked source or aggregate files fail
+closed.
+
+You can also import a captured native payload explicitly:
+
+```bash
+plumb event ingest --from post-tool-use.jsonl --format claude-post-tool-use
+```
+
+The source can be one JSON object, an array, or JSON Lines. This manual command
+works regardless of the automatic hook switch. `plumb doctor` reports the
+adapter's exact wiring state under **Tool telemetry**. The Observatory shows
+tool-call totals and the slowest timed tool; missing data remains “not
+recorded.” Cursor, Codex, Gemini, and Kimi currently report that no native
+telemetry adapter is available rather than pretending agent-authored events
+are equivalent.
+
+Automatic capture attaches to the one active run and ignores unrelated parked
+work. If more than one run is active, the hook exits successfully without
+guessing and emits a one-line “telemetry skipped” diagnostic; use explicit
+`--run <runId>` import when association matters. Disabling either
+`tools.claude` or `telemetry.claude` makes a preserved hook inert. A damaged
+verified runtime is still refused before import, but this optional high-frequency
+hook exits quietly so one repairable snapshot does not produce an error after
+every tool call.
+
 ## Gemini CLI
 
 `plumb init` (when `tools.gemini` is true — default **false**) wires the nested
@@ -332,7 +391,7 @@ does not — why. An unused hook should be a decision, not an oversight.
 | `TaskCompleted` | Claude Code (agent teams) | with `guard: "on"` | a teammate marking its own task complete is the same contradiction; shares the `Stop` implementation |
 | `TeammateIdle` | Claude Code (agent teams) | with `guard: "on"` | refuses idling while holding a claim, or having started a unit with nothing written down |
 | `PreCompact` | Claude Code | **not yet** | re-injecting after compaction is #39 |
-| `PostToolUse` | Claude Code | **not yet, and off by default when it lands** | per-tool telemetry is #48; a hook on every tool call is a real cost the owner should choose |
+| `PostToolUse` | Claude Code | with `telemetry.claude: "on"` on a fresh local settings file | aggregates native per-tool counts and timings without retaining raw calls, tool content, or transcripts |
 | `SessionEnd` | Claude Code | **not yet** | recording a session's end so a disappearance is distinguishable from a crash |
 | — | Cursor, Codex, Kimi | n/a | no hook system; these degrade to the entrypoint files and manual `plumb context` |
 

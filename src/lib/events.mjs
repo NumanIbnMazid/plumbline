@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseStamp, stamp } from './time.mjs';
 import { safeAppendFile } from './safe-fs.mjs';
+import { readToolTelemetry } from './tool-telemetry.mjs';
 
 /**
  * What a run's agents actually did, moment by moment.
@@ -159,11 +160,13 @@ export function liveAgents(dir, options = {}) {
         agentId: event.agentId,
         actor: event.actor,
         events: 0,
+        toolCalls: 0,
         tokens: 0,
         costUsd: 0,
         toolMs: new Map(),
         firstAt: at,
         lastAt: at,
+        lastAtText: event.ts ?? '',
         last: null,
         finished: false,
       };
@@ -173,11 +176,15 @@ export function liveAgents(dir, options = {}) {
     agent.costUsd += event.costUsd ?? 0;
     if (at !== null) {
       if (agent.firstAt === null || at < agent.firstAt) agent.firstAt = at;
-      if (agent.lastAt === null || at > agent.lastAt) agent.lastAt = at;
+      if (agent.lastAt === null || at > agent.lastAt) {
+        agent.lastAt = at;
+        agent.lastAtText = event.ts ?? '';
+      }
     }
-    if (event.tool && event.ms) {
+    if (event.tool && Number.isFinite(event.ms) && event.ms >= 0) {
       const seen = agent.toolMs.get(event.tool) ?? { calls: 0, ms: 0 };
       agent.toolMs.set(event.tool, { calls: seen.calls + 1, ms: seen.ms + event.ms });
+      agent.toolCalls += 1;
     }
     agent.last = event;
     // A worker that reports idle and is then given more work is working again,
@@ -186,7 +193,73 @@ export function liveAgents(dir, options = {}) {
     byAgent.set(event.agentId, agent);
   }
 
-  return [...byAgent.values()].map((agent) => {
+  const telemetry = readToolTelemetry(dir);
+  for (const record of telemetry.records) {
+    const firstAt = parseStamp(record.firstAt);
+    const lastAt = parseStamp(record.lastAt);
+    const agent =
+      byAgent.get(record.agentId) ??
+      {
+        agentId: record.agentId,
+        actor: record.actor,
+        events: 0,
+        toolCalls: 0,
+        tokens: 0,
+        costUsd: 0,
+        toolMs: new Map(),
+        firstAt,
+        lastAt,
+        lastAtText: record.lastAt,
+        last: null,
+        finished: false,
+      };
+    agent.actor = record.actor || agent.actor;
+    agent.toolCalls += record.calls;
+    if (firstAt !== null && (agent.firstAt === null || firstAt < agent.firstAt)) agent.firstAt = firstAt;
+    if (lastAt !== null && (agent.lastAt === null || lastAt > agent.lastAt)) {
+      agent.lastAt = lastAt;
+      agent.lastAtText = record.lastAt;
+    }
+    if (record.timedCalls > 0) {
+      const seen = agent.toolMs.get(record.tool) ?? { calls: 0, ms: 0 };
+      agent.toolMs.set(record.tool, {
+        calls: seen.calls + record.timedCalls,
+        ms: seen.ms + record.totalMs,
+      });
+    }
+    byAgent.set(record.agentId, agent);
+  }
+
+  let overflowAgent = null;
+  if (telemetry.overflow.calls > 0) {
+    const at = parseStamp(telemetry.updatedAt);
+    const toolMs = new Map();
+    if (telemetry.overflow.timedCalls > 0) {
+      toolMs.set('(overflow)', {
+        calls: telemetry.overflow.timedCalls,
+        ms: telemetry.overflow.totalMs,
+      });
+    }
+    overflowAgent = {
+      agentId: 'telemetry-overflow',
+      actor: 'unattributed-telemetry',
+      synthetic: true,
+      events: 0,
+      toolCalls: telemetry.overflow.calls,
+      tokens: 0,
+      costUsd: 0,
+      toolMs,
+      firstAt: at,
+      lastAt: at,
+      lastAtText: telemetry.updatedAt,
+      last: null,
+      finished: false,
+    };
+  }
+
+  const rows = [...byAgent.values()];
+  if (overflowAgent) rows.push(overflowAgent);
+  return rows.map((agent) => {
     const elapsedMs = agent.firstAt === null ? 0 : Math.max(0, (agent.lastAt ?? agent.firstAt) - agent.firstAt);
     const sinceMs = agent.lastAt === null ? 0 : Math.max(0, now - agent.lastAt);
     const health = agent.finished
@@ -200,6 +273,7 @@ export function liveAgents(dir, options = {}) {
       agentId: agent.agentId,
       actor: agent.actor,
       events: agent.events,
+      toolCalls: agent.toolCalls,
       tokens: agent.tokens,
       costUsd: Number(agent.costUsd.toFixed(4)),
       // Distinguish "spent nothing" from "nobody recorded it", the same way the
@@ -211,8 +285,9 @@ export function liveAgents(dir, options = {}) {
       finished: agent.finished,
       verb: agent.last?.verb ?? null,
       object: agent.last?.object ?? '',
-      lastAt: agent.last?.ts ?? '',
+      lastAt: agent.lastAtText ?? agent.last?.ts ?? '',
       bottleneck: slowestTool(agent.toolMs),
+      synthetic: Boolean(agent.synthetic),
     };
   });
 }
@@ -229,14 +304,15 @@ function slowestTool(toolMs) {
 
 /** One-line summary of a run's activity, for the status line and notifications. */
 export function activitySummary(agents) {
-  const working = agents.filter((agent) => !agent.finished);
+  const real = agents.filter((agent) => !agent.synthetic);
+  const working = real.filter((agent) => !agent.finished);
   return {
     active: working.length,
     critical: working.filter((agent) => agent.health === 'critical').length,
     warning: working.filter((agent) => agent.health === 'warning').length,
-    costUsd: Number(agents.reduce((sum, agent) => sum + agent.costUsd, 0).toFixed(4)),
-    costRecorded: agents.some((agent) => agent.costRecorded),
-    tokens: agents.reduce((sum, agent) => sum + agent.tokens, 0),
+    costUsd: Number(real.reduce((sum, agent) => sum + agent.costUsd, 0).toFixed(4)),
+    costRecorded: real.some((agent) => agent.costRecorded),
+    tokens: real.reduce((sum, agent) => sum + agent.tokens, 0),
   };
 }
 

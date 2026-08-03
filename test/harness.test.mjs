@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -117,8 +117,15 @@ import {
 } from '../src/lib/plan.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
 import { runHudDraw, watchRunFiles } from '../src/cli/main.mjs';
-import { HEALTH_ICON } from '../src/lib/events.mjs';
-import { ObservatoryView, observatoryRows } from '../dash/app/views/observatory.js';
+import { HEALTH_ICON, activitySummary } from '../src/lib/events.mjs';
+import {
+  MAX_TOOL_DURATION_MS,
+  ingestToolTelemetry,
+  readTelemetrySource,
+  readToolTelemetry,
+  toolTelemetryFile,
+} from '../src/lib/tool-telemetry.mjs';
+import { ObservatoryView, activeAgentCount, observatoryRows } from '../dash/app/views/observatory.js';
 import { DecisionsView, decisionRows } from '../dash/app/views/decisions.js';
 import { LedgerView, ledgerRuns } from '../dash/app/views/ledger.js';
 import { createFindingRequestGate, unitRows } from '../dash/app/views/runs.js';
@@ -280,6 +287,7 @@ function installFromObservedPlan(root) {
     || entry.item === planned.layout.excludePath
     || entry.item === '.claude/settings.local.json'
     || entry.item === '.claude/settings.local.json (status line)'
+    || entry.item === '.claude/settings.local.json (tool telemetry)'
     || entry.item === '.claude/settings.json'
     || entry.item === '.gemini/settings.json';
   const normalize = (actions) => actions.filter(inScope).map((entry) => `${entry.item}\0${entry.action}`).sort();
@@ -326,6 +334,14 @@ describe('config', () => {
   it('clamps a nonsensical wind-down threshold', () => {
     const config = normalizeConfig({ budgets: { windDownPct: 500 } });
     assert.equal(config.budgets.windDownPct, 100);
+  });
+
+  it('keeps tool telemetry off by default and fails malformed switches off', () => {
+    assert.equal(normalizeConfig({}).telemetry.claude, 'off');
+    assert.equal(normalizeConfig({ telemetry: { claude: 'on' } }).telemetry.claude, 'on');
+    const malformed = normalizeConfig({ telemetry: { claude: true } });
+    assert.equal(malformed.telemetry.claude, 'off');
+    assert.match(malformed.problems.join(' '), /telemetry\.claude must be on or off/);
   });
 });
 
@@ -377,6 +393,135 @@ describe('install', () => {
       encoding: 'utf8',
     });
     assert.match(printed, /PLUMBLINE GOVERNANCE/);
+  });
+
+  it('wires the opt-in Claude PostToolUse hook through the verified runtime', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'telemetry-hook', telemetry: { claude: 'on' },
+    }));
+    productionInstall(root, { sourceRoot: PKG });
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'hook', goal: 'Capture one native call' });
+    const settings = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    const groups = settings.hooks.PostToolUse;
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].matcher, '*');
+    assert.deepEqual(Object.keys(groups[0]).sort(), ['hooks', 'matcher']);
+    assert.deepEqual(Object.keys(groups[0].hooks[0]).sort(), ['command', 'timeout', 'type']);
+    assert.equal(groups[0].hooks[0].timeout, 5);
+    const command = groups[0].hooks[0].command;
+    assert.equal(command, privateManifest(root).automaticCommands.telemetry.claudePostToolUse);
+    assert.match(command, new RegExp(HOOK_MARKER));
+
+    execSync(command, {
+      cwd: root,
+      input: JSON.stringify({
+        session_id: 'installed-hook-session', hook_event_name: 'PostToolUse',
+        tool_name: 'Read', duration_ms: 9, tool_input: { secret: 'discard me' },
+      }),
+      encoding: 'utf8',
+    });
+    assert.equal(readToolTelemetry(dir).records[0].calls, 1);
+
+    const parked = createRun(paths, { slug: 'parked-hook', goal: 'Wait for the owner' });
+    writeAttention(parked.dir, { level: 'A1', question: 'Choose?', why: 'owner decision', needed: 'answer' });
+    execSync(command, {
+      cwd: root,
+      input: JSON.stringify({
+        session_id: 'installed-hook-session', hook_event_name: 'PostToolUse',
+        tool_name: 'Read', duration_ms: 11,
+      }),
+      encoding: 'utf8',
+    });
+    assert.equal(readToolTelemetry(dir).records[0].calls, 2, 'one active run wins over unrelated parked work');
+    assert.equal(readToolTelemetry(parked.dir).records.length, 0);
+
+    createRun(paths, { slug: 'second-active-hook', goal: 'Make automatic association ambiguous' });
+    const ambiguous = spawnSync(command, {
+      cwd: root,
+      shell: true,
+      input: JSON.stringify({
+        session_id: 'installed-hook-session', hook_event_name: 'PostToolUse',
+        tool_name: 'Read', duration_ms: 13,
+      }),
+      encoding: 'utf8',
+    });
+    assert.equal(ambiguous.status, 0, ambiguous.stderr);
+    assert.match(ambiguous.stderr, /telemetry skipped.*more than one active run/);
+    assert.equal(readToolTelemetry(dir).records[0].calls, 2, 'ambiguity is reported without misattribution');
+    const telemetrySection = doctor(paths, readConfig(paths.config), {
+      readUpdate: () => ({ kind: 'other' }),
+    }).sections.find((section) => section.title === 'Tool telemetry');
+    assert.ok(telemetrySection.lines.some((line) => /claude: Claude PostToolUse capture wired locally/.test(line)));
+    assert.ok(telemetrySection.lines.some((line) => /cursor: unavailable \(no native telemetry adapter\)/.test(line)));
+  });
+
+  it('omits telemetry by default and keeps preserved hooks inert when switched off', () => {
+    const defaultRoot = scratch();
+    productionInstall(defaultRoot, { sourceRoot: PKG });
+    const defaultSettings = JSON.parse(readFileSync(claudeLocalFile(defaultRoot), 'utf8'));
+    assert.equal(defaultSettings.hooks.PostToolUse, undefined);
+
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'telemetry-switch', telemetry: { claude: 'on' },
+    }));
+    productionInstall(root, { sourceRoot: PKG });
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'switch', goal: 'Respect the current switch' });
+    const before = readFileSync(claudeLocalFile(root));
+    const command = JSON.parse(before).hooks.PostToolUse[0].hooks[0].command;
+    writeFileSync(paths.config, JSON.stringify({
+      projectName: 'telemetry-switch', telemetry: { claude: 'off' },
+    }));
+    const upgraded = productionUpgrade(root, { sourceRoot: PKG });
+    assert.deepEqual(readFileSync(claudeLocalFile(root)), before, 'existing owner-local settings remain byte-preserved');
+    assert.ok(upgraded.actions.some((entry) => entry.item === '.claude/settings.local.json (tool telemetry)'
+      && /switch off.*manual removal required/.test(entry.action)));
+
+    execSync(command, {
+      cwd: root,
+      input: JSON.stringify({
+        session_id: 'inert-session', hook_event_name: 'PostToolUse', tool_name: 'Write', duration_ms: 4,
+      }),
+      encoding: 'utf8',
+    });
+    assert.equal(readToolTelemetry(dir).records.length, 0, 'a preserved hook obeys the live off switch');
+    const telemetrySection = doctor(paths, readConfig(paths.config), {
+      readUpdate: () => ({ kind: 'other' }),
+    }).sections.find((section) => section.title === 'Tool telemetry');
+    assert.ok(telemetrySection.lines.some((line) => /preserved hook is inert/.test(line)));
+
+    writeFileSync(paths.config, JSON.stringify({
+      projectName: 'telemetry-switch', tools: { claude: false }, telemetry: { claude: 'on' },
+    }));
+    execSync(command, {
+      cwd: root,
+      input: JSON.stringify({
+        session_id: 'disabled-tool-session', hook_event_name: 'PostToolUse', tool_name: 'Read', duration_ms: 5,
+      }),
+      encoding: 'utf8',
+    });
+    assert.equal(readToolTelemetry(dir).records.length, 0, 'a disabled tool makes its preserved hook inert');
+    const disabledSection = doctor(paths, readConfig(paths.config), {
+      readUpdate: () => ({ kind: 'other' }),
+    }).sections.find((section) => section.title === 'Tool telemetry');
+    assert.ok(disabledSection.lines.some((line) => /claude: unavailable \(tool disabled in config\)/.test(line)));
+  });
+
+  it('preserves existing local settings when telemetry is enabled later', () => {
+    const root = scratch();
+    productionInstall(root, { sourceRoot: PKG });
+    const paths = projectPaths(root);
+    const before = readFileSync(claudeLocalFile(root));
+    writeFileSync(paths.config, JSON.stringify({
+      projectName: 'telemetry-later', telemetry: { claude: 'on' },
+    }));
+    const upgraded = productionUpgrade(root, { sourceRoot: PKG });
+    assert.deepEqual(readFileSync(claudeLocalFile(root)), before);
+    assert.ok(upgraded.actions.some((entry) => entry.item === '.claude/settings.local.json (tool telemetry)'
+      && /existing settings preserved; manual refresh required/.test(entry.action)));
   });
 
   it('uses canonical absolute identities without an execution fallback on either shell', () => {
@@ -519,6 +664,17 @@ describe('install', () => {
       (error) => /content mismatch/.test(String(error.stderr)),
     );
     assert.equal(existsSync(sentinel), false, 'changed runtime code was never imported');
+
+    const optional = spawnSync(manifest.automaticCommands.telemetry.claudePostToolUse, {
+      cwd: root,
+      shell: true,
+      input: JSON.stringify({ session_id: 'damaged', hook_event_name: 'PostToolUse', tool_name: 'Read' }),
+      encoding: 'utf8',
+    });
+    assert.equal(optional.status, 0, optional.stderr);
+    assert.equal(optional.stdout, '');
+    assert.equal(optional.stderr, '', 'best-effort integrity refusal does not become a recurring hook error');
+    assert.equal(existsSync(sentinel), false, 'best effort never imports damaged bytes');
 
     productionUpgrade(root, { sourceRoot: PKG });
     assert.equal(runtimeDigest(manifest.automatic.packageRoot), manifest.automatic.digest, 'upgrade restored the exact pinned path');
@@ -4646,6 +4802,195 @@ describe('the event log', () => {
     appendEvent(dir, { verb: 'skill', agentId: 'a', tool: 'Read', ms: 40 });
     const [agent] = liveAgents(dir).filter((entry) => entry.agentId === 'a');
     assert.equal(agent.bottleneck.tool, 'Grep');
+  });
+});
+
+describe('tool telemetry', () => {
+  it('collapses a raw PostToolUse stream into bounded privacy-safe evidence', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'telemetry', goal: 'Observe tool friction' });
+    const secret = 'never-retain-this-value';
+    const records = Array.from({ length: 1000 }, (_, index) => JSON.stringify({
+      session_id: 'session-private-identity',
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Read',
+      duration_ms: index % 2 === 0 ? 4 : 6,
+      transcript_path: `/private/${secret}`,
+      cwd: `/workspace/${secret}`,
+      tool_use_id: `call-${index}-${secret}`,
+      tool_input: { file_path: secret },
+      tool_response: { content: secret },
+    })).join('\n');
+
+    const result = ingestToolTelemetry(dir, {
+      format: 'claude-post-tool-use',
+      text: records,
+      now: new Date('2026-08-03T10:00:00.000Z').getTime(),
+    });
+    assert.deepEqual(result, { accepted: 1000, rejected: 0, aggregates: 1, overflowCalls: 0 });
+    const telemetry = readToolTelemetry(dir);
+    assert.equal(telemetry.records.length, 1);
+    assert.deepEqual(
+      {
+        source: telemetry.records[0].source,
+        actor: telemetry.records[0].actor,
+        tool: telemetry.records[0].tool,
+        calls: telemetry.records[0].calls,
+        timedCalls: telemetry.records[0].timedCalls,
+        totalMs: telemetry.records[0].totalMs,
+      },
+      {
+        source: 'claude-post-tool-use', actor: 'claude-code', tool: 'Read',
+        calls: 1000, timedCalls: 1000, totalMs: 5000,
+      },
+    );
+    assert.match(telemetry.records[0].agentId, /^claude-[a-f0-9]{10}$/);
+    assert.doesNotMatch(readFileSync(toolTelemetryFile(dir), 'utf8'), new RegExp(secret));
+    if (process.platform !== 'win32') {
+      assert.equal(lstatSync(toolTelemetryFile(dir)).mode & 0o777, 0o600, 'session-derived activity is private');
+    }
+
+    const agent = liveAgents(dir, { now: new Date('2026-08-03T10:00:01.000Z').getTime() })
+      .find((entry) => entry.agentId === telemetry.records[0].agentId);
+    assert.equal(agent.actor, 'claude-code');
+    assert.equal(agent.toolCalls, 1000);
+    assert.deepEqual(agent.bottleneck, { tool: 'Read', calls: 1000, avgMs: 5 });
+  });
+
+  it('separates sessions and tools while untimed calls still count', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'separate', goal: 'Keep aggregates separate' });
+    const text = [
+      { session_id: 'a', hook_event_name: 'PostToolUse', tool_name: 'Read', duration_ms: 10 },
+      { session_id: 'a', hook_event_name: 'PostToolUse', tool_name: 'Write' },
+      { session_id: 'b', hook_event_name: 'PostToolUse', tool_name: 'Read', duration_ms: 30 },
+      { session_id: 'b', hook_event_name: 'PreToolUse', tool_name: 'Read', duration_ms: 999 },
+      { nope: true },
+    ];
+    const result = ingestToolTelemetry(dir, { format: 'claude-post-tool-use', text: JSON.stringify(text) });
+    assert.deepEqual(result, { accepted: 3, rejected: 2, aggregates: 3, overflowCalls: 0 });
+    const telemetry = readToolTelemetry(dir);
+    assert.equal(telemetry.records.length, 3);
+    assert.equal(telemetry.records.find((record) => record.tool === 'Write').timedCalls, 0);
+    assert.equal(liveAgents(dir).reduce((sum, agent) => sum + agent.toolCalls, 0), 3);
+  });
+
+  it('caps aggregate cardinality and accounts for overflow without raw records', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'bounded', goal: 'Bound telemetry growth' });
+    appendEvent(dir, {
+      verb: 'claim',
+      agentId: 'telemetry-overflow',
+      actor: 'reviewed-worker',
+      object: 'security-sensitive-work',
+    });
+    const text = JSON.stringify(Array.from({ length: 260 }, (_, index) => ({
+      session_id: 'bounded-session',
+      hook_event_name: 'PostToolUse',
+      tool_name: `Tool-${index}`,
+      duration_ms: index,
+    })));
+    const result = ingestToolTelemetry(dir, { format: 'claude-post-tool-use', text });
+    assert.deepEqual(result, { accepted: 260, rejected: 0, aggregates: 256, overflowCalls: 4 });
+    const telemetry = readToolTelemetry(dir);
+    assert.equal(telemetry.records.length, 256);
+    assert.deepEqual(telemetry.overflow, { calls: 4, timedCalls: 4, totalMs: 1030 });
+    assert.equal(JSON.parse(readFileSync(toolTelemetryFile(dir), 'utf8')).raw, undefined);
+    const agents = liveAgents(dir);
+    assert.equal(agents.reduce((sum, agent) => sum + agent.toolCalls, 0), 260);
+    const collision = agents.find((agent) => agent.agentId === 'telemetry-overflow' && !agent.synthetic);
+    assert.equal(collision.actor, 'reviewed-worker');
+    assert.equal(collision.events, 1);
+    assert.equal(collision.object, 'security-sensitive-work');
+    const overflow = agents.find((agent) => agent.synthetic);
+    assert.equal(overflow.actor, 'unattributed-telemetry');
+    assert.equal(overflow.synthetic, true);
+    assert.equal(overflow.toolCalls, 4);
+    assert.deepEqual(overflow.bottleneck, { tool: '(overflow)', calls: 4, avgMs: 258 });
+    const oneRealAndOverflow = [agents.find((agent) => !agent.synthetic), overflow];
+    assert.equal(activitySummary(oneRealAndOverflow).active, 1, 'unattributed evidence does not fabricate an agent');
+    assert.equal(activeAgentCount(oneRealAndOverflow), 1, 'the observatory excludes overflow from its agent count');
+    assert.equal(activitySummary(agents).active, 3, 'the synthetic row never replaces a real colliding agent');
+    assert.equal(activeAgentCount(agents), 3, 'the observatory retains a real colliding agent');
+  });
+
+  it('rejects line-spoofing tool names and treats impossible durations as untimed', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'inert', goal: 'Keep output inert' });
+    for (const separator of ['\u2028', '\u2029']) {
+      assert.throws(
+        () => ingestToolTelemetry(dir, {
+          format: 'claude-post-tool-use',
+          text: JSON.stringify({
+            session_id: 'inert-session', hook_event_name: 'PostToolUse', tool_name: `Read${separator}forged`,
+          }),
+        }),
+        /no valid Claude PostToolUse records/,
+      );
+    }
+    ingestToolTelemetry(dir, {
+      format: 'claude-post-tool-use',
+      text: JSON.stringify([
+        { session_id: 'inert-session', hook_event_name: 'PostToolUse', tool_name: 'Read', duration_ms: 1e308 },
+        { session_id: 'inert-session', hook_event_name: 'PostToolUse', tool_name: 'Read', duration_ms: MAX_TOOL_DURATION_MS + 1 },
+      ]),
+    });
+    const record = readToolTelemetry(dir).records[0];
+    assert.deepEqual({ calls: record.calls, timedCalls: record.timedCalls, totalMs: record.totalMs }, {
+      calls: 2, timedCalls: 0, totalMs: 0,
+    });
+    assert.doesNotMatch(readFileSync(toolTelemetryFile(dir), 'utf8'), /null|Infinity/);
+  });
+
+  it('refuses unknown formats, empty native streams, and linked source files', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'refuse', goal: 'Refuse ambiguous input' });
+    assert.throws(
+      () => ingestToolTelemetry(dir, { format: 'invented', text: '{}' }),
+      /unknown telemetry format.*claude-post-tool-use/,
+    );
+    assert.throws(
+      () => ingestToolTelemetry(dir, { format: 'claude-post-tool-use', text: '{"event":"other"}' }),
+      /no valid Claude PostToolUse records/,
+    );
+    const source = join(root, 'native.json');
+    const linked = join(root, 'linked.json');
+    writeFileSync(source, '{}');
+    symlinkSync(source, linked);
+    assert.throws(() => readTelemetrySource(linked), /regular file, not a link/);
+
+    const outside = join(root, 'outside-aggregate.json');
+    writeFileSync(outside, '{"owner":"bytes"}\n');
+    symlinkSync(outside, toolTelemetryFile(dir));
+    assert.throws(
+      () => ingestToolTelemetry(dir, {
+        format: 'claude-post-tool-use',
+        text: JSON.stringify({ session_id: 'x', hook_event_name: 'PostToolUse', tool_name: 'Read' }),
+      }),
+      /symbolic link|safe path|link/i,
+    );
+    assert.equal(readFileSync(outside, 'utf8'), '{"owner":"bytes"}\n');
+  });
+
+  it('ingests an explicit native file through the public CLI', () => {
+    const root = scratch();
+    productionInstall(root, { sourceRoot: PKG });
+    const { runId, dir } = createRun(projectPaths(root), { slug: 'cli-telemetry', goal: 'Use the adapter' });
+    const source = join(root, 'post-tool-use.json');
+    writeFileSync(source, JSON.stringify({
+      session_id: 'cli-session', hook_event_name: 'PostToolUse', tool_name: 'Bash', duration_ms: 12,
+    }));
+    const printed = execFileSync(process.execPath, [
+      join(PKG, 'bin', 'plumb.mjs'), 'event', 'ingest', '--run', runId,
+      '--from', source, '--format', 'claude-post-tool-use',
+    ], { cwd: root, encoding: 'utf8' });
+    assert.match(printed, /1 accepted, 0 rejected, 1 aggregate/);
+    assert.equal(readToolTelemetry(dir).records[0].tool, 'Bash');
   });
 });
 

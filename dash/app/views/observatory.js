@@ -12,6 +12,10 @@ export function observatoryRows(project) {
     );
 }
 
+export function activeAgentCount(rows) {
+  return rows.filter((row) => !row.synthetic && !row.finished).length;
+}
+
 function duration(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return 'not recorded';
   if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
@@ -40,23 +44,26 @@ export function ObservatoryView({ project }) {
   return html`<div class="stack">
     <${Card}
       title="Agent observatory"
-      actions=${html`<span class="tiny muted">${plural(rows.filter((row) => !row.finished).length, 'active agent', 'active agents')}</span>`}
+      actions=${html`<span class="tiny muted">${plural(activeAgentCount(rows), 'active agent', 'active agents')}</span>`}
       flush=${true}
     >
       <div class="table-wrap">
         <table class="data observatory-table">
           <thead>
-            <tr><th>Health</th><th>Agent</th><th>Run and goal</th><th>Current work</th><th>Elapsed</th><th>Events</th><th>Tokens</th><th>Cost</th><th>Slowest tool</th><th>Last event</th></tr>
+            <tr><th>Health</th><th>Agent</th><th>Run and goal</th><th>Current work</th><th>Elapsed</th><th>Events</th><th>Tools</th><th>Tokens</th><th>Cost</th><th>Slowest tool</th><th>Last event</th></tr>
           </thead>
           <tbody>
             ${rows.map(
-              (row) => html`<tr key=${`${row.runId}:${row.agentId}`}>
-                <td><span class="health-icon" title=${row.health}>${row.icon}</span></td>
+              (row) => html`<tr key=${`${row.runId}:${row.synthetic ? 'synthetic' : 'agent'}:${row.agentId}`}>
+                <td>${row.synthetic
+                  ? html`<span class="health-icon" title="unattributed overflow, not an agent">∑</span>`
+                  : html`<span class="health-icon" title=${row.health}>${row.icon}</span>`}</td>
                 <td><div class="mono">${row.agentId}</div><div class="tiny muted">${row.actor}</div></td>
                 <td><div class="mono">${row.runId}</div><div class="tiny muted">${row.goal || 'goal not recorded'}</div></td>
                 <td>${row.object || html`<span class="muted">not recorded</span>`}<div class="tiny muted">${row.verb || ''}</div></td>
                 <td class="mono tiny">${duration(row.elapsedMs)}</td>
                 <td class="mono tiny">${row.events}</td>
+                <td class="mono tiny">${row.toolCalls || 'not recorded'}</td>
                 <td class="mono tiny">${tokens(row.tokens)}</td>
                 <td class="mono tiny">${row.costRecorded ? `$${row.costUsd.toFixed(2)}` : 'not recorded'}</td>
                 <td class="tiny">${row.bottleneck ? `${row.bottleneck.tool} · ${row.bottleneck.avgMs}ms avg` : html`<span class="muted">not recorded</span>`}</td>
@@ -67,7 +74,9 @@ export function ObservatoryView({ project }) {
         </table>
       </div>
       <p class="tiny muted observatory-note">
-        Health is computed by the same <code>liveAgents()</code> fold used by <code>plumb hud</code>. Missing telemetry stays “not recorded”.
+        Health is computed by the same <code>liveAgents()</code> fold used by <code>plumb hud</code>.
+        Tool totals and bottlenecks come from bounded <code>tool-telemetry.json</code> aggregates, never agent narration.
+        Missing telemetry stays “not recorded”.
       </p>
     <//>
   </div>`;
