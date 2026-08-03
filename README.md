@@ -158,6 +158,23 @@ continues; **A1** parks one thread and keeps every independent thread moving;
 and carries a recommendation — an escalation without one just moves your work
 onto the owner.
 
+## One-page run summaries
+
+```bash
+plumb summary 20260730-export-fix
+plumb summary 20260730-export-fix --since "2026-07-30 23:00:00"
+plumb summary 20260730-export-fix --json
+```
+
+The summary starts with the outcome, then covers finished work, commits and
+files, verification, durable findings, decisions, lessons, owner attention,
+remaining work, and cost. Empty sections say `none recorded`; a ledger without
+recorded cost says `unrecorded`. It is assembled without a model call, and every
+rendered line names the run file that supports it. A time-filtered page says
+which window it represents and never filters out owner attention that remains
+open. The JSON form is the same versioned model served to the dashboard and
+reserved for notification delivery.
+
 ## The dashboard
 
 ```bash
@@ -309,7 +326,8 @@ doctor` reports when updates are available.
 | `plumb check [--gates]` | verify the surface; optionally run your gates |
 | `plumb doctor` | environment, tool wiring, switches, unfinished runs |
 | `plumb status` | runs, spend, anything awaiting you |
-| `plumb run new\|show\|gate` | manage run directories |
+| `plumb run new\|show\|gate\|close` | manage and prove run directories |
+| `plumb summary <runId> [--json] [--since <stamp>]` | one evidence-derived page for a run |
 | `plumb watch <runId> -- <cmd>` | supervise an unattended run until it is done |
 | `plumb service install\|list\|uninstall` | keep a run supervised across reboots |
 | `plumb dash` | the dashboard |

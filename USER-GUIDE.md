@@ -239,6 +239,28 @@ The test of a good checkpoint: **a brand-new session with zero conversation
 history can continue from this file alone.** That stranger is who will arrive,
 because every relaunch is a cold start.
 
+### Read the whole run in one page
+
+The run files stay the evidence, but you do not have to read them one by one:
+
+```bash
+plumb summary 20260730-csv-column-order
+plumb summary 20260730-csv-column-order --since "2026-07-30 22:00:00"
+plumb summary 20260730-csv-column-order --json
+```
+
+The outcome comes first. Finished work, the Git diff and commits, gates,
+durable findings, decisions, lessons, open attention, remaining work, and cost
+follow in fixed sections. A missing section is shown as `none recorded`, and
+missing cost is `unrecorded`, never zero. Every text line ends with its source
+file. `--since` filters timestamped records and commits after that valid local
+timestamp and prints the window on the page. Open attention remains a current
+snapshot even when it predates the window—it still needs you. The checkpoint
+has no per-item timestamps, so its finished and remaining lists also stay
+visible as a clearly labeled current snapshot. The JSON shape is what the
+dashboard reads and what notifications can reuse without another summary
+implementation.
+
 ---
 
 ## 6. Running overnight, or for days
@@ -570,7 +592,8 @@ files and the rules are read from disk.
 | `plumb check [--gates]` | verify the surface; optionally run gates |
 | `plumb doctor` | environment, wiring, switches, unfinished runs |
 | `plumb status` | runs, spend, anything awaiting you |
-| `plumb run new\|show\|gate` | manage runs |
+| `plumb run new\|show\|gate\|close` | manage and prove runs |
+| `plumb summary <runId> [--json] [--since <stamp>]` | one evidence-derived run page |
 | `plumb hud [--line\|--watch]` | show the live terminal observatory |
 | `plumb status-line` | render the row installed into Claude Code |
 | `plumb watch <runId> -- <cmd>` | supervise an unattended run |

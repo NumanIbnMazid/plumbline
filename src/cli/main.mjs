@@ -36,6 +36,7 @@ import { PROMISE, loop, persistenceOf } from '../lib/loop.mjs';
 import { createWorktree, listWorktrees, removeWorktree, stashRisk } from '../lib/worktree.mjs';
 import { evictionCount, pending, queueAdd, queueRun, readQueue } from '../lib/queue.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
+import { buildSessionSummary, renderSessionSummary } from '../lib/session-summary.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
 import { answerAttention, answeredEntries, authorityCheck } from '../lib/authority.mjs';
@@ -71,6 +72,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb run show <runId>
   plumb run close <runId> [--incomplete --reason "..."] [--recorded]
                              prove the backlog is empty and the gates pass, then close
+  plumb summary <runId> [--json] [--since "YYYY-MM-DD HH:MM:SS"]
+                             one evidence-derived page for this run
   plumb run mode <runId> [M0|M1|M2]
                              what this mode enforces, or change it
   plumb run lesson <runId> --note "..." [--why "..."]
@@ -159,6 +162,8 @@ export async function main(argv) {
       return cmdStatus(paths, config);
     case 'run':
       return cmdRun(paths, config, rest);
+    case 'summary':
+      return cmdSummary(paths, rest);
     case 'plan':
       return cmdPlan(paths, config, rest);
     case 'claim':
@@ -504,6 +509,18 @@ function cmdRun(paths, config, rest) {
     return 0;
   }
   throw new Error('usage: plumb run new|show|mode|gate|close|lesson ...');
+}
+
+async function cmdSummary(paths, rest) {
+  const since = flag(rest, '--since');
+  if (rest.includes('--since') && since === undefined) {
+    throw new Error('usage: plumb summary <runId> [--json] [--since "YYYY-MM-DD HH:MM:SS"]');
+  }
+  const runId = rest.find((arg, index) => !arg.startsWith('--') && rest[index - 1] !== '--since');
+  if (!runId) throw new Error('usage: plumb summary <runId> [--json] [--since "YYYY-MM-DD HH:MM:SS"]');
+  const summary = await buildSessionSummary(paths, runId, { since: since ?? '' });
+  out(rest.includes('--json') ? JSON.stringify(summary, null, 2) : renderSessionSummary(summary));
+  return 0;
 }
 
 /**

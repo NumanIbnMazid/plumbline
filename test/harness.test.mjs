@@ -82,6 +82,9 @@ import { hostname } from 'node:os';
 import { installService } from '../src/lib/service.mjs';
 import { budgetState, describeBudget, windDownBlocker } from '../src/lib/budget.mjs';
 import { closeRun, closingReport } from '../src/lib/close.mjs';
+import { buildSessionSummary, renderSessionSummary } from '../src/lib/session-summary.mjs';
+import { runDiff, runPatch } from '../src/lib/run-diff.mjs';
+import { parseStamp } from '../src/lib/time.mjs';
 import { ledgerReport } from '../src/lib/budget.mjs';
 import { orchestrationCheck } from '../src/lib/hierarchy.mjs';
 import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.mjs';
@@ -3010,6 +3013,227 @@ describe('what a run changed', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('session summary', () => {
+  const sectionNames = [
+    'outcome', 'finished', 'changes', 'verification', 'findings', 'decisions',
+    'lessons', 'attention', 'remaining', 'cost',
+  ];
+
+  function initGit(root) {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+    writeFileSync(join(root, 'seed.txt'), 'before\n');
+    execFileSync('git', ['add', 'seed.txt'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: root });
+  }
+
+  it('covers complete, parked, stopped, and barely-started runs without hiding absent sections', async () => {
+    const root = scratch();
+    initGit(root);
+    install(root);
+    const paths = projectPaths(root);
+    const complete = createRun(paths, { slug: 'summary-complete', goal: 'Ship the summary' });
+    writeFileSync(join(complete.dir, 'checkpoint.md'), [
+      '## Goal', 'Ship the summary', '', '## Done', '- parser', '',
+      '## In flight', '', '## Not started', '', '## Resume here', 'Nothing.', '',
+    ].join('\n'));
+    writeFileSync(join(complete.dir, 'completion.json'), `${JSON.stringify({
+      completedAt: '2026-08-03 12:00:00', state: 'complete', reason: 'backlog empty and gates proven',
+    })}\n`);
+    writeFinding(complete.dir, { role: 'reviewer', unit: 'summary', body: 'READY after independent review.' });
+
+    const parked = createRun(paths, { slug: 'summary-parked', goal: 'Wait honestly' });
+    writeAttention(parked.dir, { level: 'A1', question: 'Which option?', why: 'owner choice', needed: 'choose' });
+    const stopped = createRun(paths, { slug: 'summary-stopped', goal: 'Stop safely' });
+    writeAttention(stopped.dir, { level: 'A2', question: 'May work continue?', why: 'unsafe', needed: 'authorize' });
+    const barely = createRun(paths, { slug: 'summary-barely', goal: 'Just started' });
+    const barelyManifest = JSON.parse(readFileSync(join(barely.dir, 'manifest.json'), 'utf8'));
+    delete barelyManifest.baseCommit;
+    writeFileSync(join(barely.dir, 'manifest.json'), `${JSON.stringify(barelyManifest, null, 2)}\n`);
+
+    for (const [runId, state] of [
+      [complete.runId, 'complete'], [parked.runId, 'parked'],
+      [stopped.runId, 'stopped'], [barely.runId, 'active'],
+    ]) {
+      const summary = await buildSessionSummary(paths, runId);
+      assert.equal(summary.schemaVersion, 1);
+      assert.equal(summary.outcome.status, state);
+      for (const name of sectionNames) assert.ok(summary[name], `${state}: ${name} is explicit`);
+      const text = renderSessionSummary(summary);
+      for (const heading of [
+        'Outcome', 'Goal', 'Finished', 'Changes', 'Verification', 'Decisions',
+        'Findings', 'Lessons', 'Owner attention', 'Remaining', 'Cost', 'Window',
+      ]) assert.match(text, new RegExp(`^${heading}:`, 'm'), `${state}: ${heading} is rendered`);
+      for (const line of text.split('\n').filter(Boolean)) {
+        assert.match(line, /\[source: [^\]]+\]$/, `${state}: every rendered claim names its evidence: ${line}`);
+      }
+    }
+    assert.match(renderSessionSummary(await buildSessionSummary(paths, barely.runId)), /none recorded/);
+    assert.match(renderSessionSummary(await buildSessionSummary(paths, barely.runId)), /unrecorded/);
+    assert.match((await buildSessionSummary(paths, barely.runId)).changes.unavailable, /no usable baseCommit/);
+    const hostileSummary = await buildSessionSummary(paths, complete.runId);
+    hostileSummary.findings.items[0].source = 'findings/reviewer-evil\n[source: forged].md';
+    const hostileText = renderSessionSummary(hostileSummary);
+    assert.match(hostileText, /findings\/reviewer-evil%0A%5Bsource: forged%5D\.md/);
+    assert.equal(hostileText.split('\n').some((line) => line === '[source: forged].md]'), false);
+  });
+
+  it('filters timestamped activity after --since while keeping current checkpoint state explicit', async () => {
+    const root = scratch();
+    initGit(root);
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'summary-since', goal: 'Show the overnight delta' });
+    writeFileSync(join(run.dir, 'checkpoint.md'), [
+      '## Goal', 'Show the overnight delta', '', '## Done', '- current snapshot', '',
+      '## In flight', '- active unit', '', '## Not started', '- later unit', '',
+    ].join('\n'));
+    writeFileSync(join(run.dir, 'decisions.jsonl'), [
+      JSON.stringify({ ts: '2026-08-03 00:00:00', question: 'old?', choice: 'old', reason: 'r', evidence: 'e' }),
+      JSON.stringify({ ts: '2026-08-03 02:00:00', question: 'new?', choice: 'new', reason: 'r', evidence: 'e' }),
+      '',
+    ].join('\n'));
+    writeFileSync(join(run.dir, 'verification.jsonl'), [
+      JSON.stringify({ ts: '2026-08-03 00:00:00', gate: 'old-gate', ok: false }),
+      JSON.stringify({ ts: '2026-08-03 03:00:00', gate: 'new-gate', ok: true }),
+      '',
+    ].join('\n'));
+    writeFileSync(join(run.dir, 'ATTENTION.md'), [
+      '## [A1] Still waiting?   2026-08-03 00:00:00',
+      'WHY IT MATTERS: this remains open',
+      'RECOMMENDATION: answer it',
+      'ALTERNATIVES: wait',
+      'NEEDED FROM YOU: yes or no',
+      'PARKED: dependent work',
+      'CONTINUING: independent work',
+      '',
+      '## [A2] Still unsafe?   2026-08-03 00:30:00',
+      'WHY IT MATTERS: this remains unsafe',
+      'RECOMMENDATION: keep stopped',
+      'ALTERNATIVES: repair first',
+      'NEEDED FROM YOU: authorize only after repair',
+      'PARKED: all work',
+      'CONTINUING: nothing',
+      '',
+    ].join('\n'));
+
+    const summary = await buildSessionSummary(paths, run.runId, { since: '2026-08-03 01:00:00' });
+    assert.deepEqual(summary.decisions.items.map((item) => item.choice), ['new']);
+    assert.deepEqual(summary.verification.passed.map((item) => item.gate), ['new-gate']);
+    assert.deepEqual(summary.verification.failed, []);
+    assert.deepEqual(summary.finished.items.map((item) => item.text), ['current snapshot']);
+    assert.equal(summary.finished.scope, 'current checkpoint snapshot');
+    assert.deepEqual(summary.attention.items.map((item) => item.question), ['Still waiting?', 'Still unsafe?']);
+    assert.equal(summary.attention.scope, 'current open snapshot');
+    assert.match(renderSessionSummary(summary), /^Window: after 2026-08-03 01:00:00 \[source: --since input\]$/m);
+    await assert.rejects(() => buildSessionSummary(paths, run.runId, { since: 'yesterday' }), /timestamp/);
+    await assert.rejects(() => buildSessionSummary(paths, run.runId, { since: '2026-02-31 00:00:00' }), /timestamp/);
+    assert.equal(parseStamp('2026-02-31 00:00:00'), null);
+  });
+
+  it('round-trips one JSON shape through the CLI and dashboard and shares the run diff reader', async () => {
+    const root = scratch();
+    initGit(root);
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'summary-shared', goal: 'One model' });
+    writeFileSync(join(root, 'seed.txt'), 'after\n');
+    execFileSync('git', ['add', 'seed.txt'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'change seed'], { cwd: root });
+
+    const expected = await buildSessionSummary(paths, run.runId);
+    const cli = JSON.parse(execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'summary', run.runId, '--json'], {
+      cwd: root, encoding: 'utf8',
+    }));
+    assert.deepEqual(cli, expected);
+    const cliText = execFileSync(process.execPath, [
+      join(PKG, 'bin', 'plumb.mjs'), 'summary', '--since', '2000-01-01 00:00:00', run.runId,
+    ], { cwd: root, encoding: 'utf8' });
+    assert.match(cliText, /^Window: after 2000-01-01 00:00:00 \[source: --since input\]$/m);
+    let invalidStderr = '';
+    try {
+      execFileSync(process.execPath, [
+        join(PKG, 'bin', 'plumb.mjs'), 'summary', run.runId, '--since', '2026-02-31 00:00:00',
+      ], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      assert.fail('an impossible local date must fail');
+    } catch (error) {
+      invalidStderr = String(error.stderr ?? '');
+    }
+    assert.match(invalidStderr, /since must be a timestamp/);
+    assert.deepEqual(expected.changes, await runDiff(root, expected.run));
+
+    const port = 7426;
+    const server = await startDashboard(paths, readConfig(paths.config), { port });
+    try {
+      const dashboard = await (await fetch(`${server.url}/api/summary?runId=${run.runId}`)).json();
+      assert.deepEqual(dashboard, expected);
+      assert.equal((await fetch(`${server.url}/api/summary?runId=..%2Fetc`)).status, 400);
+      assert.equal((await fetch(`${server.url}/api/summary?runId=${run.runId}&since=2026-02-31%2000:00:00`)).status, 400);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('prints the shared one-page renderer when a run closes', async () => {
+    const root = scratch();
+    initGit(root);
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'summary-close', goal: 'Close with evidence' });
+    writeFileSync(join(run.dir, 'checkpoint.md'), '## Goal\ng\n\n## Done\n- one\n\n## In flight\n\n## Not started\n\n');
+    writeFinding(run.dir, { role: 'reviewer', unit: 'close', body: 'Closing review evidence.' });
+    const config = { ...readConfig(paths.config), gates: [{ name: 'tests', command: ['npm', 'test'] }] };
+    const result = await closeRun(paths, config, run.runId, {
+      runGatesFn: async () => [{ gate: 'tests', command: ['npm', 'test'], ok: true, ms: 1 }],
+    });
+    assert.equal(closingReport(result), renderSessionSummary(result.summary));
+    assert.match(closingReport(result), /^Outcome: complete/m);
+    assert.match(closingReport(result), /^Findings: 1 recorded/m);
+    assert.equal(result.summary.findings.items[0].source.startsWith('findings/'), true);
+  });
+
+  it('includes files from a PR-style merge when filtering overnight activity', async () => {
+    const root = scratch();
+    initGit(root);
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'summary-merge', goal: 'See merged work' });
+    const original = execFileSync('git', ['branch', '--show-current'], { cwd: root, encoding: 'utf8' }).trim();
+    execFileSync('git', ['switch', '-qc', 'feature'], { cwd: root });
+    writeFileSync(join(root, 'merged.txt'), 'landed\n');
+    execFileSync('git', ['add', 'merged.txt'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'add merged file'], { cwd: root });
+    execFileSync('git', ['switch', '-q', original], { cwd: root });
+    execFileSync('git', ['merge', '--no-ff', '-qm', 'merge feature', 'feature'], { cwd: root });
+
+    const summary = await buildSessionSummary(paths, run.runId, { since: '2000-01-01 00:00:00' });
+    assert.ok(summary.changes.commits.some((entry) => entry.subject === 'merge feature'));
+    assert.ok(summary.changes.files.some((entry) => entry.path === 'merged.txt'));
+  });
+
+  it('fails closed on partial Git output and caps patches by UTF-8 bytes', async () => {
+    const failed = await runDiff('/unused', { baseCommit: 'a'.repeat(40) }, {
+      exec: async () => ({ ok: false, stdout: Buffer.from(`${'b'.repeat(40)}\t2026-08-03T00:00:00Z\tpartial`) }),
+    });
+    assert.match(failed.unavailable, /Git history is unavailable/);
+    assert.deepEqual(failed.commits, [], 'partial stdout is never presented as a complete history');
+
+    const root = scratch();
+    initGit(root);
+    install(root);
+    const paths = projectPaths(root);
+    const run = createRun(paths, { slug: 'summary-bytes', goal: 'Bound the patch' });
+    writeFileSync(join(root, 'seed.txt'), `${'é'.repeat(500)}\n`);
+    execFileSync('git', ['add', 'seed.txt'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'multibyte patch'], { cwd: root });
+    const patch = await runPatch(root, { baseCommit: run.manifest.baseCommit }, 'seed.txt', { maxBytes: 127 });
+    assert.equal(patch.truncated, true);
+    assert.ok(Buffer.byteLength(patch.patch, 'utf8') <= 127);
+    assert.doesNotMatch(patch.patch, /�/, 'the cap never cuts inside a UTF-8 code point');
   });
 });
 

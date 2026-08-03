@@ -33,7 +33,11 @@ All plain files — any tool, or a person with a text editor, can read and resum
 - `plumb run new` writes `manifest.json`, a starter `checkpoint.md`, the first `journal.md` line, and empty `budget.jsonl` / `verification.jsonl` files.
 - `plumb watch` appends to `journal.md` for its own two events (clean exit, waiting out a usage limit) and writes `ATTENTION.md` entries when it gives up — see [How resume works](#how-resume-works-end-to-end).
 - `plumb run gate <runId>` appends one line per gate result to `verification.jsonl`. Note that `plumb check --gates` runs the same gates but does **not** write to any run's ledger — it's a project-wide check, not tied to a run.
-- Nothing in the CLI writes `budget.jsonl` entries, `checkpoint.md` updates, or `completion.json`. Those are the contract the agent fulfills while doing the work, per `.plumbline/core/50-runs-and-resume.md` and `40-budget.md` — `completion.json`'s presence is what flips a run's state to `complete` in `plumb status`, `plumb run show`, and the dashboard, and nothing creates it automatically.
+- `plumb spend` appends attributed `budget.jsonl` entries. The agent still owns
+  checkpoint updates because it knows the work state. `plumb run close` is the
+  only supported completion writer: it refuses open work, runs or validates
+  recent gate evidence, writes `completion.json`, clears the heartbeat, and
+  releases the supervisor lock.
 
 ## The checkpoint contract
 
@@ -72,6 +76,33 @@ The test of a good checkpoint: a brand-new session with zero conversation histor
 `plumb status` and the session digest derive progress (for example `3 done / 4 left`) by counting list items under the `Done`, `In flight`, and `Not started` headings; a placeholder line like `(fill in during planning)` doesn't count.
 
 Three durability rules make the checkpoint trustworthy rather than aspirational: a unit's changes are committed the moment its gate passes, never held only in context across a unit boundary; workers write their conclusions to files before returning, so a parent's death doesn't orphan their findings; and no unit is ever half-landed — either its gate passed and it's committed, or the checkpoint says exactly what state it's in.
+
+## One-page session summary
+
+```bash
+plumb summary 20260730-export-fix
+plumb summary 20260730-export-fix --since "2026-07-30 23:00:00"
+plumb summary 20260730-export-fix --json
+```
+
+This assembles one outcome-first model from the run directory and its recorded
+`manifest.json` Git baseline. It always includes finished work, changed files
+and commits, passing and failing gates, durable findings, decisions, lessons,
+open owner attention, remaining work, and cost. Empty sections remain present
+and unknown cost remains `unrecorded`. Text output names a source on every line;
+JSON uses the same versioned shape as `/api/summary` in the local dashboard, so
+later notification transports do not invent a competing summary.
+
+`--since` accepts a real Plumbline local `YYYY-MM-DD HH:MM:SS` stamp; impossible
+calendar values and local clock gaps are rejected rather than normalized.
+Timestamped JSONL records, finding mtimes, and Git commits are filtered, and the
+text page prints the active window. Open attention is never filtered because it
+is already the current unresolved queue. Checkpoint bullets have no honest
+per-item timestamp, so finished and remaining sections remain the current
+checkpoint snapshot and say so instead of inventing dates.
+
+Runs created before `baseCommit` was recorded report Git changes unavailable.
+They never substitute the current dirty tree and call it run-owned work.
 
 ## Operating modes
 
@@ -215,5 +246,7 @@ It is an explicit command and never something `init` does, because installing a 
 ```bash
 plumb run show 20260730-export-fix   # the full run object as JSON: progress, budget, attention, gates
 plumb run gate 20260730-export-fix   # run configured gates and record results into this run's verification.jsonl
+plumb run close 20260730-export-fix  # prove, close, and print the shared session summary
+plumb summary 20260730-export-fix    # read the same evidence-derived page without closing
 plumb status                         # every run's state, progress, spend, and anything awaiting you
 ```
