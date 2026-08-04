@@ -36,6 +36,31 @@ export function stopGuard(paths, config) {
     if (blocker) return { block: true, runId: run.runId, message: blocker.message };
   }
 
+  // A checkpoint far past its mode's limit is a contradiction the run recorded
+  // about itself: the mode says progress is durable within N minutes, the file
+  // says it is not, and an interruption right now loses everything since.
+  //
+  // Deliberately generous — 8x, not 1x. Blocking at the limit would fire during
+  // ordinary work, and a guard that interrupts normal work gets silenced within
+  // a week; this fires only for a run nobody is checkpointing at all. Measured
+  // against the case that motivated it: a run went 6013 minutes against a 30
+  // minute limit, 200x over, while every other signal looked healthy.
+  for (const run of listRuns(paths)) {
+    if (run.state === 'complete' || run.state === 'stopped') continue;
+    const { ageMinutes, limitMinutes, stale } = run.checkpoint ?? {};
+    if (!stale || !Number.isFinite(ageMinutes) || !Number.isFinite(limitMinutes)) continue;
+    if (limitMinutes <= 0 || ageMinutes < limitMinutes * 8) continue;
+    return {
+      block: true,
+      runId: run.runId,
+      message:
+        `${run.runId} has a checkpoint ${ageMinutes}m old and its mode allows ${limitMinutes}m. ` +
+        'Everything since it was written is lost if this session is interrupted.\n' +
+        `Write down where the work actually stands, then finish:\n` +
+        `  ${join(run.dir, 'checkpoint.md')}`,
+    };
+  }
+
   for (const run of listRuns(paths)) {
     const completionFile = join(run.dir, 'completion.json');
     if (!existsSync(completionFile)) continue;

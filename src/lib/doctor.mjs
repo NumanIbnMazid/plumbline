@@ -136,6 +136,29 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
   telemetryLines.push('supported ingest formats: claude-post-tool-use');
   sections.push({ title: 'Tool telemetry', lines: telemetryLines });
 
+  // Enforcement is one of the four things Plumbline claims to supply, and it is
+  // the only one that can be entirely absent while every other signal looks
+  // healthy. Two independent switches have to be on for the completion guard to
+  // ever run, both default to nothing, and until now both were reported as
+  // passive lines in a section rather than as findings — so a project could sit
+  // for weeks with a green-looking doctor and no enforcement whatsoever. That
+  // is precisely the failure an owner cannot be expected to notice.
+  const stopWired = hooks.some((hook) => hook.name === 'Stop' && hook.ours);
+  if (config.guard === 'on' && !stopWired) {
+    findings.push({
+      level: 'warn',
+      what: 'the completion guard is on but the Stop hook is not wired, so nothing enforces it',
+      fix: 'run "plumb init" — if it reports .claude settings as degraded it preserved yours and skipped the hook, so add it by hand',
+    });
+  }
+  if (config.guard !== 'on' && config.mode === 'agentic') {
+    findings.push({
+      level: 'warn',
+      what: 'agentic mode promises unproven work cannot be finished, but the completion guard is off',
+      fix: 'set "guard": "on" in plumbline.config.json, then make sure the Stop hook is wired',
+    });
+  }
+
   const tiers = tierStatus(config);
   if (tiers.unmapped.length > 0) {
     findings.push({
