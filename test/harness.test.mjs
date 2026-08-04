@@ -101,7 +101,8 @@ import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.
 import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation.mjs';
 import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
-import { taskCompletedGuard, teammateIdleGuard } from '../src/lib/hooks.mjs';
+import { taskCompletedGuard, teammateIdleGuard, wiredHooks } from '../src/lib/hooks.mjs';
+import { applyWirePlan, planWire } from '../src/lib/wire.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
 import { createWorktree, removeWorktree, stashRisk } from '../src/lib/worktree.mjs';
@@ -2102,6 +2103,145 @@ const timer = setInterval(() => {
     assert.equal(shared.statusLine.command, legacy.automaticCommands.statusLine);
     assert.equal(shared.hooks.SessionStart[0].hooks[0].command, legacy.automaticCommands.claudeContext);
     assert.equal(readOwnershipState(root).source, 'private');
+  });
+
+  it('wires settings that already exist, preserving what the owner put there', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'repair' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    // The state every project reaches the moment the tool grants a permission
+    // before Plumbline is installed. Creation-only wiring skips it silently.
+    writeFileSync(claudeLocalFile(root), `${JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } }, null, 2)}\n`);
+    install(root);
+    assert.equal(automaticWiringHealth(root).claude.injected, false, 'init must not have wired it');
+
+    const config = readConfig(projectPaths(root).config);
+    const { plans } = planWire(root, config, { tool: 'claude' });
+    const [plan] = plans;
+    assert.equal(plan.changed, true);
+    assert.equal(plan.exists, true);
+    applyWirePlan(root, plan);
+
+    const health = automaticWiringHealth(root).claude;
+    assert.equal(health.healthy, true, health.state);
+    const settings = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    assert.deepEqual(settings.permissions, { allow: ['Bash(npm test)'] }, 'owner keys must survive the merge');
+
+    const again = planWire(root, config, { tool: 'claude' }).plans[0];
+    assert.equal(again.changed, false, 'wiring twice must not keep rewriting the file');
+  });
+
+  it('replaces its own stale hook rather than injecting the digest twice', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'stale' }));
+    install(root);
+    const settings = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    // A command from an earlier identity: still Plumbline's, no longer current.
+    settings.hooks.SessionStart[0].hooks[0].command = `/*${'PLUMBLINE_RUNTIME_SHA256'}*/ stale-identity context`;
+    writeFileSync(claudeLocalFile(root), `${JSON.stringify(settings, null, 2)}\n`);
+
+    const config = readConfig(projectPaths(root).config);
+    const plan = planWire(root, config, { tool: 'claude' }).plans[0];
+    applyWirePlan(root, plan);
+
+    const after = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    assert.equal(after.hooks.SessionStart.length, 1, 'the stale entry must be replaced, not appended to');
+    assert.doesNotMatch(after.hooks.SessionStart[0].hooks[0].command, /stale-identity/);
+  });
+
+  it('never takes a status line the owner configured', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'status-owner' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(claudeLocalFile(root), `${JSON.stringify({ statusLine: { type: 'command', command: 'my-own-bar' } }, null, 2)}\n`);
+    install(root);
+
+    const config = readConfig(projectPaths(root).config);
+    applyWirePlan(root, planWire(root, config, { tool: 'claude' }).plans[0]);
+
+    const after = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    assert.equal(after.statusLine.command, 'my-own-bar');
+    assert.equal(automaticWiringHealth(root).claude.healthy, true, 'the hook still lands');
+  });
+
+  it('refuses to rewrite settings it cannot parse', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'unparseable' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(claudeLocalFile(root), '{"permissions":');
+    install(root);
+
+    const config = readConfig(projectPaths(root).config);
+    const plan = planWire(root, config, { tool: 'claude' }).plans[0];
+    assert.match(plan.blocked ?? '', /not valid JSON/);
+    assert.equal(readFileSync(claudeLocalFile(root), 'utf8'), '{"permissions":', 'a file it will not parse is a file it must not touch');
+  });
+
+  it('reports a hook it did not write as injecting, and names the file it came from', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'owner-wired' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    // The exact shape that produced "hooks: none wired" while every session was
+    // in fact receiving the digest: an owner-written hook in the shared file.
+    writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({
+      hooks: {
+        SessionStart: [{ hooks: [{ type: 'command', command: 'node /elsewhere/bin/plumb.mjs context || plumb context' }] }],
+      },
+    }));
+    install(root);
+    rmSync(claudeLocalFile(root), { force: true });
+
+    const health = automaticWiringHealth(root).claude;
+    assert.equal(health.healthy, false, 'Plumbline did not write it, so it cannot authenticate it');
+    assert.equal(health.injected, true, 'the digest reaches the tool');
+    assert.equal(health.ours, false);
+    assert.equal(health.injectedFile, '.claude/settings.json');
+    assert.match(health.summary, /your own SessionStart hook in \.claude\/settings\.json/);
+
+    const hooks = wiredHooks(root);
+    assert.deepEqual(
+      hooks.filter((hook) => hook.name === 'SessionStart').map((hook) => hook.file),
+      ['.claude/settings.json'],
+      'doctor reported "none wired" because it read only the local file',
+    );
+  });
+
+  it('never calls its own hook somebody else\'s when wiring is degraded for another reason', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'ours-degraded' }));
+    install(root);
+    // Degrade something that has nothing to do with who wrote the SessionStart
+    // hook. The digest still arrives, from Plumbline's own command.
+    writeFileSync(join(root, '.claude', 'settings.json'), '{"hooks":');
+
+    const health = automaticWiringHealth(root).claude;
+    assert.equal(health.healthy, false);
+    assert.equal(health.injected, true);
+    assert.equal(health.ours, true, 'this is Plumbline\'s own command');
+    assert.doesNotMatch(health.summary, /your own/);
+    assert.match(health.summary, /still injects the digest, but the wiring is degraded/);
+  });
+
+  it('never recommends an action that cannot fix the condition it reports', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'honest-fix' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    mkdirSync(join(root, '.gemini'), { recursive: true });
+    // Settings that already exist are exactly the case `plumb init` refuses to
+    // touch, so recommending it is a loop the owner cannot escape.
+    writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({ owner: true }));
+    writeFileSync(join(root, '.gemini', 'settings.json'), JSON.stringify({ owner: true }));
+    install(root);
+    rmSync(claudeLocalFile(root), { force: true });
+
+    const paths = projectPaths(root);
+    const config = readConfig(paths.config);
+    const wiring = checkInstall(paths, config).findings.filter((finding) => /Claude Code|Gemini/.test(finding.what));
+    assert.ok(wiring.length > 0, 'the wiring findings under test must actually be raised');
+    for (const finding of wiring) {
+      assert.doesNotMatch(finding.fix, /run "plumb init"/, finding.what);
+      assert.match(finding.fix, /plumb wire/, finding.what);
+    }
   });
 
   it('reports SessionStart missing even when status line and every guard remain current', () => {

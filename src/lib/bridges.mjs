@@ -200,6 +200,104 @@ function eventEntries(settings, event) {
   return Array.isArray(settings?.hooks?.[event]) ? settings.hooks[event] : [];
 }
 
+/**
+ * Every command string under an event, whatever shape the entry has.
+ *
+ * `claudeHookCommand` is deliberately strict because it decides whether a hook
+ * is one Plumbline may overwrite. Detection has the opposite requirement: an
+ * owner who hand-wrote a hook, added a matcher, or listed two hooks in one
+ * entry still has an injected digest, and reporting that as "not wired" is the
+ * lie this function exists to stop.
+ */
+function everyHookCommand(settings, event) {
+  const commands = [];
+  for (const entry of eventEntries(settings, event)) {
+    const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
+    for (const hook of hooks) {
+      if (typeof hook?.command === 'string' && hook.command.trim()) commands.push(hook.command);
+    }
+  }
+  return commands;
+}
+
+/**
+ * Does this command invoke Plumbline's own session digest?
+ *
+ * Matched on intent, not on an exact string, because the point is to recognise
+ * a hook Plumbline did **not** write. It is never used to authorise
+ * overwriting one — `claudeHookCommand` and the ownership manifest do that.
+ */
+export function looksLikeDigestCommand(command) {
+  const text = String(command ?? '');
+  // Plumbline's own hook is a verified-runtime bootstrap, not a readable
+  // `plumb context` invocation, so the marker is the only literal it reliably
+  // carries. Missing this made a correctly wired project report as injecting
+  // nothing — the same class of falsehood as the defect being fixed.
+  if (text.includes(RUNTIME_VERIFY_MARKER)) return true;
+  if (!/\bplumb(?:\.mjs)?\b/.test(text)) return false;
+  return /(^|[\s'"])context([\s'"]|$)/.test(text);
+}
+
+/**
+ * Whether the session digest reaches this tool at all, and from where.
+ *
+ * `healthy` answers "did Plumbline wire this, and is the command current".
+ * `injected` answers "does the owner actually get governed". They are different
+ * questions and this project reported the first as if it were the second, in
+ * both directions: a hand-written hook in the shared settings file injected
+ * every session's digest while the report said `hooks: none wired`.
+ */
+function digestInjection(root, files, knownCommands = []) {
+  const known = new Set(knownCommands.filter((entry) => typeof entry === 'string' && entry));
+  let settingsExist = false;
+  let hit = null;
+  for (const relativePath of files) {
+    const settings = readJson(root, relativePath);
+    if (!settings.exists) continue;
+    settingsExist = true;
+    if (settings.invalid || hit) continue;
+    const found = everyHookCommand(settings.value, 'SessionStart').filter(looksLikeDigestCommand);
+    if (found.length > 0) {
+      hit = {
+        file: relativePath,
+        count: found.length,
+        // The runtime marker is written by Plumbline and nothing else, so a
+        // command carrying it is Plumbline's own even when it is a stale
+        // identity that no longer matches the current command set.
+        ours: found.some((command) => known.has(command) || command.includes(RUNTIME_VERIFY_MARKER)),
+      };
+    }
+  }
+  return {
+    injected: Boolean(hit),
+    file: hit?.file ?? null,
+    count: hit?.count ?? 0,
+    // Whether the injecting command is one Plumbline wrote. Health can be
+    // unhealthy for reasons that have nothing to do with who wrote the hook —
+    // a malformed shared file, a stale guard — and calling Plumbline's own
+    // hook "your own hook" in those cases would be a new falsehood in place of
+    // the one this change removes.
+    ours: Boolean(hit?.ours),
+    settingsExist,
+  };
+}
+
+export const CLAUDE_SETTINGS_FILES = ['.claude/settings.local.json', '.claude/settings.json'];
+export const GEMINI_SETTINGS_FILES = ['.gemini/settings.json'];
+
+/**
+ * The repair that actually fixes an unwired tool.
+ *
+ * One helper so no caller can drift into recommending an action that cannot
+ * work. `plumb init` is creation-only by design, so it is never the answer for
+ * a settings file that already exists — offering it was a dead end an owner
+ * could follow forever without becoming governed.
+ */
+export function wiringRepairHint(tool, { exists = true } = {}) {
+  if (!exists) return 'run "plumb init"';
+  return `run "plumb wire --tool ${tool}" to merge the managed hook into the settings that already exist (it shows the change and asks first)`;
+}
+
 function countClaudeHooks(settings, commands, ownership) {
   let authenticated = 0;
   let current = 0;
@@ -397,8 +495,64 @@ export function wireCursor(root, home) {
   return action === 'unchanged' ? 'unchanged' : 'wired';
 }
 
-/** Exact parsed health shared by check, doctor, and hook reporting. */
-export function automaticWiringHealth(root, { ownershipState } = {}) {
+/**
+ * Exact parsed health shared by check, doctor, and hook reporting.
+ *
+ * Two independent facts, deliberately not collapsed into one boolean:
+ * `healthy` is Plumbline's own authenticated wiring, decided by the strict
+ * ownership logic below and never softened by what it finds in a file it does
+ * not own; `injected` is whether the digest reaches the tool at all, from any
+ * settings file that tool reads. A project can be injected without being
+ * healthy — that is an owner-managed hook, and it is governance — or healthy
+ * without being injected, which is a defect worth naming.
+ */
+export function automaticWiringHealth(root, options = {}) {
+  const managed = managedWiringHealth(root, options);
+  const ownership = managed.ownership;
+  const trusted = (kind) => [
+    ownership?.status === 'valid' ? ownership.commands?.[kind] : null,
+    previousCommand(ownership, kind),
+  ];
+  return {
+    ...managed,
+    claude: decorate(
+      managed.claude,
+      digestInjection(root, CLAUDE_SETTINGS_FILES, trusted('claudeContext')),
+      'claude',
+    ),
+    gemini: decorate(
+      managed.gemini,
+      digestInjection(root, GEMINI_SETTINGS_FILES, trusted('geminiContext')),
+      'gemini',
+    ),
+  };
+}
+
+function decorate(tool, injection, name) {
+  return {
+    ...tool,
+    injected: injection.injected,
+    injectedFile: injection.file,
+    ours: injection.ours,
+    // An owner-managed hook is governance, so it must not be reported as a
+    // silent failure — but Plumbline cannot verify a command it did not write,
+    // and saying otherwise would make the integrity check decorative.
+    authenticated: Boolean(tool.healthy),
+    repair: wiringRepairHint(name, { exists: injection.settingsExist }),
+    // One sentence an owner can act on, covering both facts at once. `state`
+    // stays exactly what the strict wiring logic said, so nothing downstream
+    // that reasons about Plumbline's own wiring changes meaning.
+    summary: tool.healthy
+      ? `wired by Plumbline (${tool.state})`
+      : !injection.injected
+        ? `SessionStart hook is not wired — nothing injects the digest — ${tool.state}`
+        : injection.ours
+          ? `SessionStart hook in ${injection.file} still injects the digest, but the wiring is degraded: ${tool.state}`
+          : `digest injected by your own SessionStart hook in ${injection.file}; Plumbline did not write it, so it cannot verify or refresh it`,
+  };
+}
+
+function managedWiringHealth(root, { ownershipState } = {}) {
   let ownership;
   try {
     ownership = ownershipState ?? readOwnershipState(root);

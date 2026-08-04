@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { automaticWiringHealth } from './bridges.mjs';
+import { CLAUDE_SETTINGS_FILES, automaticWiringHealth } from './bridges.mjs';
 import { listRuns } from './runs.mjs';
 import { listClaims } from './claims.mjs';
 import { readEvents } from './events.mjs';
@@ -92,20 +92,38 @@ export function teammateIdleGuard(paths, config, { agent = '' } = {}) {
   return { block: false, reason: 'nothing is being abandoned' };
 }
 
-/** What `doctor` reports: which hooks this project actually has wired. */
+/**
+ * What `doctor` reports: which hooks this project actually has wired.
+ *
+ * Both settings files, not one. Claude Code reads the shared and the local
+ * file together, so reporting only the local one printed "hooks: none wired"
+ * in a repository whose shared file was injecting the digest on every session.
+ * The source file is carried through because "which file is this coming from"
+ * is the first thing an owner needs in order to fix it.
+ */
 export function wiredHooks(root) {
-  const file = join(root, '.claude', 'settings.local.json');
-  if (!existsSync(file)) return [];
-  try {
-    const settings = JSON.parse(readFileSync(file, 'utf8'));
-    const health = automaticWiringHealth(root);
-    return Object.entries(settings.hooks ?? {})
-      .filter(([, entries]) => Array.isArray(entries) && entries.length > 0)
-      .map(([name, entries]) => ({
+  const health = automaticWiringHealth(root);
+  const seen = new Map();
+  for (const relativePath of CLAUDE_SETTINGS_FILES) {
+    const file = join(root, ...relativePath.split('/'));
+    if (!existsSync(file)) continue;
+    let settings;
+    try {
+      settings = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const [name, entries] of Object.entries(settings?.hooks ?? {})) {
+      if (!Array.isArray(entries) || entries.length === 0) continue;
+      if (seen.has(name)) continue;
+      seen.set(name, {
         name,
-        ours: name === 'SessionStart' ? health.claude.healthy : JSON.stringify(entries).includes('PLUMBLINE_RUNTIME_SHA256'),
-      }));
-  } catch {
-    return [];
+        file: relativePath,
+        ours: name === 'SessionStart'
+          ? health.claude.healthy
+          : JSON.stringify(entries).includes('PLUMBLINE_RUNTIME_SHA256'),
+      });
+    }
   }
+  return [...seen.values()];
 }

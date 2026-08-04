@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { BEGIN, automaticWiringHealth } from './bridges.mjs';
+import { BEGIN, CLAUDE_SETTINGS_FILES, automaticWiringHealth } from './bridges.mjs';
 import { coreDrift, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
@@ -97,20 +97,16 @@ export function checkInstall(paths, config) {
   if (config.tools.claude || config.tools.gemini) {
     const health = automaticWiringHealth(paths.root);
     if (config.tools.claude && !health.claude.healthy) {
-      findings.push({
-        level: 'warn',
-        what: `Claude Code SessionStart hook is not wired locally (${health.claude.state}), so the digest is not injected automatically`,
-        fix: 'run "plumb init"',
-      });
+      findings.push(wiringFinding('Claude Code:', health.claude, {
+        unwiredLabel: 'Claude Code',
+        ungoverned: `Nothing in ${CLAUDE_SETTINGS_FILES.join(' or ')} injects it, so a session obeys the rules only if it chooses to read CLAUDE.md`,
+      }));
     }
     if (config.tools.gemini && !health.gemini.healthy) {
-      findings.push({
-        level: 'warn',
-        what: `Gemini automatic injection is unavailable (${health.gemini.state})`,
-        fix: health.gemini.degraded
-          ? 'keep workspace settings untracked to allow machine-local wiring, or use AGENTS.md manually'
-          : 'run "plumb init"',
-      });
+      findings.push(wiringFinding('Gemini:', health.gemini, {
+        unwiredLabel: 'Gemini automatic injection is unavailable —',
+        oursLabel: 'Gemini',
+      }));
     }
   }
 
@@ -171,6 +167,37 @@ export function checkInstall(paths, config) {
   }
 
   return { findings, surface };
+}
+
+/**
+ * One finding for one tool's wiring, in the three states that are actually
+ * different to an owner.
+ *
+ * Collapsing them was the defect: "not wired" was reported for a project whose
+ * digest was being injected on every session, and the repair offered was
+ * `plumb init`, which is creation-only and therefore could never change a
+ * settings file that already exists.
+ */
+function wiringFinding(label, tool, { unwiredLabel = label, oursLabel = unwiredLabel, ungoverned = '' } = {}) {
+  if (!tool.injected) {
+    return {
+      level: 'warn',
+      what: `${unwiredLabel} ${tool.summary}${ungoverned ? `. ${ungoverned}` : ''}`,
+      fix: tool.repair,
+    };
+  }
+  if (tool.ours) {
+    return {
+      level: 'warn',
+      what: `${oursLabel} ${tool.summary}`,
+      fix: `${tool.repair} — the digest keeps arriving meanwhile`,
+    };
+  }
+  return {
+    level: 'warn',
+    what: `${label} ${tool.summary}`,
+    fix: `leave it as your own wiring, or ${tool.repair}`,
+  };
 }
 
 /** Execute configured gates. No shell: argv arrays only. */

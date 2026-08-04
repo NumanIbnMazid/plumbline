@@ -120,7 +120,7 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
   toolLines.push(
     hooks.length === 0
       ? 'hooks: none wired'
-      : `hooks: ${hooks.map((hook) => `${hook.name}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
+      : `hooks: ${hooks.map((hook) => `${hook.name} in ${hook.file}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
   );
   sections.push({ title: 'Tool wiring', lines: toolLines });
 
@@ -235,7 +235,7 @@ function updateLine(readUpdate) {
 function toolStatus(root, tool, wiring) {
   if (tool === 'claude') {
     const bridged = existsSync(join(root, 'CLAUDE.md'));
-    return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${wiring.claude.state}`;
+    return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${wiring.claude.summary}`;
   }
   if (tool === 'cursor') {
     return existsSync(join(root, '.cursor', 'rules', 'plumbline.mdc'))
@@ -243,7 +243,7 @@ function toolStatus(root, tool, wiring) {
       : 'rule missing (run "plumb init")';
   }
   if (tool === 'gemini') {
-    return wiring.gemini.state;
+    return wiring.gemini.summary;
   }
   return existsSync(join(root, 'AGENTS.md')) ? 'AGENTS.md present' : 'AGENTS.md missing';
 }

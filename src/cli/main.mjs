@@ -6,6 +6,7 @@ import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
 import { install, planInstall, upgrade } from '../lib/install.mjs';
+import { applyWirePlan, diffLines, planWire } from '../lib/wire.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { agentNames, commandNames } from '../lib/rules.mjs';
 import {
@@ -135,6 +136,11 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              (--all refreshes every registered project)
   plumb projects [prune|forget <path>]
                              every project Plumbline is installed in
+  plumb wire [--tool claude|cursor|codex|gemini|all] [--dry-run] [--yes]
+                             merge the managed hook into tool settings that
+                             already exist — "init" only creates, so this is
+                             what governs a project the tool configured first.
+                             Shows the exact change and asks before writing
   plumb upgrade              refresh the managed layer, keep your project layer
   plumb version
 
@@ -213,6 +219,8 @@ export async function main(argv) {
       return cmdService(paths, config, rest);
     case 'dash':
       return cmdDash(paths, config, rest);
+    case 'wire':
+      return cmdWire(root, config, rest);
     case 'upgrade':
       return cmdUpgrade(root);
     case 'update':
@@ -224,6 +232,110 @@ export async function main(argv) {
       out(HELP);
       return 1;
   }
+}
+
+/**
+ * Merge the managed wiring into settings that already exist.
+ *
+ * Separate from `init` because it does something `init` must never do: edit a
+ * file Plumbline did not create. That is the owner's call every time, so the
+ * exact change is printed and a confirmation is required — and without a
+ * terminal to ask on, it refuses rather than assuming consent.
+ */
+function cmdWire(root, config, rest) {
+  const tool = flag(rest, '--tool') ?? 'all';
+  const dryRun = rest.includes('--dry-run');
+  const assumeYes = rest.includes('--yes');
+  const force = rest.includes('--force');
+
+  let planned;
+  try {
+    planned = planWire(root, config, { tool });
+  } catch (error) {
+    err(error.message);
+    return 1;
+  }
+
+  const actionable = [];
+  for (const plan of planned.plans) {
+    if (plan.blocked) {
+      out(`  ${plan.tool.padEnd(8)} refused — ${plan.blocked}`);
+      continue;
+    }
+    if (!plan.changed) {
+      out(`  ${plan.tool.padEnd(8)} already current — ${plan.relativePath}`);
+      continue;
+    }
+    if (plan.tracked && !force) {
+      // The managed command carries absolute machine paths and a content hash
+      // of this checkout. Committing that into shared history hands every
+      // teammate a command that cannot work on their machine.
+      out(`  ${plan.tool.padEnd(8)} refused — ${plan.relativePath} is tracked in git, and the wiring command contains machine-local paths`);
+      out(`           untrack it (git rm --cached ${plan.relativePath}) so it stays machine-local, or repeat with --force to wire it anyway`);
+      continue;
+    }
+    actionable.push(plan);
+  }
+
+  if (actionable.length === 0) {
+    out('Nothing to wire.');
+    return 0;
+  }
+
+  for (const plan of actionable) {
+    out('');
+    out(`${plan.tool} — ${plan.exists === false ? 'create' : 'merge into'} ${plan.relativePath}`);
+    if (plan.block) {
+      out('  refresh the managed block; your own content in this file is preserved');
+      continue;
+    }
+    for (const line of diffLines(plan.before, plan.after)) out(`  ${line.length > 160 ? `${line.slice(0, 157)}...` : line}`);
+    if (plan.duplicate && !plan.duplicate.ours) {
+      out(`  note: ${plan.duplicate.file} also injects the digest, so after this change it runs twice.`);
+      out('        Remove that hook once you are satisfied this one works.');
+    }
+  }
+
+  if (dryRun) {
+    out('');
+    out('--dry-run: nothing was written.');
+    return 0;
+  }
+
+  if (!assumeYes) {
+    if (!process.stdin.isTTY) {
+      out('');
+      err('refusing to edit your settings without a confirmation. Re-run with --yes, or from a terminal.');
+      return 1;
+    }
+    out('');
+    if (!confirm(`Apply ${actionable.length} change(s)? [y/N] `)) {
+      out('Nothing was written.');
+      return 0;
+    }
+  }
+
+  out('');
+  for (const plan of actionable) {
+    const result = applyWirePlan(root, plan);
+    out(`  ${result.action.padEnd(12)} ${plan.relativePath}`);
+  }
+  out('');
+  out('Run "plumb doctor" to confirm the digest is now injected by Plumbline.');
+  return 0;
+}
+
+/** A single y/N answer read from the terminal, with no dependency. */
+function confirm(prompt) {
+  process.stdout.write(prompt);
+  const buffer = Buffer.alloc(8);
+  let bytes = 0;
+  try {
+    bytes = readSync(0, buffer, 0, buffer.length, null);
+  } catch {
+    return false;
+  }
+  return /^y(es)?$/i.test(buffer.slice(0, bytes).toString('utf8').trim());
 }
 
 function cmdInit(root, rest) {
