@@ -6,7 +6,7 @@ import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
 import { install, planInstall, upgrade } from '../lib/install.mjs';
-import { applyWirePlan, diffLines, planWire } from '../lib/wire.mjs';
+import { applyWirePlan, describePlan, planWire } from '../lib/wire.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { agentNames, commandNames } from '../lib/rules.mjs';
 import {
@@ -140,7 +140,11 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              merge the managed hook into tool settings that
                              already exist — "init" only creates, so this is
                              what governs a project the tool configured first.
-                             Shows the exact change and asks before writing
+                             Shows the exact change and asks before writing.
+                             --force also wires a git-tracked settings file,
+                             which publishes machine-local paths to everyone
+                             who clones it; it needs a person, so it refuses
+                             --yes. Neither flag is for an agent to reach for
   plumb upgrade              refresh the managed layer, keep your project layer
   plumb version
 
@@ -247,6 +251,13 @@ function cmdWire(root, config, rest) {
   const dryRun = rest.includes('--dry-run');
   const assumeYes = rest.includes('--yes');
   const force = rest.includes('--force');
+  if (force && assumeYes) {
+    // --force writes machine-local absolute paths into shared git history. That
+    // is a decision, not a default, so it may not be taken by a script or by an
+    // agent that hit the non-TTY refusal and reached for --yes.
+    err('--force cannot be combined with --yes: writing machine-local paths into a tracked file needs a person.');
+    return 1;
+  }
 
   let planned;
   try {
@@ -285,12 +296,8 @@ function cmdWire(root, config, rest) {
   for (const plan of actionable) {
     out('');
     out(`${plan.tool} — ${plan.exists === false ? 'create' : 'merge into'} ${plan.relativePath}`);
-    if (plan.block) {
-      out('  refresh the managed block; your own content in this file is preserved');
-      continue;
-    }
-    for (const line of diffLines(plan.before, plan.after)) out(`  ${line.length > 160 ? `${line.slice(0, 157)}...` : line}`);
-    if (plan.duplicate && !plan.duplicate.ours) {
+    for (const line of describePlan(plan)) out(`  ${line}`);
+    if (plan.duplicate) {
       out(`  note: ${plan.duplicate.file} also injects the digest, so after this change it runs twice.`);
       out('        Remove that hook once you are satisfied this one works.');
     }
@@ -317,7 +324,15 @@ function cmdWire(root, config, rest) {
 
   out('');
   for (const plan of actionable) {
-    const result = applyWirePlan(root, plan);
+    let result;
+    try {
+      result = applyWirePlan(root, plan);
+    } catch (error) {
+      if (error?.code !== 'PLUMBLINE_PUBLICATION_CONFLICT') throw error;
+      err(`${plan.relativePath} changed while you were deciding, so nothing was written to it.`);
+      err('Re-run "plumb wire" to see the change against the file as it is now.');
+      return 1;
+    }
     out(`  ${result.action.padEnd(12)} ${plan.relativePath}`);
   }
   out('');
@@ -340,6 +355,13 @@ function confirm(prompt) {
 
 function cmdInit(root, rest) {
   const force = rest.includes('--force');
+  if (force && assumeYes) {
+    // --force writes machine-local absolute paths into shared git history. That
+    // is a decision, not a default, so it may not be taken by a script or by an
+    // agent that hit the non-TTY refusal and reached for --yes.
+    err('--force cannot be combined with --yes: writing machine-local paths into a tracked file needs a person.');
+    return 1;
+  }
   if (rest.includes('--dry-run')) {
     const plan = planInstall(root, { force });
     out(`Plumbline ${packageVersion()} — would ${plan.fresh ? 'install into' : 'refresh'} ${root}`);

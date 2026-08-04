@@ -12,7 +12,7 @@ import {
 import { HOME_DIR } from './paths.mjs';
 import { privateLayout, readOwnershipState, workspacePathDisposition } from './private-state.mjs';
 import { RUNTIME_VERIFY_MARKER } from './runtime-integrity.mjs';
-import { safeAtomicWrite, safeReadFile } from './safe-fs.mjs';
+import { publicationConflict, readFileSnapshot, safeAtomicWrite, sameFileIdentity } from './safe-fs.mjs';
 
 /**
  * Repair wiring into settings that already exist.
@@ -36,16 +36,17 @@ const GEMINI_TARGET = '.gemini/settings.json';
 
 function readSettings(root, relativePath) {
   const file = join(root, ...relativePath.split('/'));
-  const text = safeReadFile(root, file, { encoding: 'utf8', missingValue: null });
-  if (text === null) return { file, relativePath, exists: false, text: null, value: {} };
+  const snapshot = readFileSnapshot(root, file, { encoding: 'utf8' });
+  const text = snapshot.exists ? snapshot.text : null;
+  if (text === null) return { file, relativePath, exists: false, text: null, value: {}, snapshot };
   try {
     const value = JSON.parse(text);
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return { file, relativePath, exists: true, text, value: null, invalid: 'top-level value must be an object' };
+      return { file, relativePath, exists: true, text, value: null, snapshot, invalid: 'top-level value must be an object' };
     }
-    return { file, relativePath, exists: true, text, value };
+    return { file, relativePath, exists: true, text, value, snapshot };
   } catch (error) {
-    return { file, relativePath, exists: true, text, value: null, invalid: error.message };
+    return { file, relativePath, exists: true, text, value: null, snapshot, invalid: error.message };
   }
 }
 
@@ -125,7 +126,10 @@ function duplicateInjection(root, targetRelative, files) {
     for (const entry of entries) {
       for (const hook of Array.isArray(entry?.hooks) ? entry.hooks : []) {
         if (typeof hook?.command === 'string' && looksLikeDigestCommand(hook.command)) {
-          return { file: relativePath, ours: hook.command.includes(RUNTIME_VERIFY_MARKER) };
+          // Never "ours" on the marker alone: the marker is a public literal,
+          // so trusting it would let a hook in a shared, committed settings
+          // file suppress this very warning.
+          return { file: relativePath, ours: false };
         }
       }
     }
@@ -157,6 +161,12 @@ function settingsPlan(root, { tool, relativePath, build, files }) {
     after,
     changed: before !== after,
     duplicate: duplicateInjection(root, relativePath, files),
+    // The identity of the bytes this plan was computed from. The owner then
+    // reads a diff and answers a prompt, and Claude Code rewrites this exact
+    // file every time a permission is granted — so without re-checking at
+    // write time, an approved plan silently reverts whatever landed during the
+    // prompt. `install` already binds its writes this way.
+    snapshot: current.snapshot,
     root,
   };
 }
@@ -239,24 +249,103 @@ export function applyWirePlan(rootArgument, plan) {
     return { tool: plan.tool, action: upsertBlock(file, bridgeBlock({ home: HOME_DIR, tool: 'agents' }), { root }) };
   }
   if (!plan.changed) return { tool: plan.tool, action: 'unchanged' };
+  // Refuse rather than clobber. The caller re-plans and asks again: the owner
+  // must approve the change that will actually be written, not one that was
+  // true when the prompt appeared.
+  const now = readFileSnapshot(root, plan.file, { encoding: 'utf8' });
+  if (!sameFileIdentity(now, plan.snapshot)) {
+    throw publicationConflict(plan.file, `${plan.relativePath} changed while you were deciding`);
+  }
   safeAtomicWrite(root, plan.file, plan.after);
   return { tool: plan.tool, action: plan.exists ? 'merged' : 'created' };
 }
 
 /**
- * A minimal line diff for the confirmation prompt.
+ * Describe a wiring command in terms an owner can actually check.
  *
- * Deliberately not a full diff algorithm: the owner needs to see which lines
- * appear and disappear in a settings file, and a dependency-free comparison
- * that is honest about being coarse beats a clever one nobody can audit.
+ * The raw command is ~6.5kB on one line, and two different commands are
+ * byte-identical for their first ~6.4kB — the argv differs only at the very
+ * end of a constant bootstrap. Printing it truncated asks the owner to approve
+ * a wall of identical text. What decides whether this is safe is which node
+ * binary and which package the hook bootstraps, so that is what gets printed.
  */
-export function diffLines(before, after) {
-  const oldLines = before ? before.split('\n') : [];
-  const newLines = after ? after.split('\n') : [];
-  const removed = new Set(oldLines);
-  const added = new Set(newLines);
-  const out = [];
-  for (const line of oldLines) if (!added.has(line) && line.trim()) out.push(`- ${line}`);
-  for (const line of newLines) if (!removed.has(line) && line.trim()) out.push(`+ ${line}`);
-  return out;
+export function describeCommand(command) {
+  const text = String(command ?? '');
+  const quoted = [...text.matchAll(/'((?:[^']|'"'"')*)'/g)].map((match) => match[1].replace(/'"'"'/g, "'"));
+  const node = quoted[0] ?? text.split(/\s+/)[0] ?? '(unknown)';
+  const digest = /\b([a-f0-9]{64})\b/.exec(text)?.[1] ?? null;
+  // The bootstrap's argv is storeRoot, packageRoot, digest, execRoot,
+  // originRoot, entryModule, then the real arguments — so the package the hook
+  // will actually run is the value immediately before the entry module.
+  const entry = quoted.indexOf('src/cli/main.mjs');
+  const source = entry > 0 ? quoted[entry - 1] : null;
+  const argv = entry === -1 ? [] : quoted.slice(entry + 1);
+  return {
+    node,
+    source,
+    digest,
+    argv: argv.length > 0 ? argv.join(' ') : '(none)',
+    verified: text.includes(RUNTIME_VERIFY_MARKER),
+  };
+}
+
+/**
+ * What the owner is asked to approve.
+ *
+ * Deliberately not a text diff of the file. A set-based line diff prints every
+ * line whose exact text is absent from the other side, so a settings file that
+ * is merely formatted differently — four-space indent, CRLF — has *every* line
+ * differ, and the whole file is echoed to stdout. That file can hold `env` and
+ * an API-key helper, this project records it as private owner state, and
+ * `--dry-run` needs no confirmation and is what the repair hint tells agents
+ * to run. So this reports the managed entries being written and never echoes a
+ * value Plumbline did not author.
+ */
+export function describePlan(plan) {
+  if (plan.block) return ['refresh the managed block; your own content in this file is preserved'];
+  const before = safeParse(plan.before);
+  const after = safeParse(plan.after);
+  const lines = [];
+  const beforeHooks = before?.hooks ?? {};
+  const afterHooks = after?.hooks ?? {};
+  for (const event of Object.keys(afterHooks)) {
+    const had = countManaged(beforeHooks[event]);
+    const has = countManaged(afterHooks[event]);
+    if (had === 0 && has === 0) continue;
+    const managed = (Array.isArray(afterHooks[event]) ? afterHooks[event] : []).filter(isPlumblineEntry);
+    for (const entry of managed) {
+      for (const hook of Array.isArray(entry.hooks) ? entry.hooks : []) {
+        const described = describeCommand(hook.command);
+        lines.push(`${had > 0 ? 'replace' : 'add'} hook ${event}`);
+        lines.push(`  runs: ${described.node}`);
+        if (described.source) lines.push(`  from package: ${described.source}`);
+        if (described.digest) lines.push(`  runtime digest: ${described.digest}`);
+        lines.push(`  arguments: ${described.argv}`);
+      }
+    }
+  }
+  const beforeStatus = before?.statusLine?.command;
+  const afterStatus = after?.statusLine?.command;
+  if (afterStatus !== beforeStatus) {
+    lines.push(beforeStatus ? 'replace status line (it was Plumbline\'s own)' : 'add status line');
+    lines.push(`  arguments: ${describeCommand(afterStatus).argv}`);
+  }
+  const keptKeys = Object.keys(before ?? {}).filter((key) => key !== 'hooks' && key !== 'statusLine');
+  if (keptKeys.length > 0) lines.push(`untouched, kept exactly as they are: ${keptKeys.join(', ')}`);
+  if (lines.length === 0) lines.push('no managed entry changes');
+  return lines;
+}
+
+function safeParse(text) {
+  if (!text) return {};
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function countManaged(entries) {
+  return (Array.isArray(entries) ? entries : []).filter(isPlumblineEntry).length;
 }

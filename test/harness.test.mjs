@@ -47,6 +47,7 @@ import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs'
 import {
   HOOK_MARKER,
   automaticWiringHealth,
+  looksLikeDigestCommand,
   automaticCommands as productionAutomaticCommands,
   cliCommand as productionCliCommand,
   contextCommand as productionContextCommand,
@@ -102,7 +103,7 @@ import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation
 import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard, wiredHooks } from '../src/lib/hooks.mjs';
-import { applyWirePlan, planWire } from '../src/lib/wire.mjs';
+import { applyWirePlan, describePlan, planWire } from '../src/lib/wire.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
 import { createWorktree, removeWorktree, stashRisk } from '../src/lib/worktree.mjs';
@@ -2217,9 +2218,55 @@ const timer = setInterval(() => {
     const health = automaticWiringHealth(root).claude;
     assert.equal(health.healthy, false);
     assert.equal(health.injected, true);
-    assert.equal(health.ours, true, 'this is Plumbline\'s own command');
+    assert.equal(health.ours, true, 'this is Plumbline\'s own current command');
     assert.doesNotMatch(health.summary, /your own/);
     assert.match(health.summary, /still injects the digest, but the wiring is degraded/);
+  });
+
+  it('never reports a stale Plumbline hook as delivering the digest', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'stale-identity' }));
+    install(root);
+    const settings = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    // Carries the marker, is not the recorded command. At runtime it fails the
+    // integrity check and exits non-zero, so nothing is injected — reporting
+    // it as delivering was the falsehood this whole change exists to remove.
+    settings.hooks.SessionStart[0].hooks[0].command = `node -e '/*${'PLUMBLINE'}_RUNTIME_SHA256*/ old' context`;
+    writeFileSync(claudeLocalFile(root), `${JSON.stringify(settings, null, 2)}\n`);
+
+    const health = automaticWiringHealth(root).claude;
+    assert.equal(health.injected, false, 'a command that refuses to run injects nothing');
+    assert.equal(health.ours, false, 'the marker is public; only the recorded command is ours');
+    assert.equal(health.stale, true);
+    assert.match(health.summary, /left over from an earlier installation and refuses to run/);
+  });
+
+  it('does not mistake a mention of the digest for an injection', () => {
+    for (const command of ['echo "tip: run plumb context to see the digest"', '# plumb context', 'plumb context --format gemini-hook']) {
+      assert.equal(looksLikeDigestCommand(command), false, command);
+    }
+    assert.equal(looksLikeDigestCommand('node /x/bin/plumb.mjs context'), true);
+  });
+
+  it('never prints the owner\'s settings values when describing a change', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'no-leak' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    // Four-space CRLF: every line differs from Plumbline's two-space LF output,
+    // which is how a set-based text diff ended up echoing the whole private
+    // file — env and all — to stdout on a --dry-run that needs no consent.
+    writeFileSync(
+      claudeLocalFile(root),
+      `${JSON.stringify({ env: { TOKEN: 'never-print-me' }, permissions: { allow: ['Bash(ls)'] } }, null, 4).replace(/\n/g, '\r\n')}\r\n`,
+    );
+    install(root);
+
+    const config = readConfig(projectPaths(root).config);
+    const described = describePlan(planWire(root, config, { tool: 'claude' }).plans[0]).join('\n');
+    assert.doesNotMatch(described, /never-print-me/, 'a value Plumbline did not author must never be echoed');
+    assert.doesNotMatch(described, /Bash\(ls\)/);
+    assert.match(described, /untouched, kept exactly as they are: env, permissions/);
+    assert.match(described, /arguments: context/, 'but it must say what it is installing');
   });
 
   it('never recommends an action that cannot fix the condition it reports', () => {

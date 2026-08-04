@@ -228,14 +228,21 @@ function everyHookCommand(settings, event) {
  * overwriting one — `claudeHookCommand` and the ownership manifest do that.
  */
 export function looksLikeDigestCommand(command) {
-  const text = String(command ?? '');
-  // Plumbline's own hook is a verified-runtime bootstrap, not a readable
-  // `plumb context` invocation, so the marker is the only literal it reliably
-  // carries. Missing this made a correctly wired project report as injecting
-  // nothing — the same class of falsehood as the defect being fixed.
-  if (text.includes(RUNTIME_VERIFY_MARKER)) return true;
+  const text = String(command ?? '').trim();
+  // A shell comment executes nothing.
+  if (text.startsWith('#')) return false;
   if (!/\bplumb(?:\.mjs)?\b/.test(text)) return false;
-  return /(^|[\s'"])context([\s'"]|$)/.test(text);
+  // A quoted or bare `context` argument. Requiring it to be the last argument
+  // keeps `echo "run plumb context"` and `# plumb context` out: a command that
+  // mentions the digest is not a command that prints it, and telling an owner
+  // their echo statement is governing the session is the same falsehood in a
+  // smaller costume.
+  return /(?:^|[\s'"])context['"]?\s*$/.test(text);
+}
+
+/** Plumbline's own bootstrap, which contains no readable `plumb context`. */
+export function carriesRuntimeMarker(command) {
+  return String(command ?? '').includes(RUNTIME_VERIFY_MARKER);
 }
 
 /**
@@ -247,8 +254,22 @@ export function looksLikeDigestCommand(command) {
  * both directions: a hand-written hook in the shared settings file injected
  * every session's digest while the report said `hooks: none wired`.
  */
-function digestInjection(root, files, knownCommands = []) {
-  const known = new Set(knownCommands.filter((entry) => typeof entry === 'string' && entry));
+/**
+ * Which SessionStart command, if any, actually delivers the digest.
+ *
+ * Three outcomes, and the distinction between the last two is the whole point.
+ * A command carrying Plumbline's runtime marker is *not* evidence that the
+ * digest arrives: the marker is a public literal in a public repository, and a
+ * marker-bearing command whose recorded identity no longer matches the package
+ * refuses to run — `runtime integrity check failed`, exit 1. Treating the
+ * marker as proof of delivery reported "the digest keeps arriving" for a hook
+ * that had already stopped arriving, which is the exact class of false claim
+ * this whole change exists to remove.
+ *
+ * So `ours` means authenticated — byte-equal to the command this installation
+ * recorded — and nothing weaker.
+ */
+function digestInjection(root, files, currentCommand) {
   let settingsExist = false;
   let hit = null;
   for (const relativePath of files) {
@@ -256,27 +277,26 @@ function digestInjection(root, files, knownCommands = []) {
     if (!settings.exists) continue;
     settingsExist = true;
     if (settings.invalid || hit) continue;
-    const found = everyHookCommand(settings.value, 'SessionStart').filter(looksLikeDigestCommand);
-    if (found.length > 0) {
-      hit = {
-        file: relativePath,
-        count: found.length,
-        // The runtime marker is written by Plumbline and nothing else, so a
-        // command carrying it is Plumbline's own even when it is a stale
-        // identity that no longer matches the current command set.
-        ours: found.some((command) => known.has(command) || command.includes(RUNTIME_VERIFY_MARKER)),
-      };
-    }
+    const commands = everyHookCommand(settings.value, 'SessionStart');
+    const authenticated = currentCommand ? commands.filter((command) => command === currentCommand) : [];
+    const foreign = commands.filter((command) => command !== currentCommand && looksLikeDigestCommand(command));
+    // Marker-bearing but not the recorded command: present, and refusing.
+    const unverified = commands.filter(
+      (command) => command !== currentCommand && carriesRuntimeMarker(command) && !foreign.includes(command),
+    );
+    if (authenticated.length > 0) hit = { file: relativePath, ours: true, delivers: true, unverified: false };
+    else if (foreign.length > 0) hit = { file: relativePath, ours: false, delivers: true, unverified: false };
+    else if (unverified.length > 0) hit = { file: relativePath, ours: false, delivers: false, unverified: true };
   }
   return {
-    injected: Boolean(hit),
+    // "The digest reaches this tool." Never true for a command that will
+    // refuse to run.
+    injected: Boolean(hit?.delivers),
+    // A Plumbline command that is no longer the recorded one. Present, broken,
+    // and worth naming precisely, because "not wired" would send the owner
+    // looking for a hook that is sitting right there.
+    stale: Boolean(hit?.unverified),
     file: hit?.file ?? null,
-    count: hit?.count ?? 0,
-    // Whether the injecting command is one Plumbline wrote. Health can be
-    // unhealthy for reasons that have nothing to do with who wrote the hook —
-    // a malformed shared file, a stale guard — and calling Plumbline's own
-    // hook "your own hook" in those cases would be a new falsehood in place of
-    // the one this change removes.
     ours: Boolean(hit?.ours),
     settingsExist,
   };
@@ -509,10 +529,10 @@ export function wireCursor(root, home) {
 export function automaticWiringHealth(root, options = {}) {
   const managed = managedWiringHealth(root, options);
   const ownership = managed.ownership;
-  const trusted = (kind) => [
-    ownership?.status === 'valid' ? ownership.commands?.[kind] : null,
-    previousCommand(ownership, kind),
-  ];
+  // The current recorded command only. A previously recorded one is not a
+  // second right answer: it fails the runtime integrity check exactly like any
+  // other stale identity.
+  const trusted = (kind) => (ownership?.status === 'valid' ? ownership.commands?.[kind] ?? null : null);
   return {
     ...managed,
     claude: decorate(
@@ -542,13 +562,16 @@ function decorate(tool, injection, name) {
     // One sentence an owner can act on, covering both facts at once. `state`
     // stays exactly what the strict wiring logic said, so nothing downstream
     // that reasons about Plumbline's own wiring changes meaning.
+    stale: injection.stale,
     summary: tool.healthy
       ? `wired by Plumbline (${tool.state})`
-      : !injection.injected
-        ? `SessionStart hook is not wired — nothing injects the digest — ${tool.state}`
-        : injection.ours
-          ? `SessionStart hook in ${injection.file} still injects the digest, but the wiring is degraded: ${tool.state}`
-          : `digest injected by your own SessionStart hook in ${injection.file}; Plumbline did not write it, so it cannot verify or refresh it`,
+      : injection.stale
+        ? `SessionStart hook in ${injection.file} is left over from an earlier installation and refuses to run, so no digest is injected — ${tool.state}`
+        : !injection.injected
+          ? `SessionStart hook is not wired — nothing injects the digest — ${tool.state}`
+          : injection.ours
+            ? `SessionStart hook in ${injection.file} still injects the digest, but the wiring is degraded: ${tool.state}`
+            : `digest injected by your own SessionStart hook in ${injection.file}; Plumbline did not write it, so it cannot verify or refresh it`,
   };
 }
 
