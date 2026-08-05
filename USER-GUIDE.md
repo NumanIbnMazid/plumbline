@@ -62,14 +62,13 @@ every byte and reports that a manual refresh is required. For a fresh file, the
 path is appended to Git's local `info/exclude`, not the repository `.gitignore`
 or index, before its machine command is published.
 
-Automatic execution does not point back into the mutable clone. In Git
-repositories, `init` publishes the zero-dependency runtime under
-`<git-common-dir>/plumbline/runtime/<sha256>/` and writes a per-worktree manifest
-under `<git-common-dir>/plumbline/installs/<worktree-hash>/installed.json`.
-Outside Git, both live under `.plumbline/private/`. Each invocation verifies the
-stable object, copies the verified bytes into a new private `exec/run-*`
-directory, awaits the CLI there, propagates its exit code, and cleans up. The
-stable object itself is never imported. Every teammate runs init or upgrade
+Every wired command is one plain line — the node binary, the absolute path to
+the installed package's `bin/plumb.mjs`, and the subcommand — readable in a
+settings diff. `init` records those exact strings in a per-worktree manifest
+under `<git-common-dir>/plumbline/installs/<worktree-hash>/installed.json`
+(outside Git, `.plumbline/private/`); wiring health is byte equality against
+that record, so a similar-looking command is reported as foreign, never adopted
+as Plumbline's own. Every teammate runs init or upgrade
 locally. A tracked legacy `.plumbline/installed.json` is inert and never grants
 ownership; Plumbline neither rewrites it nor edits the owner's index.
 
@@ -109,9 +108,10 @@ If it is not there, `plumb doctor` will tell you the hook is unwired.
 
 Claude receives the digest as plain text. Gemini's nested SessionStart hook uses
 `context --format gemini-hook` and writes JSON only, with the same digest in
-`hookSpecificOutput.additionalContext`. A missing or changed private runtime
-fails closed before Plumbline code runs; `plumb upgrade` quarantines that exact
-private object and restores the pinned path.
+`hookSpecificOutput.additionalContext`. If the recorded checkout moves or the
+node binary changes, the wired command stops resolving and `plumb doctor`
+reports exactly that; `plumb init` (fresh settings) or `plumb wire` (existing
+settings) rewrites it.
 
 ---
 
@@ -632,7 +632,7 @@ files and the rules are read from disk.
 | Symptom | What it means |
 |---|---|
 | No digest at session start | hook not wired — `plumb doctor` confirms, `plumb init` repairs |
-| Hook/status line reports a runtime integrity mismatch | the private runtime changed or is unsafe — `plumb upgrade` quarantines and rebuilds it |
+| Hook/status line stopped firing after Node or the checkout moved | the wired absolute paths no longer resolve — `plumb init` (fresh settings) or `plumb wire` (existing settings) rewrites them |
 | `plumb check` reports a hand-edited managed rule | someone edited `core/`. Move the change to `project/` and `plumb upgrade` |
 | Dashboard shows "no spend recorded yet" | nothing wrote the ledger; time and iteration ceilings still apply |
 | `plumb watch` refuses to start | an A2 is open, or the command contains a permission bypass |

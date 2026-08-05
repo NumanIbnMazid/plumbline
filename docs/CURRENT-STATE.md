@@ -1,5 +1,20 @@
 # Current functionality and handoff
 
+> **v0.2 "radical thin, native-first" (2026-08-05, branch
+> `feat/v02-radical-thin`) supersedes parts of this page.** The eval-bootstrap
+> verified runtime is retired — every wired hook is now one plain readable
+> command, recorded byte-for-byte in the install manifest (see
+> [tools.md](tools.md#what-the-hook-actually-runs)). `plumb watch` mirrors the
+> agent's stream to the terminal and resumes native sessions warm
+> (`claude --resume` / `codex exec resume`). The session digest is an index
+> (golden rules + project layer always; other core files read on touch, each
+> carrying a one-line obligation header). Claude roles route tiers to native
+> model aliases by default and the reviewer family carries `memory: project`;
+> owner agents in `.plumbline/agents/` and owner skills in
+> `.plumbline/skills/<name>/` fan out automatically (D13/D14). Sections below
+> describing the content-addressed runtime, the full-surface mandatory read,
+> or unmirrored watch output describe the pre-v0.2 design.
+
 This is the practical snapshot of Plumbline at the Phase 3 visibility
 milestone through native tool telemetry. It answers three questions: what works
 now, how to use it, and what remains. The GitHub project is still the live

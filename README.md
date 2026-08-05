@@ -40,13 +40,12 @@ plumb check     # is this project actually governed?
 plumb dash      # open the dashboard
 ```
 
-Prefer not to link? Call it by path — `node ~/src/plumbline/bin/plumb.mjs init` —
-and `init` publishes the runtime closure into a private, content-addressed store
-beneath Git's common metadata directory. Automatic commands verify those bytes,
-copy them into a new unpredictable execution directory, run and await the fresh
-copy, then remove it. They never import the stable object directly and never use
-a project-relative alias, registry lookup, `npx`, or `PATH` fallback. Outside a
-Git worktree the same design uses `.plumbline/private/`. The command is
+Prefer not to link? Call it by path — `node ~/src/plumbline/bin/plumb.mjs init`.
+Every hook `init` wires is one plain line: the node binary, the absolute path
+to the package's `bin/plumb.mjs`, and the subcommand — readable in a settings
+diff, with no project-relative alias, registry lookup, `npx`, or `PATH`
+fallback. The ownership manifest lives beneath Git's common metadata directory
+(`.plumbline/private/` outside Git). The command is
 machine-specific in either case: every teammate runs `plumb init`, and refreshes
 it after moving or upgrading Node or the package. Interactive commands remain a
 direct canonical Node + source-script invocation, separate from automatic
@@ -61,12 +60,12 @@ plumbline.config.json      the switches — yours alone
   project/                 your rules: stack, domain, conventions
   WORKFLOW.md              how autonomous work is governed here
   runs/                    one directory per run: checkpoint, journal, ledger
-  private/                 automatic runtime/state fallback outside Git only
+  private/                 ownership-manifest fallback outside Git only
 AGENTS.md  CLAUDE.md  .cursor/rules/                    (shared bridges)
 .claude/settings.local.json                              (local Claude wiring)
 ```
 
-In Git repositories the private runtime and per-worktree ownership manifest live
+In Git repositories the per-worktree ownership manifest lives
 under `<git-common-dir>/plumbline/`, outside the branch-controlled worktree.
 Gemini is wired only when its untracked workspace settings path is missing.
 Claude follows the same creation-only boundary for

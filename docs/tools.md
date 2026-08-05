@@ -16,45 +16,37 @@ Everything Plumbline writes is a plain file, so any tool that can read a markdow
 
 ## What the hook actually runs
 
-`plumb init` publishes `bin/`, `src/`, `dash/`, and `package.json` into a private
-content store. In Git this is `<git-common-dir>/plumbline/runtime/<sha256>/`; a
-non-Git project uses `.plumbline/private/runtime/<sha256>/`. Each automatic
-command pins the canonical Node path, source origin, private paths, entry
-module, and SHA-256 identity. On POSIX, the stored command has this conceptual
-shape (every labeled value is a placeholder, never a real user's path):
+Every command Plumbline writes into a tool's settings is one plain, readable
+line: the node binary that installed it, the absolute path to the package's
+`bin/plumb.mjs`, and the subcommand. On POSIX (placeholders, never a real
+user's path):
 
 ```
-'/ABSOLUTE/PATH/TO/NODE' '-e' '<PINNED-LOADER>' '<ENCODED-BOOTSTRAP>' '<PRIVATE-STORE>' '<PRIVATE-RUNTIME>' '<SHA256>' '<PRIVATE-EXEC>' '<SOURCE-ORIGIN>' 'src/cli/main.mjs' 'context'
+'/ABSOLUTE/PATH/TO/NODE' '/ABSOLUTE/PATH/TO/plumbline/bin/plumb.mjs' 'context'
 ```
 
-The bootstrap creates an unpredictable owner-only directory under private
-`exec/`, reads and hashes the stable-object bytes in deterministic order while
-copying those exact bytes there, imports and awaits only the fresh
-`src/cli/main.mjs`, propagates its real exit code, and removes the fresh
-directory. Missing/extra files, symlinks, non-regular entries, and digest drift
-are rejected before module loading. The stable object is never imported, which
-closes the hash/open race with a branch checkout. Windows uses corresponding
-safely double-quoted arguments. There is no mutable-source target,
-project-relative alias, `npx`, registry name, network lookup, or PATH fallback.
+An owner can audit that in a settings diff at a glance, which is the point.
+(Earlier releases routed every hook through a base64 eval bootstrap that
+re-hashed the whole package on each invocation — every five seconds via the
+status line. It defended against a tampered checkout at the cost of being
+unreviewable and generating its own defect class, and it is retired: a
+leftover command from that era is reported as needing replacement, and
+`plumb wire` replaces it.)
 
-Exact ownership lives in a versioned, semantically validated per-worktree
-manifest at `<git-common-dir>/plumbline/installs/<canonical-root-hash>/installed.json`
-(or `.plumbline/private/installs/...` outside Git). It binds the canonical
-worktree, source/manual identity, private layout, digest, entry module, and
-reconstructed automatic commands. Partial, relocated, tampered, or incoherent
-manifests grant no ownership. A valid untracked legacy manifest may authenticate
-the first migration; a tracked legacy manifest is repository content and is
-always inert. Fixed exact pre-manifest commands remain the only other authority.
+Ownership lives in a per-worktree manifest at
+`<git-common-dir>/plumbline/installs/<canonical-root-hash>/installed.json`
+(or `.plumbline/private/installs/...` outside Git). It records the source
+identity — which node, which checkout — and the exact command strings written.
+Health is byte equality against those strings: a command that is not
+byte-equal to the recorded one is foreign and is reported truthfully, never
+adopted. Partial, relocated, or tampered manifests grant no ownership; a
+schema-2 (eval-bootstrap era) manifest is reported as stale with the exact
+repair.
 
-These verified commands are intentionally machine-specific. Every teammate and
-every machine must run `plumb init` (or `plumb upgrade`) locally. Re-run it after
-moving or upgrading Node, moving the Plumbline clone/package, or changing which
-installed package should own the hooks.
-
-The bridge text shown to the *agent* says to run `plumb context`. The manual CLI
-is a safely quoted canonical Node executable plus the originating package's
-`bin/plumb.mjs`; it never points into private `runtime/` or ephemeral `exec/`.
-That separation keeps `update --check` truthful for clone installations.
+These commands are machine-specific by construction (they embed absolute
+paths). Every teammate and every machine runs `plumb init` (or `plumb wire`
+for settings that already exist) locally, and again after moving or upgrading
+Node or moving the Plumbline checkout.
 
 ## What gets written, concretely
 
@@ -164,10 +156,10 @@ local exclude:
 existing local/shared JSON is preserved and reported for manual refresh.
 
 This is a real, executed mechanism. `plumb check`, `plumb doctor`, and hook
-reporting share one parsed predicate: the private manifest/runtime must validate,
-local `hooks.SessionStart` must contain exactly the reconstructed command shape,
-and no authenticated stale shared hook may remain. A matching marker in a
-status line or guard cannot make a missing SessionStart look healthy.
+reporting share one parsed predicate: the private manifest must validate, and
+local `hooks.SessionStart` must contain exactly the recorded plain command —
+byte for byte. Nothing weaker counts as Plumbline's own wiring, so a copied or
+similar-looking command cannot make a missing SessionStart look healthy.
 
 ## Tool telemetry
 
@@ -223,10 +215,9 @@ Automatic capture attaches to the one active run and ignores unrelated parked
 work. If more than one run is active, the hook exits successfully without
 guessing and emits a one-line “telemetry skipped” diagnostic; use explicit
 `--run <runId>` import when association matters. Disabling either
-`tools.claude` or `telemetry.claude` makes a preserved hook inert. A damaged
-verified runtime is still refused before import, but this optional high-frequency
-hook exits quietly so one repairable snapshot does not produce an error after
-every tool call.
+`tools.claude` or `telemetry.claude` makes a preserved hook inert. The hook
+runs with `--best-effort`, so a repairable installation problem exits quietly
+rather than producing an error after every tool call.
 
 ## Gemini CLI
 
@@ -390,10 +381,11 @@ does not — why. An unused hook should be a decision, not an oversight.
 | `Stop` | Claude Code | with `guard: "on"` | refuses a turn that ends with completion claimed and no passing gate |
 | `TaskCompleted` | Claude Code (agent teams) | with `guard: "on"` | a teammate marking its own task complete is the same contradiction; shares the `Stop` implementation |
 | `TeammateIdle` | Claude Code (agent teams) | with `guard: "on"` | refuses idling while holding a claim, or having started a unit with nothing written down |
-| `PreCompact` | Claude Code | **not yet** | re-injecting after compaction is #39 |
+| `PreCompact` | Claude Code | not needed | Claude Code's `SessionStart` fires with a `compact` matcher, and Plumbline's matcher-less hook covers it — the digest re-arrives after compaction with no extra wiring (#39) |
 | `PostToolUse` | Claude Code | with `telemetry.claude: "on"` on a fresh local settings file | aggregates native per-tool counts and timings without retaining raw calls, tool content, or transcripts |
 | `SessionEnd` | Claude Code | **not yet** | recording a session's end so a disappearance is distinguishable from a crash |
-| — | Cursor, Codex, Kimi | n/a | no hook system; these degrade to the entrypoint files and manual `plumb context` |
+| lifecycle hooks | Codex CLI, Cursor | **not yet** | both tools now ship real hook systems (Codex `hooks.json`/`[hooks]` with PreToolUse/Stop and more; Cursor `.cursor/hooks.json`, GA including cloud agents). Wiring Plumbline's digest and guard into them is tracked follow-up work; until then they read the entrypoint files |
+| — | Kimi | n/a | no hook system; degrades to the entrypoint files and manual `plumb context` |
 
 Every guard hook obeys the same two rules: it reads files and never runs gates,
 so it is fast enough to fire constantly; and it blocks only on a contradiction
