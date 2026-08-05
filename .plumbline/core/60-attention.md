@@ -1,5 +1,9 @@
 # Owner attention
 
+> **Obligation:** escalate owner-gated decisions with a recommendation (A1
+> parks one thread, A2 stops the run); record every decision you take instead
+> of escalating.
+
 Managed by Plumbline.
 
 Autonomous work regularly reaches a decision only the owner may make. Handling

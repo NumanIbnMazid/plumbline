@@ -1,143 +1,231 @@
-# Philosophy
+# Plumbline philosophy
 
-## The instrument
+## Why the name
 
-A plumb line is a weight on a string. It is the oldest instrument in
-construction, and it has never been improved, because it cannot be. Hang it and
-it tells you which way is down — not from memory, not from the last time someone
-checked, but from gravity, now, again.
+A plumb line does one simple job. You hang it, let it settle, and check the
+wall against it. It does not rely on yesterday's measurement.
 
-Masons trusted it for five thousand years for one reason: **it does not
-remember. It measures.** A wall built to a plumb line is true whether the mason
-is fresh or exhausted, whether it is the first course or the fortieth, whether
-anyone is watching.
+That is the useful idea behind this project. An AI agent can begin a session
+with clear instructions and gradually drift as the conversation grows,
+compaction rewrites earlier context, or another session takes over. The agent
+may sound just as certain after losing a detail. Plumbline gives it something
+outside the conversation to check again.
 
-That is the property autonomous coding agents lack, and the one this project
-supplies.
+## The motivation
 
-## The problem
+I do not want to replace the AI tools I already use. Claude, Codex, Cursor,
+Gemini, Kimi, and the tools that follow will keep adding better models,
+subagents, skills, hooks, session handling, telemetry, and interfaces.
+Plumbline should make those tools easier to trust during serious work without
+making them feel less like themselves.
 
-An agent that has been working for six hours is not the agent that started. Its
-context has been compacted, its earlier reasoning summarised, its instructions
-paraphrased through several generations of its own notes. Ask it at hour six what
-the rules were and it will tell you — fluently, confidently, and slightly wrong.
-Then it will act on that.
+The project therefore starts with instructions and documents. They describe how
+to plan, when to delegate, how long to continue, what evidence to keep, when to
+ask the owner, and how another session can take over. The host tool reads and
+acts on that guidance through its own systems.
 
-Every serious failure of long-running agent work traces back to the same root:
-**the agent was navigating by memory instead of by reference.** Rules drift.
-Assumptions calcify. A constraint stated once at 9pm is a vague impression by
-3am. And unlike a human, the agent has no felt sense of having forgotten.
+Some rules need machinery. A budget ceiling cannot depend on goodwill. Two
+agents should not be allowed to claim the same file and hope for the best. A
+crashed session needs a checkpoint outside its context window. Plumbline uses
+small hooks, gates, scripts, and optional local supervision for those jobs.
+They support the workflow without becoming another agent runtime.
 
-The usual response is to write better instructions. That does not work, because
-the problem is not the quality of the instruction; it is the decay of the
-channel. A perfect rule read once still decays.
+## The beliefs behind the product
 
-## The stance
+### Read the rule again
 
-Plumbline takes five positions.
+Long-running work should not depend on remembered instructions. Rules live in
+files and are read at session start, resume, and recovery from compaction. The
+run checkpoint carries the current brief and open work.
 
-**1. Read, don't remember.** Rules live in files and are read from disk at the
-start of every session, every resume, and every recovery from compaction. There
-is no privileged moment of instruction. The digest that opens a session is not a
-reminder — it is the measurement, taken fresh.
+This is intentionally repetitive. Reading the current source again costs less
+than recovering from a confident decision based on a stale summary.
 
-**2. Mechanism over etiquette.** A file that politely asks to be read is a
-request, and requests are followed unevenly. A hook that injects the rules into
-the session is a mechanism, and mechanisms hold when nobody is watching. Wherever
-a tool offers a hook, Plumbline uses it. Where it does not, the entrypoint is
-still there — but the difference is named honestly rather than papered over.
+### Give checkable rules a mechanism
 
-**3. Evidence over narrative.** An agent's account of its work is a story it
-tells; the files it left behind are what happened. Checkpoints, journals, ledgers,
-gate results. If a claim exists only in a conversation, it does not exist. This
-is also what makes work resumable: a stranger — a different agent, a different
-tool, or you on Monday — can pick up a run from its files alone, because those
-files were never a summary of the work. They were the work.
+Prose is good for judgement. It can explain when a decision is sensitive, how
+to choose an orchestration tier, or what a useful handoff contains. Code is
+better for a boundary that has an exact answer.
 
-**4. Authority stays with the owner.** The harness never decides what only a
-person should decide. It escalates with a recommendation and stops. An
-autonomous system that quietly makes irreversible calls is not autonomous; it is
-unsupervised. The mode switch, the budget ceilings, the project's own rules — all
-of them belong to the owner, and the agent may read them but never edit them.
+Plumbline uses both. A hook can inject rules. A claim can refuse a file
+collision. A gate can check that a command ran. A supervisor can stop at a
+budget ceiling. The written rule explains why the mechanism exists and what to
+do when the situation is ambiguous.
 
-**5. Beside the tool, never in front of it.** The market is full of layers that
-sit between you and the coding agent — wrappers, runtimes, control planes. Most
-are well built. Almost all become a bottleneck, and the reason is not quality but
-speed: Claude Code, Cursor, Codex, Gemini and Grok are shipping real capability
-every few weeks and researching it far harder than any third party can. A layer
-in the middle has to model each new thing before you are allowed to use it, so
-you get it late, degraded, or not at all — and the day the tool ships natively
-what the layer approximated, the approximation becomes debt somebody has to keep
-alive. The wrapper ends up competing with the thing it wraps, and losing, on its
-own users' time. So Plumbline never proxies the tool, never owns the
-conversation, and never asks you to give up a capability in order to stay
-governed.
+### Keep evidence outside the conversation
 
-## What follows from that
+An agent's final account is useful, but it is not enough. The checkpoint,
+findings, decisions, event record, ledger, diff, and gate output show what
+happened.
 
-**Two layers, never one.** Universal governance is managed and replaceable;
-your project's rules are yours and untouchable. They live in separate
-directories so that upgrading the first cannot endanger the second. Most
-harnesses fail here: they mix vendor policy with project policy, and the first
-upgrade forces a choice between staying stale and losing your own work.
+Files also make the work portable. A different agent, tool, or person should be
+able to resume from the run directory without reconstructing the night from a
+chat transcript.
 
-**Plain files, no daemon, no database, no cloud.** Any tool can read them. Any
-editor can fix them. Nothing rots behind an API. When the harness itself fails,
-you are left with markdown and JSON in a directory you understand — the worst
-case is legible.
+### Leave authority with the owner
 
-**Wind down before you hit the wall.** A run that stops spawning work at 80% of
-its budget turns a hard cut at 100% from a catastrophe into an interruption. The
-same discipline applies to usage limits, which arrive on someone else's schedule:
-prepare for the cut and the cut stops mattering.
+Agents should make ordinary, reversible decisions inside the agreed scope. If
+they ask about every detail, autonomy becomes another form of supervision.
 
-**Structure, not simulation.** Roles exist to produce artifacts — a plan, a
-diff, a verdict. Not to hold meetings. An orchestrator with specialised workers
-is sound engineering; a dozen agents role-playing a company in a chat log is
-theater that bills by the token. Depth is capped at two for the same reason
-middle management is suspicious: it adds cost and loses information without
-producing anything.
+The master agent remains accountable for the entire assignment. It may ask a
+specialist to study a decision, compare options, or challenge an assumption.
+That specialist advises the master agent. It does not create a second authority
+chain.
 
-**Rules as prose, not as code.** This is the quiet one, and it compounds. A
-stronger model follows a well-written rule *better* — the same sentence gets more
-faithful obedience every time the frontier moves. Logic that encodes the same
-judgement in an interceptor gets nothing from a better model; it has to be
-rewritten to keep up. Governance written as text is the only kind that improves
-for free.
+The boundary matters more than the volume of decisions. Irreversible,
+outward-facing, sensitive, or scope-changing choices belong to the owner.
+Plumbline records the decisions an agent makes and gives the owner a clear
+place to answer the ones it cannot make.
 
-**Adopt, then delete.** When a tool ships natively what the harness has been
-approximating, the approximation goes and the native path is wired instead.
-Carrying both is how a harness becomes the bottleneck it was built to avoid, and
-it never happens in one decision — it happens as a dozen small, individually
-reasonable refusals to remove something that still works. The working test is
-simple: a coding tool released tomorrow should be usable with this the same day,
-at whatever tier its capabilities support, with no new release and no adapter.
+An agent can propose a new rule or skill after learning something useful. It
+cannot promote that proposal into its own future instructions. The owner
+controls the rule surface, budgets, modes, and permissions.
 
-The cost of that stance is worth stating as plainly as the benefit. Plumbline
-will always trail on tool-specific polish. It will never have the slickest
-integration with any one tool, because what a slick single-tool integration
-requires is exactly the thing it refuses to do. The tools are where the frontier
-is; this is where the evidence, the continuity, and the accountability live — and
-those are the parts that have to survive changing tools, not the parts that make
-one tool feel nicer.
+### Stay beside the host tool
 
-## What this is not
+Plumbline should not sit between the person and the AI tool. It does not need
+to own the chat, model calls, permission prompts, or live output. Those are the
+host's job.
 
-Not a model provider. Not a hosted service. Not a swarm framework. Not a
-wrapper. Not a replacement for judgment. Plumbline does not make an agent
-smarter; it makes an agent's work *checkable*, and it keeps the expensive
-failures — the silent drift, the lost night, the confident wrong claim — from
-being possible in the first place.
+This choice is practical. Host tools are changing quickly and have direct
+access to their own models and interfaces. Rebuilding their features would
+slow down adoption and create a second implementation to maintain. Plumbline
+instead uses native hooks, subagents, skills, telemetry, and status surfaces
+where they are available.
 
-A trellis does not grow the vine. It decides which way the vine can go.
+The native stream stays native. Plumbline can add a separate sign that a run
+started, a worker was assigned, a skill changed, a gate failed, or the owner is
+needed. It should never hide, reorder, restyle, or materially delay what the
+host already shows.
 
-## True by construction
+### Bring a bench, not another runtime
 
-The phrase is borrowed from engineering, where it means a property guaranteed by
-how a thing is built rather than verified after the fact. A wall built to a plumb
-line does not need to be inspected for plumb.
+Native subagents should be the first choice when they fit. They know their own
+host, inherit its improvements, and appear in the interface the owner is
+already watching. Plumbline should not hide them behind a competing worker
+system.
 
-That is the aim here. Not an agent that is asked to follow the rules and usually
-does, but a working environment where following them is the path of least
-resistance, drifting from them is visible, and the evidence of either is on disk
-when you wake up.
+Native catalogs will never cover every project. Plumbline therefore brings a
+small bench of dependable roles for exploration, planning, implementation,
+review, security review, verification, and debugging. These are job
+descriptions that the host can run, not processes that Plumbline owns. The
+project owner can add specialists of their own, and those agents should appear
+in the same catalog without another registration step.
+
+A role earns a place on that bench through research and repeated need, not a
+clever title. Before adding one, Plumbline should check the current native
+catalogs, official host capabilities, and failures from real runs. If the host
+now offers the right specialist, Plumbline should use it instead of preserving
+a duplicate.
+
+Sometimes the right specialist does not exist yet. The master agent may study
+the work, explain the missing capability, and create a focused agent for that
+run. That freedom needs a firm edge. The temporary agent gets one parent, one
+bounded assignment, the least access it needs, a required handoff, and a clear
+end. It cannot make itself permanent. If it proves useful beyond the run, the
+owner decides whether to keep it.
+
+This gives the system room to adapt without letting improvised prompts turn
+into hidden architecture.
+
+### Keep the durable state plain
+
+The work record uses readable files rather than a required Plumbline cloud or
+database. That lets desktop tools, CLIs, IDEs, and people inspect the same
+state. It also leaves a useful record when a particular integration fails.
+
+Plumbline may run an optional local supervisor for unattended work and a local
+dashboard for monitoring. Neither changes who owns the model session. Remote
+sessions appear live in the dashboard only through a connection the host
+supports. Otherwise Plumbline labels the gap and reconciles the evidence at
+handoff.
+
+### Adopt the native feature and remove the fallback
+
+A fallback can be useful while a host lacks a capability. It should remain
+small and easy to remove.
+
+When the host provides a suitable native feature, Plumbline should use it and
+delete the old substitute in the same piece of work. Keeping both paths feels
+safer in the moment, but it creates permanent compatibility work and makes
+behavior harder to explain.
+
+## What this means in practice
+
+Governance has two ownership layers. Plumbline maintains universal rules and
+roles. The project owner maintains project rules, custom roles, skills, and
+configuration. An upgrade can replace the first layer but cannot rewrite the
+second.
+
+The agent catalog makes that ownership visible. An agent available through a
+host may belong to the vendor, the user, an organization, a plugin, or the
+project. Plumbline labels that origin separately from the host that executes
+it. It also labels roles supplied by Plumbline, persistent roles written by the
+owner, and temporary specialists created for one run. They share a portable
+contract for purpose, scope, access, limits, evidence, and handoff. The host
+may express that contract differently or support only part of it. Plumbline
+records the difference instead of pretending the behavior is identical.
+
+Multi-agent work has one accountable master agent, called the orchestrator. It
+owns the goal, breaks the assignment into useful units, staffs specialists,
+shares their findings, resolves decisions within scope, and integrates the
+whole result. Workers exist to return an artifact such as research, a plan, a
+change, or an independent verdict. They do not simulate meetings. Parallel
+work is used only when ownership is disjoint and the orchestrator can verify
+every result. The orchestrator itself is never a spawnable role in the catalog.
+
+The orchestrator owns continuation as well as delegation. At the autonomy level
+the owner chose, it keeps the full assignment moving through implementation,
+review, correction, and verification. It should not stop because one unit
+finished or one agent returned. It stops when the agreed outcome is verified,
+a budget or safety boundary is reached, or a genuine blocker requires the
+owner.
+
+Autonomous work stays bounded. Loops have a completion condition, cost and time
+ceilings, a circuit breaker, a checkpoint between attempts, and verification.
+The system prepares for interruption instead of treating a long uninterrupted
+session as normal. "Perfect" work means it meets the agreed acceptance criteria,
+passes its gates, and survives review. It is not permission to polish forever.
+
+Visibility should reduce uncertainty, not add noise. The host remains the best
+place to watch one live session. Plumbline adds the governance facts the host
+does not know and gives the owner a dashboard for work that spans tools,
+sessions, and projects.
+
+The owner should never have to guess whether Plumbline had a hand in something.
+An agent it selected, a skill it loaded, a model it changed, or a gate it ran
+gets one small `⚖ Plumbline` signature. The mark belongs on the native item
+when the host provides a proper place for it. Otherwise it appears in the
+nearest Plumbline status line and in the dashboard. It is provenance, not a
+watermark, so it does not belong on work Plumbline merely watched.
+
+Honesty is a product behavior. Unknown cost is shown as unknown. A hook that
+cannot run on a web surface is named as unavailable. A test is reported as
+passing only after it ran successfully. A disconnected session is not drawn as
+live.
+
+## The tradeoffs
+
+This approach will not produce identical integration everywhere. A desktop app
+may expose hooks and live subagents that its web version does not. A newly
+released tool may begin with instruction-file support and gain deeper
+integration only after its extension points have been tested.
+
+Plumbline also gives up the control that comes with a full wrapper. It cannot
+promise a custom rendering for every host event or silently repair every host
+limitation. That is deliberate. Preserving the original tool and adopting its
+new features quickly matter more than making every surface look uniform.
+
+Plain files and local processes are less convenient for a live remote dashboard
+than a hosted service would be. The project accepts that limit rather than
+creating a private cloud dependency that changes its nature.
+
+## The standard
+
+If Plumbline is working, the AI tool still feels like the tool the owner chose.
+The added workflow is easy to see and easy to inspect. One orchestrator keeps
+the complete assignment moving, uses specialists where they help, and remains
+accountable for the result. Work can continue without constant supervision,
+stop at the right boundaries, survive a change of session or tool, and leave
+enough evidence for another person or agent to understand exactly what
+happened.

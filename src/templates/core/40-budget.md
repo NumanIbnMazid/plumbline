@@ -1,5 +1,9 @@
 # Budget and cost discipline
 
+> **Obligation:** route models by task shape starting cheap; keep the ledger
+> honest (unknown cost is never zero); stop spawning work at the wind-down
+> threshold.
+
 Managed by Plumbline. Ceilings live in `plumbline.config.json` under `budgets`.
 
 ## Model routing

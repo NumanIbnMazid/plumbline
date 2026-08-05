@@ -1,5 +1,9 @@
 # Runs, checkpoints, and resume
 
+> **Obligation:** give multi-file or multi-sitting work a run; keep
+> `checkpoint.md` resumable by a stranger at all times; stop only for a named
+> stop condition.
+
 Managed by Plumbline.
 
 ## Operating modes
@@ -12,7 +16,7 @@ Pick one at session start; it sets the defaults for everything else.
 | Questions | ask freely | ask, keep working on independent items | **never wait**: assume conservatively and record it |
 | Checkpoint cadence | at phase ends | after each unit | after each unit **and** at least every 30 minutes |
 | Budget | session judgment | declared up front | ceilings enforced, wind-down mandatory |
-| Worker fan-out | as needed | ≤ 6 concurrent | ≤ 10, and none after wind-down |
+| Worker fan-out | as needed | practical ceiling 5, hard cap 6 | practical ceiling 5, hard cap 10; none after wind-down |
 | Escalation | just ask | attention file plus tracked record | attention file, tracked record, and a notification |
 | Watchdog | no | optional | required unless the owner turned it off |
 

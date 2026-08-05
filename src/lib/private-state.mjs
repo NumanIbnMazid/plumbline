@@ -3,12 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packageVersion } from './paths.mjs';
-import {
-  manualCliCommand,
-  releasedSnapshotCommandSet,
-  runtimeCommandSet,
-  runtimeDigest,
-} from './runtime-integrity.mjs';
+import { manualCliCommand, plainCommandSet } from './commands.mjs';
 import {
   inspectSafePath,
   readFileSnapshot,
@@ -17,7 +12,14 @@ import {
   safeReadFile,
 } from './safe-fs.mjs';
 
-export const PRIVATE_MANIFEST_SCHEMA = 2;
+/**
+ * Schema 3 is the plain-command era: the manifest records which node binary and
+ * which checkout the installation wired, and the exact command strings written
+ * into tool settings. Health is byte equality against those strings. Schema 2
+ * recorded a content-addressed runtime snapshot and eval-bootstrap commands;
+ * any schema-2 manifest is reported as stale and rewritten by init or wire.
+ */
+export const PRIVATE_MANIFEST_SCHEMA = 3;
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -102,8 +104,6 @@ export function privateLayout(root) {
     gitCommonDir: inGit ? gitState.common : null,
     excludePath: inGit ? gitState.exclude : null,
     storeRoot,
-    runtimeRoot: join(storeRoot, 'runtime'),
-    execRoot: join(storeRoot, 'exec'),
     installsRoot: join(storeRoot, 'installs'),
     installId,
     manifestPath: join(storeRoot, 'installs', installId, 'installed.json'),
@@ -143,37 +143,6 @@ function canonicalFile(path, label) {
   return canonical;
 }
 
-function canonicalDir(path, label) {
-  if (typeof path !== 'string' || !isAbsolute(path)) throw new Error(`${label} must be absolute.`);
-  let canonical;
-  try {
-    canonical = realpathSync(path);
-  } catch {
-    throw new Error(`${label} does not exist.`);
-  }
-  const stat = lstatSync(canonical);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${label} must be a canonical directory.`);
-  if (canonical !== resolve(path)) throw new Error(`${label} must be canonical.`);
-  return canonical;
-}
-
-function sameCommands(actual, expected, { legacy = false } = {}) {
-  if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false;
-  const keys = Object.keys(actual).sort().join(',');
-  const releasedKeys = legacy
-    ? 'claudeContext,cli,geminiContext,guards,statusLine'
-    : 'claudeContext,geminiContext,guards,statusLine';
-  const currentKeys = 'claudeContext,geminiContext,guards,statusLine,telemetry';
-  if (keys !== releasedKeys && (!legacy && keys !== currentKeys)) return false;
-  if (!actual.guards || Object.keys(actual.guards).sort().join(',') !== 'Stop,TaskCompleted,TeammateIdle') return false;
-  if (keys === currentKeys) {
-    if (!actual.telemetry || Object.keys(actual.telemetry).join(',') !== 'claudePostToolUse') return false;
-    return JSON.stringify(actual) === JSON.stringify(expected);
-  }
-  const { telemetry: _telemetry, ...releasedExpected } = expected;
-  return JSON.stringify(actual) === JSON.stringify(releasedExpected);
-}
-
 function normalizedAbsolute(path, label) {
   if (typeof path !== 'string' || !isAbsolute(path) || resolve(path) !== path) {
     throw new Error(`${label} must be a normalized absolute path`);
@@ -181,36 +150,33 @@ function normalizedAbsolute(path, label) {
   return path;
 }
 
-export function validatePrivateManifest(root, manifest, { verifyRuntime = true, win = process.platform === 'win32' } = {}) {
-  const layout = privateLayout(root);
-  try {
-    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('manifest must be an object');
-    if (manifest.schemaVersion !== PRIVATE_MANIFEST_SCHEMA) throw new Error('unsupported schema version');
-    if (manifest.projectRoot !== layout.projectRoot) throw new Error('manifest belongs to another project root');
-    if (typeof manifest.plumbline !== 'string' || typeof manifest.installedAt !== 'string') throw new Error('manifest metadata is incomplete');
-    const authenticated = validateAutomaticIdentity(layout, manifest, { verifyRuntime, win });
-    if (!authenticated.valid) throw new Error(authenticated.reason);
-    const source = manifest.source;
-    const nodePath = authenticated.identity.nodePath;
-    const sourceRoot = canonicalDir(source.packageRoot, 'source package root');
-    const sourceScript = canonicalFile(source.scriptPath, 'source script');
-    if (sourceScript !== join(sourceRoot, 'bin', 'plumb.mjs')) throw new Error('source script does not belong to source package root');
-    const sourceIdentity = { nodePath, sourceRoot, sourceScript };
-    if (source.cliCommand !== manualCliCommand(sourceIdentity, { win })) throw new Error('manual CLI command does not match source identity');
-
-    const identity = { ...authenticated.identity, sourceRoot, sourceScript };
-    return { valid: true, layout, manifest, identity, sourceIdentity, commands: manifest.automaticCommands };
-  } catch (error) {
-    return { valid: false, layout, manifest, reason: error.message };
-  }
+/**
+ * Byte equality against the exact command set this source identity produces.
+ * There is deliberately no weaker acceptance: a near-miss is foreign.
+ */
+function sameCommands(actual, expected) {
+  if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false;
+  if (Object.keys(actual).sort().join(',') !== 'claudeContext,geminiContext,guards,statusLine,telemetry') return false;
+  if (!actual.guards || Object.keys(actual.guards).sort().join(',') !== 'Stop,TaskCompleted,TeammateIdle') return false;
+  if (!actual.telemetry || Object.keys(actual.telemetry).join(',') !== 'claudePostToolUse') return false;
+  return JSON.stringify(actual) === JSON.stringify(expected);
 }
 
-export function authenticateRecordedCommands(layout, manifest, {
-  win = process.platform === 'win32',
-} = {}) {
+/**
+ * Recompute the command set from the recorded source identity and require the
+ * recorded commands to match byte for byte. No hashes, no snapshot — the
+ * recorded node binary and checkout ARE the identity.
+ */
+export function authenticateRecordedCommands(layout, manifest, { win = process.platform === 'win32' } = {}) {
   try {
     if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('manifest must be an object');
-    if (manifest.schemaVersion !== PRIVATE_MANIFEST_SCHEMA) throw new Error('unsupported schema version');
+    if (manifest.schemaVersion !== PRIVATE_MANIFEST_SCHEMA) {
+      throw new Error(
+        manifest.schemaVersion === 2
+          ? 'manifest is from the eval-bootstrap era (schema 2); run "plumb init" to re-record it plainly (only init writes the ownership manifest), then "plumb wire" if your tool settings already exist'
+          : 'unsupported schema version',
+      );
+    }
     if (manifest.projectRoot !== layout.projectRoot) throw new Error('manifest belongs to another project root');
     const source = manifest.source;
     if (!source || typeof source !== 'object') throw new Error('source identity is missing');
@@ -218,68 +184,32 @@ export function authenticateRecordedCommands(layout, manifest, {
     const sourceRoot = normalizedAbsolute(source.packageRoot, 'source package root');
     const sourceScript = normalizedAbsolute(source.scriptPath, 'source script');
     if (source.scriptPath !== join(source.packageRoot, 'bin', 'plumb.mjs')) throw new Error('source script path is inconsistent');
-    const automatic = manifest.automatic;
-    if (!automatic || typeof automatic !== 'object') throw new Error('automatic identity is missing');
-    if (!/^[a-f0-9]{64}$/.test(automatic.digest ?? '')) throw new Error('automatic digest is invalid');
-    if (automatic.storeRoot !== layout.storeRoot) throw new Error('private store does not match this project');
-    if (automatic.packageRoot !== join(layout.runtimeRoot, automatic.digest)) throw new Error('runtime root is outside the private content store');
-    if (automatic.execRoot !== layout.execRoot) throw new Error('execution root is outside the private store');
-    if (automatic.entryModule !== 'src/cli/main.mjs') throw new Error('automatic entry module is unsupported');
-    const runtime = inspectSafePath(layout.privateAnchor, automatic.packageRoot, { final: 'directory' });
-    if (!runtime.exists) throw new Error('private runtime root is missing');
-    const identity = {
-      nodePath,
-      sourceRoot,
-      sourceScript,
-      storeRoot: automatic.storeRoot,
-      privateAnchor: layout.privateAnchor,
-      packageRoot: automatic.packageRoot,
-      execRoot: automatic.execRoot,
-      digest: automatic.digest,
-      entryModule: automatic.entryModule,
-    };
-    if (!sameCommands(manifest.automaticCommands, runtimeCommandSet(identity, { win }))) {
+    const identity = { nodePath, sourceRoot, sourceScript };
+    if (source.cliCommand !== manualCliCommand(identity, { win })) throw new Error('manual CLI command does not match source identity');
+    if (!sameCommands(manifest.automaticCommands, plainCommandSet(identity, { win }))) {
       throw new Error('automatic commands do not match their recorded identity');
     }
-    if (runtimeDigest(identity.packageRoot) !== identity.digest) throw new Error('private runtime content is invalid');
     return { valid: true, identity, commands: manifest.automaticCommands };
   } catch (error) {
     return { valid: false, reason: error.message };
   }
 }
 
-function validateAutomaticIdentity(layout, manifest, options = {}) {
-  const authenticated = authenticateRecordedCommands(layout, manifest, options);
-  if (!authenticated.valid) return authenticated;
+export function validatePrivateManifest(root, manifest, { win = process.platform === 'win32' } = {}) {
+  const layout = privateLayout(root);
   try {
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('manifest must be an object');
+    if (typeof manifest.plumbline !== 'string' || typeof manifest.installedAt !== 'string') throw new Error('manifest metadata is incomplete');
+    const authenticated = authenticateRecordedCommands(layout, manifest, { win });
+    if (!authenticated.valid) throw new Error(authenticated.reason);
+    // The recorded checkout must still exist and still be the recorded shape;
+    // a moved or deleted checkout means every wired command is dead.
     const nodePath = canonicalFile(authenticated.identity.nodePath, 'Node executable');
-    const execution = inspectSafePath(layout.privateAnchor, authenticated.identity.execRoot, { final: 'directory' });
-    if (!execution.exists) throw new Error('private execution root is missing');
-    return { ...authenticated, identity: { ...authenticated.identity, nodePath } };
+    const sourceScript = canonicalFile(authenticated.identity.sourceScript, 'source script');
+    const identity = { ...authenticated.identity, nodePath, sourceScript };
+    return { valid: true, layout, manifest, identity, sourceIdentity: identity, commands: manifest.automaticCommands };
   } catch (error) {
-    return { valid: false, reason: error.message };
-  }
-}
-
-function validateLegacyManifest(root, manifest, { win = process.platform === 'win32' } = {}) {
-  try {
-    const layout = privateLayout(root);
-    const identity = manifest?.runtime;
-    if (!identity || typeof identity !== 'object') throw new Error('legacy runtime identity is missing');
-    const nodePath = canonicalFile(identity.nodePath, 'legacy Node executable');
-    if (!/^[a-f0-9]{64}$/.test(identity.digest ?? '')) throw new Error('legacy digest is invalid');
-    const expectedRoot = join(layout.projectRoot, '.plumbline', 'runtime', identity.digest);
-    if (identity.packageRoot !== expectedRoot || identity.scriptPath !== join(expectedRoot, 'bin', 'plumb.mjs')) {
-      throw new Error('legacy runtime path is not the released worktree layout');
-    }
-    if (runtimeDigest(expectedRoot) !== identity.digest) throw new Error('legacy runtime content is invalid');
-    const expected = releasedSnapshotCommandSet({ nodePath, packageRoot: expectedRoot, digest: identity.digest }, { win });
-    if (!sameCommands(manifest.automaticCommands, expected, { legacy: true })) {
-      throw new Error('legacy commands do not match their runtime identity');
-    }
-    return { valid: true, layout, manifest, commands: manifest.automaticCommands, legacy: true };
-  } catch (error) {
-    return { valid: false, reason: error.message, legacy: true };
+    return { valid: false, layout, manifest, reason: error.message };
   }
 }
 
@@ -305,7 +235,9 @@ export function readOwnershipState(root, options = {}) {
   if (!privateValue.missing) {
     if (privateValue.invalid) return { status: 'invalid', source: 'private', layout, reason: privateValue.reason };
     const validated = validatePrivateManifest(root, privateValue.value, options);
-    const authenticated = validated.valid ? validated : authenticateRecordedCommands(layout, privateValue.value, options);
+    const authenticated = validated.valid
+      ? validated
+      : authenticateRecordedCommands(layout, privateValue.value, options);
     return validated.valid
       ? { status: 'valid', source: 'private', ...validated }
       : {
@@ -328,16 +260,19 @@ export function readOwnershipState(root, options = {}) {
   if (tracking.state === 'tracked') {
     return { status: 'tracked-legacy', source: 'legacy', layout, manifest: legacy.value ?? null };
   }
-  if (legacy.invalid) return { status: 'invalid', source: 'legacy', layout, reason: legacy.reason };
-  const validated = validateLegacyManifest(root, legacy.value, options);
-  return validated.valid
-    ? { status: 'valid', source: 'legacy', ...validated }
-    : { status: 'invalid', source: 'legacy', layout, manifest: legacy.value, reason: validated.reason };
+  return {
+    status: 'invalid',
+    source: 'legacy',
+    layout,
+    manifest: legacy.invalid ? null : legacy.value,
+    reason: legacy.invalid
+      ? legacy.reason
+      : 'pre-release manifest without private ownership state; run "plumb init" to record one',
+  };
 }
 
 export function buildPrivateManifest(root, { config, surface, identity, commands, installedAt = new Date().toISOString() }) {
   const layout = privateLayout(root);
-  const sourceIdentity = { nodePath: identity.nodePath, sourceRoot: identity.sourceRoot, sourceScript: identity.sourceScript };
   return {
     schemaVersion: PRIVATE_MANIFEST_SCHEMA,
     plumbline: packageVersion(),
@@ -347,14 +282,7 @@ export function buildPrivateManifest(root, { config, surface, identity, commands
       nodePath: identity.nodePath,
       packageRoot: identity.sourceRoot,
       scriptPath: identity.sourceScript,
-      cliCommand: manualCliCommand(sourceIdentity),
-    },
-    automatic: {
-      storeRoot: identity.storeRoot,
-      packageRoot: identity.packageRoot,
-      execRoot: identity.execRoot,
-      digest: identity.digest,
-      entryModule: identity.entryModule,
+      cliCommand: manualCliCommand(identity),
     },
     automaticCommands: commands,
     core: surface.core,

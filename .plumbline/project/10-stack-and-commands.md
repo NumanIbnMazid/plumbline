@@ -11,7 +11,8 @@ limit or a crash without losing work, and no claim of completion outlives the
 evidence for it.
 
 The owner's canonical direction is `VISION.md` at the repository root. Every
-non-trivial change cites a decision (`D1`…`D16`) or a vision item (`V1`…`V27`)
+non-trivial change cites a decision (`D1` through `D17`) or a vision item (`V1`
+through `V28`)
 from that file. A change that cannot name one is scope creep.
 
 ## Layout

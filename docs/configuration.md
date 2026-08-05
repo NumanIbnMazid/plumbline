@@ -55,9 +55,10 @@ Tool telemetry is a separate opt-in from tool governance:
 ```
 
 With `tools.claude: true`, a fresh `plumb init` or `plumb upgrade` can then
-create a machine-local Claude Code `PostToolUse` hook. The hook runs through
-the same content-verified private runtime as the session digest and status
-line. It aggregates native events into the active run's
+create a machine-local Claude Code `PostToolUse` hook. It is the same plain
+command shape as the session digest and status line, and runs with
+`--best-effort` so a repairable installation problem stays quiet rather than
+erroring after every tool call. It aggregates native events into the active run's
 `tool-telemetry.json`; the dashboard reads that bounded aggregate.
 
 The default is `"off"` because the hook executes after every matching tool

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { automaticWiringHealth } from './bridges.mjs';
+import { CLAUDE_SETTINGS_FILES, automaticWiringHealth } from './bridges.mjs';
 import { listRuns } from './runs.mjs';
 import { listClaims } from './claims.mjs';
 import { readEvents } from './events.mjs';
@@ -10,8 +10,8 @@ import { stopGuard } from './guard.mjs';
 /**
  * The enforcement hooks beyond `Stop`.
  *
- * `VISION.md` §1 names enforcement as one of the four things Plumbline supplies
- * that no tool will build for you, and two hooks were wired: `SessionStart`
+ * `VISION.md` names mechanism as the layer that prevents or records failures
+ * where guidance alone cannot, and two hooks were wired for it: `SessionStart`
  * injects the digest, `Stop` runs the completion guard.
  *
  * The tools expose more, and the gaps sit exactly where the promises are
@@ -92,20 +92,53 @@ export function teammateIdleGuard(paths, config, { agent = '' } = {}) {
   return { block: false, reason: 'nothing is being abandoned' };
 }
 
-/** What `doctor` reports: which hooks this project actually has wired. */
+/**
+ * What `doctor` reports: which hooks this project actually has wired.
+ *
+ * Both settings files, not one. Claude Code reads the shared and the local
+ * file together, so reporting only the local one printed "hooks: none wired"
+ * in a repository whose shared file was injecting the digest on every session.
+ * The source file is carried through because "which file is this coming from"
+ * is the first thing an owner needs in order to fix it.
+ */
 export function wiredHooks(root) {
-  const file = join(root, '.claude', 'settings.local.json');
-  if (!existsSync(file)) return [];
-  try {
-    const settings = JSON.parse(readFileSync(file, 'utf8'));
-    const health = automaticWiringHealth(root);
-    return Object.entries(settings.hooks ?? {})
-      .filter(([, entries]) => Array.isArray(entries) && entries.length > 0)
-      .map(([name, entries]) => ({
+  const health = automaticWiringHealth(root);
+  // "Ours" means byte-equal to a command this installation recorded — never a
+  // marker match, which let a copied entry in committed settings launder
+  // itself into Plumbline's own (PR #109 review finding S6).
+  const commands = health.ownership?.status === 'valid' ? health.ownership.commands : null;
+  const recorded = new Set(
+    commands
+      ? [
+          commands.claudeContext,
+          commands.statusLine,
+          commands.telemetry?.claudePostToolUse,
+          ...Object.values(commands.guards ?? {}),
+        ].filter((value) => typeof value === 'string')
+      : [],
+  );
+  const seen = new Map();
+  for (const relativePath of CLAUDE_SETTINGS_FILES) {
+    const file = join(root, ...relativePath.split('/'));
+    if (!existsSync(file)) continue;
+    let settings;
+    try {
+      settings = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const [name, entries] of Object.entries(settings?.hooks ?? {})) {
+      if (!Array.isArray(entries) || entries.length === 0) continue;
+      if (seen.has(name)) continue;
+      const entryCommands = entries.flatMap((entry) => (Array.isArray(entry?.hooks) ? entry.hooks : []))
+        .map((hook) => hook?.command)
+        .filter((command) => typeof command === 'string');
+      seen.set(name, {
         name,
-        ours: name === 'SessionStart' ? health.claude.healthy : JSON.stringify(entries).includes('PLUMBLINE_RUNTIME_SHA256'),
-      }));
-  } catch {
-    return [];
+        file: relativePath,
+        ours: entryCommands.some((command) => recorded.has(command)),
+      });
+    }
   }
+  return [...seen.values()];
 }

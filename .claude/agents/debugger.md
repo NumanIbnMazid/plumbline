@@ -1,6 +1,7 @@
 ---
 name: debugger
 description: Reproduces, isolates, and root-causes a failure before anything is changed. Use when something is broken and the cause is not obvious.
+model: sonnet
 tools: Read, Grep, Glob, Bash, Edit
 ---
 

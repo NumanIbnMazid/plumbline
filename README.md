@@ -5,13 +5,16 @@
 > A plumb line does not remember which way is down. It measures, every time you
 > hang it. Agents should read their rules the same way.
 
-Plumbline installs a two-layer rule surface into any repository, injects it into
-every AI session automatically, and gives long unattended runs the checkpoints,
-budgets, and auto-resume they need to survive a night without you.
+Plumbline installs a two-layer rule surface into any repository and exposes it
+through each tool's project instruction files. A verified session hook injects
+the live digest where the host and local settings allow it. Entrypoint-only
+tools read the same chain from `AGENTS.md` and can run `plumb context`
+explicitly. Long unattended runs get checkpoints, budgets, and auto-resume so
+they can survive a night without you.
 
 It works with the tools you already use — Claude Code, Cursor, Codex CLI, Kimi,
 Gemini CLI — because everything it writes is plain files any of them can read.
-No daemon, no database, no cloud, no runtime dependencies.
+No required daemon, database, cloud, or runtime dependency.
 
 ## Install
 
@@ -40,13 +43,12 @@ plumb check     # is this project actually governed?
 plumb dash      # open the dashboard
 ```
 
-Prefer not to link? Call it by path — `node ~/src/plumbline/bin/plumb.mjs init` —
-and `init` publishes the runtime closure into a private, content-addressed store
-beneath Git's common metadata directory. Automatic commands verify those bytes,
-copy them into a new unpredictable execution directory, run and await the fresh
-copy, then remove it. They never import the stable object directly and never use
-a project-relative alias, registry lookup, `npx`, or `PATH` fallback. Outside a
-Git worktree the same design uses `.plumbline/private/`. The command is
+Prefer not to link? Call it by path — `node ~/src/plumbline/bin/plumb.mjs init`.
+Every hook `init` wires is one plain line: the node binary, the absolute path
+to the package's `bin/plumb.mjs`, and the subcommand — readable in a settings
+diff, with no project-relative alias, registry lookup, `npx`, or `PATH`
+fallback. The ownership manifest lives beneath Git's common metadata directory
+(`.plumbline/private/` outside Git). The command is
 machine-specific in either case: every teammate runs `plumb init`, and refreshes
 it after moving or upgrading Node or the package. Interactive commands remain a
 direct canonical Node + source-script invocation, separate from automatic
@@ -61,12 +63,12 @@ plumbline.config.json      the switches — yours alone
   project/                 your rules: stack, domain, conventions
   WORKFLOW.md              how autonomous work is governed here
   runs/                    one directory per run: checkpoint, journal, ledger
-  private/                 automatic runtime/state fallback outside Git only
+  private/                 ownership-manifest fallback outside Git only
 AGENTS.md  CLAUDE.md  .cursor/rules/                    (shared bridges)
 .claude/settings.local.json                              (local Claude wiring)
 ```
 
-In Git repositories the private runtime and per-worktree ownership manifest live
+In Git repositories the per-worktree ownership manifest lives
 under `<git-common-dir>/plumbline/`, outside the branch-controlled worktree.
 Gemini is wired only when its untracked workspace settings path is missing.
 Claude follows the same creation-only boundary for
@@ -292,6 +294,25 @@ copy in `.plumbline/agents/` that `AGENTS.md` names, so a tool without subagents
 can be told to read the role file and adopt it inline. Cursor's copy carries
 `readonly` rather than a tool allowlist, because that is the field Cursor
 actually enforces.
+
+These shipped files are the Plumbline built-in class, not a separate worker
+runtime. The host still spawns the worker, enforces the capabilities it
+supports, and shows the native activity. The product direction in
+[D13](VISION.md#d13-every-agent-joins-one-visible-native-first-lifecycle) adds
+three other catalog classes: agents already available in the host, persistent
+agents written by the project owner, and specialists justified for one run.
+Issue [#116](https://github.com/NumanIbnMazid/plumbline/issues/116) tracks the
+shared contract, discovery, selection, host mapping, retirement, and explicit
+promotion lifecycle. This broader catalog is not implied to be shipped by the
+installer behavior above.
+
+The main session remains the only orchestrator. It owns shared findings,
+decisions within scope, final integration, and continuation of the whole
+assignment until the agreed result is verified or a named boundary blocks safe
+progress. When Plumbline causes or materially changes a host-visible item, the
+target design gives it one display-only `⚖ Plumbline` provenance path. Item
+level delivery is tracked in
+[#117](https://github.com/NumanIbnMazid/plumbline/issues/117).
 
 ## Keeping it up to date
 

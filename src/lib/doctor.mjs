@@ -115,12 +115,24 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
         : 'slash commands: not installed — run "plumb init"',
     );
   }
-  toolLines.push('codex / kimi: read AGENTS.md natively, no extra wiring needed');
+  // This line used to say Codex and Kimi "read AGENTS.md natively, no extra
+  // wiring needed". The second half stopped being true: Codex ships 11 hook
+  // events and Cursor's hooks are GA, so both could carry the digest by
+  // mechanism and today carry it only by instruction. That is a capability
+  // gap, and a gap gets named rather than rounded up to parity.
+  const instructionOnly = ['codex', 'cursor'].filter((tool) => config.tools[tool]);
+  if (instructionOnly.length > 0) {
+    toolLines.push(
+      `${instructionOnly.join(' / ')}: digest arrives by instruction (AGENTS.md), not by hook`
+      + ' — each ships a hook system Plumbline does not wire yet',
+    );
+  }
+  toolLines.push('any other tool: reads AGENTS.md as the portable entry file; no adapter, no enforcement');
   const hooks = wiredHooks(paths.root);
   toolLines.push(
     hooks.length === 0
       ? 'hooks: none wired'
-      : `hooks: ${hooks.map((hook) => `${hook.name}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
+      : `hooks: ${hooks.map((hook) => `${hook.name} in ${hook.file}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
   );
   sections.push({ title: 'Tool wiring', lines: toolLines });
 
@@ -235,7 +247,7 @@ function updateLine(readUpdate) {
 function toolStatus(root, tool, wiring) {
   if (tool === 'claude') {
     const bridged = existsSync(join(root, 'CLAUDE.md'));
-    return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${wiring.claude.state}`;
+    return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${wiring.claude.summary}`;
   }
   if (tool === 'cursor') {
     return existsSync(join(root, '.cursor', 'rules', 'plumbline.mdc'))
@@ -243,7 +255,7 @@ function toolStatus(root, tool, wiring) {
       : 'rule missing (run "plumb init")';
   }
   if (tool === 'gemini') {
-    return wiring.gemini.state;
+    return wiring.gemini.summary;
   }
   return existsSync(join(root, 'AGENTS.md')) ? 'AGENTS.md present' : 'AGENTS.md missing';
 }

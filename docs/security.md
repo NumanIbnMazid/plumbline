@@ -68,7 +68,7 @@ When `plumb watch` (re)launches the agent, it spawns the process with no shell a
 `plumb dash` is built around one premise: a dashboard that could change what it's reporting on would defeat the point of an owner-controlled configuration. See [dashboard](dashboard.md) for the full picture; the security-relevant specifics:
 
 - **Loopback-only.** The server binds to `127.0.0.1`. There's no flag or config field to widen it.
-- **Read-only.** Only `GET` is served; every other method gets `405 {"error":"read-only dashboard"}`. No endpoint accepts a body or writes anything.
+- **A closed write surface.** Reads are `GET`. The write path is a closed action vocabulary (pause/resume/stop a run, answer an attention entry, promote a lesson, edit settings/docs the owner already controls) with same-origin checks on every mutation — and **no executable value is ever accepted over HTTP**: no command, path, gate, filename, or agent launch. Controls write marker files the supervisor reads. The full mutation contract is in [dashboard](dashboard.md).
 - **Content-Security-Policy.** The HTML response carries:
 
   ```
@@ -97,18 +97,28 @@ returns `405` — the same refusal any non-`GET` request gets, regardless of end
 
 Every mechanism on this page — the gate sandboxing, the watchdog's refusals, the dashboard's posture — holds regardless of `mode` in `plumbline.config.json`. `regular` mode narrows when the *autonomous* machinery (prompt refinement, run directories) applies; it does not narrow any of the security mechanisms, which are wired into the commands themselves (`plumb check`, `plumb watch`, `plumb dash`) rather than into the mode switch. See [configuration](configuration.md#mode) for what mode does change.
 
-## Why automatic commands verify content, not just a path
+## Why automatic commands are plain, and what still protects them
 
-This ties directly to the typosquatting concern under [Dependencies](#dependencies) below. A `SessionStart` hook and the five-second status line fire unattended, so an absolute path into a mutable checkout is not enough. In Git repositories, `init` publishes the runtime closure below the canonical Git common metadata directory, where a branch checkout cannot populate it; non-Git projects use `.plumbline/private/`. The stable content object is still treated as mutable. Every invocation creates an unpredictable private execution directory, reads and hashes the exact stable bytes while copying those same bytes there, and imports only the fresh copy after an exact match. It rejects missing/extra closure entries, symlinks, and non-regular files. The stable object is never the import namespace, closing the check/open race. No project alias, `npx`, registry name, network lookup, global cache, or `plumb` from `PATH` participates.
+Every command Plumbline wires is one readable line — a canonical node binary,
+the absolute path to the installed package's `bin/plumb.mjs`, and the
+subcommand. No project alias, `npx`, registry name, network lookup, global
+cache, or `plumb` from `PATH` participates, which is the typosquatting defence
+that matters (see [Dependencies](#dependencies) below). Settings files that
+carry these commands are created `0600` and excluded from Git before they
+exist, so no other local user can rewrite what the owner's next session will
+execute and no `git add -A` can commit machine-local paths.
 
-The private, per-worktree manifest binds a canonical source/manual identity,
-private layout, runtime digest, entry module, and the complete reconstructed
-automatic command set. Partial, relocated, or command/runtime-tampered JSON is
-invalid ownership evidence. Only a semantically valid untracked legacy manifest
-can authenticate the first migration; a tracked legacy manifest is
-branch-controlled data and is never consulted as authority. Fixed exact released
-shapes cover pre-manifest installs. Rejected private objects are quarantined
-without being imported. See [tool integration](tools.md#what-the-hook-actually-runs).
+The per-worktree manifest records the source identity and the exact command
+strings written; health is byte equality against those strings, so a copied or
+similar-looking command in any settings file is reported as foreign, never
+adopted as Plumbline's own. What this deliberately does **not** defend against
+is an attacker who can already write to the installed checkout or the owner's
+settings — that attacker has won regardless of any verification scheme, which
+is why the previous base64 eval bootstrap (full package re-hash on every
+invocation, every five seconds via the status line) was retired: unreviewable
+machinery guarding an indefensible boundary. A leftover command from that era
+is reported as needing replacement and `plumb wire` replaces it. See
+[tool integration](tools.md#what-the-hook-actually-runs).
 
 ## Run directories and git
 

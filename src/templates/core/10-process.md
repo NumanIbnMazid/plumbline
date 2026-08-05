@@ -1,5 +1,9 @@
 # Work process
 
+> **Obligation:** track non-trivial work before doing it, keep status real,
+> discover the runtime's capabilities before starting, and call work done only
+> when it is integrated and verified.
+
 Managed by Plumbline. Project-specific process (tracker names, board fields,
 branch conventions) belongs in `.plumbline/project/`.
 

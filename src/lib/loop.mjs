@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stamp } from './time.mjs';
@@ -117,7 +118,14 @@ export async function loop(paths, config, runId, command, options = {}) {
 
     record(`iteration ${iteration}/${maxIterations}`);
     appendEvent(run.dir, { verb: 'spawn', actor: 'loop', object: `iteration ${iteration}` });
-    const result = await run1(command, run.dir);
+    // The repository root, never the run directory — an agent spawned inside
+    // `.plumbline/runs/<id>/` has no source to read and no gates to run (the
+    // same defect the watchdog fixed). Output is persisted and mirrored, not
+    // held only in an 8000-char tail.
+    const result = await run1(command, paths.root, {
+      outFile: join(run.dir, 'agent-output.log'),
+      mirror: options.mirror === false ? null : (options.mirrorStream ?? process.stdout),
+    });
 
     // Per-iteration verification: an iteration that leaves the tree red fixes it
     // or reverts before the next one starts, so a green run never rests on an
@@ -173,13 +181,30 @@ export async function loop(paths, config, runId, command, options = {}) {
   return { stopped: 'ceiling', iterations: maxIterations };
 }
 
-function run1(command, cwd) {
+function run1(command, cwd, { outFile = null, mirror = null } = {}) {
   return new Promise((resolve) => {
     const [program, ...args] = command;
     const child = spawn(program, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
     let tail = '';
+    // As in the watchdog: raw bytes out, decoded only for the tail.
+    const tailDecoder = new StringDecoder('utf8');
     const capture = (chunk) => {
-      tail = `${tail}${chunk}`.slice(-8000);
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      if (outFile) {
+        try {
+          appendFileSync(outFile, bytes);
+        } catch {
+          // The log is evidence, not a lifeline.
+        }
+      }
+      if (mirror) {
+        try {
+          mirror.write(bytes);
+        } catch {
+          // A closed mirror must never end an iteration.
+        }
+      }
+      tail = `${tail}${tailDecoder.write(bytes)}`.slice(-8000);
     };
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);

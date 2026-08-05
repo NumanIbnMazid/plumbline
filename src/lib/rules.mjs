@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { templatePaths } from './paths.mjs';
 import { guardedWrite } from './protected.mjs';
@@ -89,6 +89,48 @@ export function ruleSurface(paths) {
     coreCount: core.length,
     projectCount: project.length,
   };
+}
+
+/**
+ * The one-line `> **Obligation:** …` header a rule file opens with. The digest
+ * carries these lines so an agent can see what each file obliges before its
+ * domain comes up — and so a file that was never opened is a visible omission.
+ */
+export function ruleObligation(dir, name) {
+  let text;
+  try {
+    text = readFileSync(join(dir, name), 'utf8');
+  } catch {
+    return null;
+  }
+  const match = text.match(/^> \*\*Obligation:\*\*([^]*?)(?:\n\n|\n(?!>))/m);
+  if (!match) return null;
+  const line = match[1]
+    .split('\n')
+    .map((entry) => entry.replace(/^>\s?/, '').trim())
+    .join(' ')
+    .trim();
+  // This text is injected into every session preamble, in the block the model
+  // is told is governing. A hand-edited rule file must not be able to smuggle
+  // instructions, terminal escapes, or a wall of text through it: bound the
+  // length and strip anything that can reposition or hide rendered output.
+  // `plumb check` still reports the drift; this keeps the automatic path safe
+  // whether or not anyone runs it.
+  return line.replace(OBLIGATION_INERT, '').slice(0, OBLIGATION_MAX).trim();
+}
+
+/** Control and bidirectional characters, as in agent-stream's inertText. */
+const OBLIGATION_INERT = /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu;
+const OBLIGATION_MAX = 200;
+
+/**
+ * The obligation a managed core file is *supposed* to state, read from the
+ * shipped template rather than from the installed copy. This is what the
+ * digest carries, so an edit to `core/` cannot rewrite the sentence every
+ * session is handed — the edit shows up as drift in `plumb check` instead.
+ */
+export function shippedObligation(name) {
+  return ruleObligation(templatePaths.core, name);
 }
 
 /** Detect hand-edits to managed core rules — the most common silent drift. */
@@ -202,6 +244,14 @@ export function commandNames() {
  * Only project-level directories are written. A tool's user-level agents belong
  * to the owner and an upgrade must never reach them.
  */
+/**
+ * Claude Code accepts these aliases natively, so tiers route to real models by
+ * default there. Other tools keep the owner's explicit `models` mapping only:
+ * a Claude alias written into a Gemini or Cursor agent would not resolve, and
+ * a role whose model does not resolve fails to start instead of degrading.
+ */
+export const DEFAULT_CLAUDE_TIER_MODELS = { cheap: 'haiku', standard: 'sonnet', strong: 'opus' };
+
 export function installAgents(root, config) {
   const shipped = new Map();
   const spawnable = new Map();
@@ -218,6 +268,32 @@ export function installAgents(root, config) {
     if (!/^surface:\s*neutral\s*$/m.test(body)) spawnable.set(name, body);
   }
   if (shipped.size === 0) return [];
+
+  // D13: anything the owner dropped into `.plumbline/agents/` joins the
+  // workflow — validated only for having frontmatter, fanned out to every
+  // enabled tool exactly like a shipped role. Shipped names stay managed;
+  // owner files never shadow them here (an upgrade must stay deterministic),
+  // and `plumb check` reports a name collision instead of guessing.
+  const ownerDir = join(root, '.plumbline', 'agents');
+  const ownerDirIsReal = existsSync(ownerDir) && !lstatSync(ownerDir).isSymbolicLink();
+  const collisions = [];
+  for (const name of ownerDirIsReal ? listMarkdown(ownerDir) : []) {
+    const body = readTemplate(join(ownerDir, name));
+    if (shipped.has(name)) {
+      // An owner file named after a shipped role. Rewriting it would delete
+      // their work silently, so the shipped copy is withheld and `plumb check`
+      // reports the collision. Their file wins; nothing is destroyed.
+      if (body !== shipped.get(name)) {
+        collisions.push(name);
+        shipped.delete(name);
+        if (!/^surface:\s*neutral\s*$/m.test(body)) spawnable.set(name, body);
+        else spawnable.delete(name);
+      }
+      continue;
+    }
+    if (!/^---\n[\s\S]*?\n---\n/.test(body)) continue;
+    if (!/^surface:\s*neutral\s*$/m.test(body)) spawnable.set(name, body);
+  }
 
   const actions = [];
   const writeSet = (dir, set, transform, label) => {
@@ -240,18 +316,24 @@ export function installAgents(root, config) {
   // one does not degrade: the agent fails to start. The owner maps tiers to
   // real identifiers in `models`, and a tier left blank stays blank, which
   // every tool reads as "inherit the session's model".
-  const modelFor = (body) => {
+  const modelFor = (body, defaults = null) => {
     const tier = /^tier:\s*(\S+)\s*$/m.exec(body)?.[1];
-    return tier ? String(config.models?.[tier] ?? '').trim() : '';
+    if (!tier) return '';
+    const mapped = String(config.models?.[tier] ?? '').trim();
+    if (mapped) return mapped;
+    return defaults ? String(defaults[tier] ?? '').trim() : '';
   };
   // `tier:` is Plumbline's own field; no tool understands it, so it is replaced
-  // by that tool's own `model:` rather than shipped beside it.
-  const withModel = (body) => {
-    const model = modelFor(body);
+  // by that tool's own `model:` rather than shipped beside it. `memory:` is
+  // Claude-native persistent agent memory — passed through there, stripped for
+  // tools that do not document the field.
+  const withModel = (body, defaults = null) => {
+    const model = modelFor(body, defaults);
     return body.replace(/^tier:.*\n/m, model ? `model: ${model}\n` : '');
   };
+  const withoutMemory = (body) => body.replace(/^memory:.*\n/m, '');
 
-  const asIs = (name, body) => ({ filename: name, content: withModel(body) });
+  const asIs = (name, body) => ({ filename: name, content: withoutMemory(withModel(body)) });
 
   // Tool-neutral copy, named in AGENTS.md, so a tool with no subagent concept
   // (Kimi today) can still be told to read the file and adopt the role inline.
@@ -259,11 +341,18 @@ export function installAgents(root, config) {
   // an agent adopting the role inline can read the mapping itself.
   writeSet(join(root, '.plumbline', 'agents'), shipped, (name, body) => ({ filename: name, content: body }), '.plumbline/agents/');
 
-  // Claude and Gemini read markdown with YAML frontmatter and honour a `tools`
-  // allowlist, so the canonical file is written verbatim. Fields beyond
-  // name/description/tools are deliberately omitted: they are not
-  // interchangeable between these tools.
-  if (config.tools.claude) writeSet(join(root, '.claude', 'agents'), spawnable, asIs, '.claude/agents/');
+  // Claude reads markdown with YAML frontmatter and honours `tools`, `model`
+  // (including the native cheap/standard/strong → haiku/sonnet/opus default
+  // mapping), and `memory`. Gemini gets the same shape minus the fields it
+  // does not document.
+  if (config.tools.claude) {
+    writeSet(
+      join(root, '.claude', 'agents'),
+      spawnable,
+      (name, body) => ({ filename: name, content: withModel(body, DEFAULT_CLAUDE_TIER_MODELS) }),
+      '.claude/agents/',
+    );
+  }
   if (config.tools.gemini) writeSet(join(root, '.gemini', 'agents'), spawnable, asIs, '.gemini/agents/');
 
   // Cursor takes the same markdown but a different schema: there is no `tools`
@@ -279,7 +368,7 @@ export function installAgents(root, config) {
       spawnable,
       (name, body) => ({
         filename: name,
-        content: withModel(body).replace(/^tools:.*$/m, (line) =>
+        content: withoutMemory(withModel(body)).replace(/^tools:.*$/m, (line) =>
           `${line}\nreadonly: ${/\b(Edit|Write)\b/.test(line) ? 'false' : 'true'}`,
         ),
       }),
@@ -310,8 +399,88 @@ export function installAgents(root, config) {
       '.codex/agents/',
     );
   }
+  for (const name of collisions) {
+    actions.push({ item: `.plumbline/agents/${name}`, action: 'kept (yours — shadows a shipped role)' });
+  }
   return actions;
 }
+
+/**
+ * Owner files in `.plumbline/agents/` that shadow a shipped role name.
+ *
+ * The owner's file wins and is never overwritten, but a silent win is its own
+ * trap: an upgrade that ships a better `reviewer` would appear to do nothing.
+ * `plumb check` names the collision so the choice stays deliberate.
+ */
+export function agentCollisions(root) {
+  const dir = join(root, '.plumbline', 'agents');
+  if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) return [];
+  const shipped = new Map();
+  for (const name of listMarkdown(templatePaths.agents)) {
+    shipped.set(name, readTemplate(join(templatePaths.agents, name)));
+  }
+  return listMarkdown(dir).filter(
+    (name) => shipped.has(name) && readTemplate(join(dir, name)) !== shipped.get(name),
+  );
+}
+
+/**
+ * D13/D14: the owner's skill tier. A directory dropped into
+ * `.plumbline/skills/<name>/` containing `SKILL.md` is fanned out to every
+ * enabled tool that reads a skills directory — no registration step, no config
+ * edit. Only regular files are copied, symlinks are skipped, and Plumbline
+ * ships no skills of its own here: this layer is the owner's.
+ */
+export function installSkills(root, config) {
+  const source = join(root, '.plumbline', 'skills');
+  // A committed symlink here would redirect the fan-out at whatever it points
+  // at, so the directory itself must be a real directory, not a link.
+  if (!existsSync(source) || lstatSync(source).isSymbolicLink()) return [];
+  const skills = readdirSync(source, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .filter((name) => existsSync(join(source, name, 'SKILL.md')))
+    .sort();
+  if (skills.length === 0) return [];
+
+  const copyTree = (fromDir, toDir) => {
+    let written = 0;
+    safeEnsureDirectory(root, toDir);
+    for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
+      const from = join(fromDir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        written += copyTree(from, join(toDir, entry.name));
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const content = readFileSync(from);
+      const target = join(toDir, entry.name);
+      const current = existsSync(target) ? readFileSync(target) : null;
+      if (current === null || Buffer.compare(current, content) !== 0) {
+        guardedWrite(root, target, content);
+        written += 1;
+      }
+    }
+    return written;
+  };
+
+  const actions = [];
+  const targets = [
+    ...(config.tools.claude ? [join(root, '.claude', 'skills')] : []),
+    ...(config.tools.gemini ? [join(root, '.gemini', 'skills')] : []),
+  ];
+  for (const dir of targets) {
+    let written = 0;
+    for (const name of skills) written += copyTree(join(source, name), join(dir, name));
+    actions.push({
+      item: `${dir.slice(root.length + 1)}/ (${skills.length} skills)`,
+      action: written === 0 ? 'unchanged' : 'wired',
+    });
+  }
+  return actions;
+}
+
 
 /**
  * The shipped agent roles, parsed from their own definitions.

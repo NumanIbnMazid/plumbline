@@ -127,7 +127,7 @@ See [configuration](configuration.md) for what each `tools.*` switch controls, a
 
 ## Verifying the hook fired
 
-The mechanism, not the bridge file, is what matters. `plumb context` prints a session digest, and Claude Code—and Gemini when local workspace wiring is safe—gets a `SessionStart` hook. The automatic bootstrap pins canonical Node, source-origin, private-store, stable-object, digest, and entry identities. It hashes the exact stable bytes while copying them to an unpredictable private execution directory, then imports and awaits only that fresh copy. Missing, extra, changed, symlinked, or non-regular content fails closed before package code runs. The stable object is never the import namespace, and there is no project alias, registry lookup, `npx`, or PATH fallback. See [tool integration](tools.md) for the placeholder shape.
+The mechanism, not the bridge file, is what matters. `plumb context` prints a session digest, and Claude Code—and Gemini when local workspace wiring is safe—gets a `SessionStart` hook. The wired command is one plain readable line: the canonical Node binary, the absolute path to this package's `bin/plumb.mjs`, and the subcommand — no project alias, registry lookup, `npx`, or PATH fallback, and no shell. Plumbline records that exact string and treats only a byte-identical command as its own, so a similar-looking hook is reported rather than adopted. It does not verify the contents of the checkout it points at: anyone who can write there already has code execution in your sessions, so install Plumbline somewhere only you can write. See [tool integration](tools.md#what-the-hook-actually-runs) and [security](security.md#why-automatic-commands-are-plain-and-what-still-protects-them).
 
 ```bash
 plumb context

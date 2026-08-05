@@ -16,3 +16,6 @@ package-lock.json
 # describing its own dogfood install, so tracking it means "plumbline update"
 # dirties this clone every time it runs — and then refuses to run again.
 .plumbline/installed.json
+
+# Persistent subagent memory: local notes, never shared history
+.claude/agent-memory/

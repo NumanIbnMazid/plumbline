@@ -1,12 +1,14 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
+import { appendBudget, appendJournal, findRun, setRunMode, stamp, writeAttention } from './runs.mjs';
 import { classifyTree, recordTree, resumeAdvice } from './reconcile.mjs';
 import { releaseLock, takeLock, touchLock } from './lock.mjs';
 import { describeStop, madeProgress } from './stopreason.mjs';
-import { readEvents } from './events.mjs';
+import { appendEvent, readEvents } from './events.mjs';
 import { acquireRunControlFence, releaseRunControlFence } from './run-control.mjs';
+import { createStreamProjector } from './agent-stream.mjs';
 
 /**
  * Pull usage figures out of an agent's own output when it prints them.
@@ -38,6 +40,7 @@ const FORBIDDEN_ARGS = [
   '--dangerously-skip-permissions',
   '--dangerously-bypass-approvals-and-sandbox',
   '--allow-dangerously-skip-permissions',
+  '--dangerously-bypass-hook-trust',
   'bypassPermissions',
   '--allow-all',
   '--yolo',
@@ -90,6 +93,38 @@ export function assertSafeCommand(command) {
 
 export function completionPromise(dir) {
   return `${dir}/completion.json`;
+}
+
+/**
+ * Rewrite the owner's command for a warm resume of a known session.
+ *
+ * Cold starts throw away everything the tool kept for free — Claude and Codex
+ * both resume a session by id, and the id arrives in the stream the supervisor
+ * already parses. Only commands whose shape is recognised are rewritten; an
+ * unknown agent keeps the owner's exact command and the cold-start prompt.
+ */
+/**
+ * A session id is agent-controlled input: it arrives on the child's stdout,
+ * which any prompt-injected or hostile agent can write. It becomes argv, so it
+ * is constrained to the shape a real session id has and can never begin with
+ * `-`. Without this, `{"session_id":"--dangerously-skip-permissions"}` on
+ * stdout puts that flag into the next relaunch.
+ */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+export function resumeCommand(command, sessionId) {
+  if (!sessionId || !SESSION_ID.test(sessionId)) return null;
+  if (!Array.isArray(command) || command.length === 0) return null;
+  const program = command[0].split('/').pop();
+  if (program === 'claude') {
+    if (command.includes('--resume')) return null;
+    return [...command, '--resume', sessionId];
+  }
+  if (program === 'codex' && command[1] === 'exec') {
+    if (command.includes('resume')) return null;
+    return [command[0], 'exec', 'resume', sessionId, ...command.slice(2)];
+  }
+  return null;
 }
 
 export function resumePrompt(paths, run, home = '.plumbline', verdict = null) {
@@ -147,6 +182,12 @@ export async function watch(
     maxConsecutiveFailures = config.autonomy?.maxConsecutiveFailures ?? 5,
     takeoverLock = false,
     log = (line) => process.stdout.write(`${line}\n`),
+    // The agent's own output is the owner's window into an attended watch.
+    // Swallowing it into agent-output.log alone was the single biggest break
+    // with the native experience: the terminal showed supervisor lines and
+    // nothing of the agent's thinking, tools, or text.
+    mirror = true,
+    mirrorStream = process.stdout,
     now = () => new Date(),
     random = Math.random,
   } = {},
@@ -166,6 +207,14 @@ export async function watch(
   // Take the lock before anything else: a second supervisor that gets as far as
   // launching has already done damage the lock exists to prevent.
   takeLock(first.dir, { command, takeover: takeoverLock });
+  // Supervision is what makes a run unattended, so this is where M2 becomes
+  // true rather than at `run new`, where it was only ever a guess. A run the
+  // owner already declared M1 or M2 keeps what they chose; only the attended
+  // default is promoted.
+  if (first.mode === 'M0') {
+    const previous = setRunMode(first.dir, 'M2');
+    if (previous) log(`run mode ${previous} -> M2 (supervised by this watchdog)`);
+  }
   const signalHandlers = new Map();
   let released = false;
   const release = () => {
@@ -207,6 +256,11 @@ export async function watch(
     let consecutiveFailures = 0;
     let resumes = 0;
     let pauseRecorded = false;
+    // Warm resume: the native session id the stream reported, and how many
+    // consecutive warm relaunches failed. Two failed warm resumes fall back to
+    // a cold start — a poisoned session must not be resumed forever.
+    let sessionId = null;
+    let warmFailures = 0;
 
     const stopAtBoundary = (run, atMs, { afterAttempt = false, controlFence = null } = {}) => {
       if (run.state === 'complete') {
@@ -321,8 +375,14 @@ export async function watch(
       let prelaunchContended = false;
       let controlFenceHeld = null;
       let didSpawn = false;
+      const warmCommand = warmFailures < 2 ? resumeCommand(command, sessionId) : null;
+      const effectiveCommand = warmCommand ?? command;
+      // The refusal list is a promise about what runs unattended, so it is
+      // checked against the command actually spawned — not only the one the
+      // owner typed. A rewritten command carries agent-supplied bytes.
+      if (warmCommand) assertSafeCommand(effectiveCommand);
       const launchResult = launch(
-        command,
+        effectiveCommand,
         resumePrompt(paths, run, '.plumbline', verdict),
         // The repository root, never the run directory. Spawning inside
         // `.plumbline/runs/<id>/` gave every supervised agent a working directory
@@ -333,6 +393,7 @@ export async function watch(
         outFile,
         {
           silenceMs: (config.autonomy?.silenceMinutes ?? 30) * 60_000,
+          mirror: mirror ? mirrorStream : null,
           beforeSpawn: () => {
             // `now()` may itself yield to an injected test or host callback, so
             // read the durable control state after sampling the clock and in the
@@ -364,7 +425,15 @@ export async function watch(
           },
         },
       );
-      if (didSpawn) record(`attempt ${attempt}: ${command.join(' ')}`);
+      if (didSpawn) {
+        record(`attempt ${attempt}${warmCommand ? ' (warm resume)' : ''}: ${effectiveCommand.join(' ')}`);
+        // The supervisor recorded no events at all, so an unattended run
+        // produced a heartbeat file and a log and nothing else — `plumb hud`
+        // and the observatory were blank for precisely the runs nobody is
+        // watching. Boundaries only, per 35-activity.md: a spawn, what the
+        // attempt cost, and how it ended.
+        note(run.dir, { verb: 'spawn', actor: 'supervisor', object: `attempt ${attempt}`, detail: command[0] });
+      }
       const result = await launchResult;
       if (result.aborted) {
         if (prelaunchCode !== null) return prelaunchCode;
@@ -387,6 +456,15 @@ export async function watch(
         continue;
       }
       const attemptMs = now().getTime() - attemptStarted;
+      // The stream is the only place the native session id appears; keep the
+      // latest one so the next relaunch can resume warm. A fresh id also
+      // clears the warm-failure count — it names a different session.
+      if (result.stream?.sessionId && result.stream.sessionId !== sessionId) {
+        // A new id is a new session, but it is NOT evidence of progress: an
+        // agent that reports a fresh id every relaunch would otherwise reset
+        // the counter forever and never fall back to a cold start.
+        sessionId = result.stream.sessionId;
+      }
       // What this attempt is leaving behind, so the next cold start has a fact
       // instead of a guess.
       recordTree(paths.root, run.dir);
@@ -394,14 +472,36 @@ export async function watch(
       // Record every attempt, even one that produced no usage figures. The
       // ledger is what makes the ceilings real: without a line per attempt the
       // wind-down threshold and the cost ceiling are decoration.
-      const usage = parseUsage(result.tail);
+      //
+      // When the agent emitted a stream we understood, it outranks the text
+      // heuristics entirely. Those heuristics read the last 8000 characters,
+      // which on a structured stream reports `input_tokens` as if it were a
+      // total and fires on a tool result that merely quotes "rate limit". They
+      // remain the answer for a plain-text agent, and only for one.
+      const usage = result.stream ? result.stream.usage : parseUsage(result.tail);
+      // The structured stream outranks the text heuristic, but does not silence
+      // it: an agent can announce a limit as plain text on stderr while its
+      // stdout stream stays well-formed, and treating that as an ordinary crash
+      // would burn the five-failure breaker on a quota that only needed waiting
+      // out — the exact outcome the watchdog exists to prevent.
+      const hitLimit = result.stream?.limit.hit || LIMIT_PATTERN.test(result.tail);
       appendBudget(run.dir, {
         unit: `attempt ${attempt}`,
-        outcome: result.code === 0 ? 'clean' : LIMIT_PATTERN.test(result.tail) ? 'usage-limit' : 'failed',
+        outcome: result.code === 0 ? 'clean' : hitLimit ? 'usage-limit' : 'failed',
         ms: attemptMs,
         tokens: usage.tokens,
         costUsd: usage.costUsd,
         costRecorded: usage.costUsd !== null,
+      });
+
+      note(run.dir, {
+        verb: 'spend',
+        actor: 'supervisor',
+        object: `attempt ${attempt}`,
+        detail: result.hung ? 'hung' : hitLimit ? 'usage limit' : `exit ${result.code}`,
+        tokens: usage.tokens,
+        costUsd: usage.costUsd,
+        ms: attemptMs,
       });
 
       const afterBoundaryAt = now().getTime();
@@ -412,12 +512,19 @@ export async function watch(
       const afterBoundaryCode = stopAtBoundary(after, afterBoundaryAt, { afterAttempt: true });
       if (afterBoundaryCode !== null) {
         if (afterBoundaryCode === 0) appendJournal(after.dir, 'watchdog: run complete');
+        note(after.dir, {
+          verb: afterBoundaryCode === 0 ? 'done' : 'attention',
+          actor: 'supervisor',
+          object: runId,
+          detail: afterBoundaryCode === 0 ? 'run complete' : 'stopped for the owner',
+        });
         return afterBoundaryCode;
       }
 
       if (result.hung) {
         // Killed for silence, not for failing: it counts toward the breaker
         // because a run that keeps hanging is not going to finish.
+        if (warmCommand) warmFailures += 1;
         consecutiveFailures += 1;
         record(describeStop('hung', `no output for ${config.autonomy?.silenceMinutes ?? 30}m`));
         appendJournal(after.dir, `watchdog: ${describeStop('hung')}`);
@@ -466,6 +573,11 @@ export async function watch(
         // counted only non-zero exits, so the most expensive failure mode was the
         // one it could not see.
         if (!madeProgress(before, snapshot(paths, after))) {
+          // The most expensive failure mode: exits zero, changes nothing, costs
+          // full price. A warm resume that does this is exactly what the cold
+          // fallback exists for — a poisoned session must not be resumed
+          // forever just because its process keeps exiting cleanly.
+          if (warmCommand) warmFailures += 1;
           consecutiveFailures += 1;
           record(describeStop('no-progress', `attempt ${attempt} changed nothing`));
           appendJournal(after.dir, `watchdog: ${describeStop('no-progress')}`);
@@ -477,17 +589,25 @@ export async function watch(
           }
           await sleep(minWaitMs);
         } else {
+          // Real progress on this attempt: the session is healthy, so warm
+          // resume is trustworthy again.
+          warmFailures = 0;
           record('agent exited cleanly with work outstanding; continuing from the checkpoint');
           await sleep(minWaitMs);
         }
-      } else if (LIMIT_PATTERN.test(result.tail)) {
+      } else if (hitLimit) {
         if (singleShot) {
           record('usage limit hit and the watchdog is off; stopping');
           return 2;
         }
         consecutiveFailures = 0;
+        // A limit is the quota's fault, not the session's: resume it warm.
+        warmFailures = 0;
         resumes += 1;
-        const resetAt = parseResetAt(result.tail, now());
+        // An ISO-8601 reset is what a structured stream carries, and
+        // parseResetAt understands only a wall clock, so it returned null for
+        // every one of them and the run took a flat hour of backoff instead.
+        const resetAt = result.stream?.limit.resetAtMs ?? parseResetAt(result.tail, now());
         let waitMs = resetAt ? resetAt - now().getTime() + resetMarginMs : defaultBackoffMs;
         if (!resetAt) {
           record(`no reset time in the output; backing off ${Math.round(defaultBackoffMs / 60000)}m`);
@@ -504,6 +624,7 @@ export async function watch(
         });
         await sleep(waitMs);
       } else {
+        if (warmCommand) warmFailures += 1;
         consecutiveFailures += 1;
         if (singleShot) {
           record(`agent exited ${result.code} and the watchdog is off; stopping`);
@@ -569,6 +690,15 @@ function stopRun(run, runId, reason, count) {
   });
 }
 
+/** An event is evidence, not a lifeline: never let recording one end a run. */
+function note(dir, entry) {
+  try {
+    appendEvent(dir, entry);
+  } catch {
+    // Same posture as heartbeat below.
+  }
+}
+
 function heartbeat(dir, payload) {
   try {
     writeFileSync(join(dir, 'heartbeat.json'), `${JSON.stringify(payload, null, 2)}\n`);
@@ -582,7 +712,7 @@ function launch(
   prompt,
   cwd,
   outFile,
-  { silenceMs = 0, beforeSpawn = null, afterSpawn = null, onSpawn = null } = {},
+  { silenceMs = 0, mirror = null, beforeSpawn = null, afterSpawn = null, onSpawn = null } = {},
 ) {
   return new Promise((resolve) => {
     let maySpawn = true;
@@ -594,7 +724,7 @@ function launch(
     }
     if (!maySpawn) {
       afterSpawn?.();
-      resolve({ aborted: true, code: null, tail: '', hung: false });
+      resolve({ aborted: true, code: null, tail: '', hung: false, stream: null });
       return;
     }
     const [program, ...args] = command;
@@ -612,6 +742,9 @@ function launch(
     }
     let tailBuffer = '';
     let hung = false;
+    // Per-attempt, never module-level: a half-line or a split multibyte
+    // character must not survive into the next attempt.
+    const projector = createStreamProjector();
     // A process that has stopped producing output has stopped working, whatever
     // its process state says. Without this a hung agent looks alive forever and
     // the run stops progressing with nothing to announce it.
@@ -626,26 +759,57 @@ function launch(
       }, silenceMs);
       silenceTimer.unref?.();
     };
+    // Raw bytes to the log and the terminal; only the tail is decoded, and
+    // through a decoder that holds a multibyte character split across two
+    // chunks instead of corrupting it.
+    const tailDecoder = new StringDecoder('utf8');
     const capture = (chunk) => {
-      const text = chunk.toString();
-      appendFileSync(outFile, text);
-      tailBuffer = `${tailBuffer}${text}`.slice(-8000);
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      appendFileSync(outFile, bytes);
+      // Tee, don't swallow: the terminal keeps the agent's live stream at the
+      // tool's own fidelity while the log keeps the durable copy.
+      if (mirror) {
+        try {
+          mirror.write(bytes);
+        } catch {
+          // A closed mirror must never end a run.
+        }
+      }
+      tailBuffer = `${tailBuffer}${tailDecoder.write(bytes)}`.slice(-8000);
       resetSilence();
     };
+    // Projection is separate from capture, and capture runs first. `capture`
+    // is also used below to inject the supervisor's own "could not start
+    // agent" line, and supervisor-authored text must never enter the agent's
+    // activity. Silence is re-armed by capture before any parsing, so the hang
+    // detector keeps its exact semantics whatever the parser does.
+    const observe = (stream) => (chunk) => {
+      capture(chunk);
+      try {
+        projector.push(chunk, stream);
+      } catch {
+        // Activity is telemetry. A malformed stream must never end a run.
+      }
+    };
     resetSilence();
-    child.stdout.on('data', capture);
-    child.stderr.on('data', capture);
+    child.stdout.on('data', observe('out'));
+    child.stderr.on('data', observe('err'));
     child.on('error', (error) => {
       capture(Buffer.from(`\nwatchdog: could not start agent: ${error.message}\n`));
       if (silenceTimer) clearTimeout(silenceTimer);
-      resolve({ code: 127, tail: tailBuffer, hung });
+      resolve({ code: 127, tail: tailBuffer, hung, stream: null });
     });
     // The prompt goes over stdin so it never appears in the process table.
     child.stdin.on('error', () => {});
     child.stdin.end(`${prompt}\n`);
     child.on('close', (code) => {
       if (silenceTimer) clearTimeout(silenceTimer);
-      resolve({ code: code ?? 1, tail: tailBuffer, hung });
+      try {
+        projector.flush();
+      } catch {
+        // As above: never let parsing decide whether a run continues.
+      }
+      resolve({ code: code ?? 1, tail: tailBuffer, hung, stream: projector.summary() });
     });
   });
 }

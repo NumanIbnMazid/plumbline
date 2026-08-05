@@ -1,5 +1,20 @@
 # Current functionality and handoff
 
+> **v0.2 "radical thin, native-first" (2026-08-05, branch
+> `feat/v02-radical-thin`) supersedes parts of this page.** The eval-bootstrap
+> verified runtime is retired — every wired hook is now one plain readable
+> command, recorded byte-for-byte in the install manifest (see
+> [tools.md](tools.md#what-the-hook-actually-runs)). `plumb watch` mirrors the
+> agent's stream to the terminal and resumes native sessions warm
+> (`claude --resume` / `codex exec resume`). The session digest is an index
+> (golden rules + project layer always; other core files read on touch, each
+> carrying a one-line obligation header). Claude roles route tiers to native
+> model aliases by default and the reviewer family carries `memory: project`;
+> owner agents in `.plumbline/agents/` and owner skills in
+> `.plumbline/skills/<name>/` fan out automatically (D13/D14). Sections below
+> describing the content-addressed runtime, the full-surface mandatory read,
+> or unmirrored watch output describe the pre-v0.2 design.
+
 This is the practical snapshot of Plumbline at the Phase 3 visibility
 milestone through native tool telemetry. It answers three questions: what works
 now, how to use it, and what remains. The GitHub project is still the live
@@ -36,8 +51,8 @@ Installation currently provides:
 - an owner-controlled project layer under `.plumbline/project/`;
 - `AGENTS.md`, `CLAUDE.md`, Cursor rules, workflow prompts, and specialist role
   definitions in each enabled tool's native format;
-- an ignored, per-worktree private manifest and a content-addressed runtime
-  snapshot for every recurring executable hook;
+- an ignored, per-worktree private manifest recording the exact plain commands
+  wired into each tool;
 - creation-only machine-local Claude and Gemini settings. Existing settings
   are byte-preserved and reported for manual refresh rather than rewritten.
 
@@ -125,10 +140,13 @@ the installed governance surface and runs the repository gates.
 Security-sensitive behavior currently includes:
 
 - no permission, hook, review, or branch-protection bypass path;
-- recurring hooks execute only a canonical Node binary and a content-verified,
-  content-addressed private runtime;
-- exact authenticated command ownership and migration from the immediately
-  preceding released command shape;
+- recurring hooks execute a canonical Node binary and this package's own
+  `bin/plumb.mjs` by absolute path — no shell, no PATH, no alias, no registry
+  lookup. The contents of that checkout are **not** verified: anyone who can
+  write there already has code execution in your sessions, so install
+  Plumbline somewhere only you can write;
+- exact command ownership by byte equality against the recorded manifest, so a
+  similar-looking hook is reported rather than adopted;
 - creation-only local tool settings and exact compensation if Git tracking
   changes during publication;
 - no-shell watchdog and gate execution;

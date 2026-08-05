@@ -46,11 +46,15 @@ Conventional Commits:
 - One PR per logical change; refactors land before the features that need them.
 - Title in Conventional Commits form.
 - Describe what changed, why, how it was verified, and the risk.
-- All checks green before merge. When billing, usage, or CI limits stop the
-  gates from running at all, verify manually under
-  .plumbline/core/75-blocked-verification.md and record the evidence on the PR.
-  And bypass review or branch protection with proper notes and add it in somewhere 
-  so that unverified ones can be run and checked later.
+- All checks green before merge. This is the rule; the paragraph below is its
+  single, narrow exception, and it applies to nothing else.
+- **The one bypass.** When a GitHub Actions usage or billing limit stops CI
+  from running at all — not a failing check, not a slow one, not a review you
+  would rather skip — verify manually under
+  `.plumbline/core/75-blocked-verification.md`, record the evidence on the PR,
+  and land it. Add the run to the recorded-local ledger so the checks that
+  never executed can be re-run and confirmed once the limit resets. Anything
+  other than an exhausted CI quota follows the convention.
 - Never force-push a protected branch. On your own branch use
   `--force-with-lease`, never a plain `--force`.
 

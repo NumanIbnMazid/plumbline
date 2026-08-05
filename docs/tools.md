@@ -2,7 +2,12 @@
 
 This page covers what each supported tool reads, which ones get a real session hook versus only an entrypoint file, and how to wire `plumb context` manually into a tool Plumbline doesn't bridge automatically.
 
-Everything Plumbline writes is a plain file, so any tool that can read a markdown file or a JSON settings file can be governed by it. "Integration" here means what `plumb init`/`plumb upgrade` write automatically, gated by the `tools` switches in `plumbline.config.json` — see [configuration](configuration.md).
+Everything Plumbline writes is a plain file, so any tool that can read a
+markdown file or a JSON settings file can be governed by it. "Integration"
+here means what `plumb init` or `plumb upgrade` writes automatically. The
+tool-specific files are gated by `tools` switches in `plumbline.config.json`;
+the neutral `AGENTS.md`, `.plumbline/commands/`, and `.plumbline/agents/`
+bridges remain portable defaults. See [configuration](configuration.md).
 
 ## Summary
 
@@ -11,77 +16,89 @@ Everything Plumbline writes is a plain file, so any tool that can read a markdow
 | Claude Code | `CLAUDE.md`, `.claude/settings.local.json` | yes — local `SessionStart` runs the digest | `tools.claude` (default `true`) |
 | Gemini CLI | `AGENTS.md`, `.gemini/settings.json` | yes only when workspace settings are missing and untracked; every existing file is preserved | `tools.gemini` (default `false`) |
 | Cursor | `.cursor/rules/plumbline.mdc`, `AGENTS.md` | no — an `alwaysApply` rule, not an executed hook | `tools.cursor` (default `true`) |
-| Codex CLI | `AGENTS.md` | no | `tools.codex` exists in config (default `true`) but gates nothing — see below |
+| Codex CLI | `AGENTS.md`, `.codex/prompts/`, `.codex/agents/` | no | `tools.codex` controls the Codex-specific prompts and agents; `AGENTS.md` is always written |
 | Kimi | `AGENTS.md` | no | none — there is no `tools.kimi` switch |
 
 ## What the hook actually runs
 
-`plumb init` publishes `bin/`, `src/`, `dash/`, and `package.json` into a private
-content store. In Git this is `<git-common-dir>/plumbline/runtime/<sha256>/`; a
-non-Git project uses `.plumbline/private/runtime/<sha256>/`. Each automatic
-command pins the canonical Node path, source origin, private paths, entry
-module, and SHA-256 identity. On POSIX, the stored command has this conceptual
-shape (every labeled value is a placeholder, never a real user's path):
+Every command Plumbline writes into a tool's settings is one plain, readable
+line: the node binary that installed it, the absolute path to the package's
+`bin/plumb.mjs`, and the subcommand. On POSIX (placeholders, never a real
+user's path):
 
 ```
-'/ABSOLUTE/PATH/TO/NODE' '-e' '<PINNED-LOADER>' '<ENCODED-BOOTSTRAP>' '<PRIVATE-STORE>' '<PRIVATE-RUNTIME>' '<SHA256>' '<PRIVATE-EXEC>' '<SOURCE-ORIGIN>' 'src/cli/main.mjs' 'context'
+'/ABSOLUTE/PATH/TO/NODE' '/ABSOLUTE/PATH/TO/plumbline/bin/plumb.mjs' 'context'
 ```
 
-The bootstrap creates an unpredictable owner-only directory under private
-`exec/`, reads and hashes the stable-object bytes in deterministic order while
-copying those exact bytes there, imports and awaits only the fresh
-`src/cli/main.mjs`, propagates its real exit code, and removes the fresh
-directory. Missing/extra files, symlinks, non-regular entries, and digest drift
-are rejected before module loading. The stable object is never imported, which
-closes the hash/open race with a branch checkout. Windows uses corresponding
-safely double-quoted arguments. There is no mutable-source target,
-project-relative alias, `npx`, registry name, network lookup, or PATH fallback.
+An owner can audit that in a settings diff at a glance, which is the point.
+(Earlier releases routed every hook through a base64 eval bootstrap that
+re-hashed the whole package on each invocation — every five seconds via the
+status line. It defended against a tampered checkout at the cost of being
+unreviewable and generating its own defect class, and it is retired: a
+leftover command from that era is reported as needing replacement, and
+`plumb wire` replaces it.)
 
-Exact ownership lives in a versioned, semantically validated per-worktree
-manifest at `<git-common-dir>/plumbline/installs/<canonical-root-hash>/installed.json`
-(or `.plumbline/private/installs/...` outside Git). It binds the canonical
-worktree, source/manual identity, private layout, digest, entry module, and
-reconstructed automatic commands. Partial, relocated, tampered, or incoherent
-manifests grant no ownership. A valid untracked legacy manifest may authenticate
-the first migration; a tracked legacy manifest is repository content and is
-always inert. Fixed exact pre-manifest commands remain the only other authority.
+Ownership lives in a per-worktree manifest at
+`<git-common-dir>/plumbline/installs/<canonical-root-hash>/installed.json`
+(or `.plumbline/private/installs/...` outside Git). It records the source
+identity — which node, which checkout — and the exact command strings written.
+Health is byte equality against those strings: a command that is not
+byte-equal to the recorded one is foreign and is reported truthfully, never
+adopted. Partial, relocated, or tampered manifests grant no ownership; a
+schema-2 (eval-bootstrap era) manifest is reported as stale with the exact
+repair.
 
-These verified commands are intentionally machine-specific. Every teammate and
-every machine must run `plumb init` (or `plumb upgrade`) locally. Re-run it after
-moving or upgrading Node, moving the Plumbline clone/package, or changing which
-installed package should own the hooks.
-
-The bridge text shown to the *agent* says to run `plumb context`. The manual CLI
-is a safely quoted canonical Node executable plus the originating package's
-`bin/plumb.mjs`; it never points into private `runtime/` or ephemeral `exec/`.
-That separation keeps `update --check` truthful for clone installations.
+These commands are machine-specific by construction (they embed absolute
+paths). Every teammate and every machine runs `plumb init` (or `plumb wire`
+for settings that already exist) locally, and again after moving or upgrading
+Node or moving the Plumbline checkout.
 
 ## What gets written, concretely
 
-This is `AGENTS.md`'s managed block exactly as Plumbline writes it — the version read by Codex CLI, Kimi, and any other AGENTS.md-native tool:
+`AGENTS.md` gets a managed bridge with the current shape below. The installed
+file is the authority because managed wording may change with an upgrade. Codex
+CLI, Kimi, and any other AGENTS.md-native tool read this bridge.
 
-```markdown
+````markdown
 <!-- plumbline:begin — managed block, edits here are overwritten -->
 ## Governance (Plumbline)
 
-Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any
-tool that reads AGENTS.md). This block is a bridge: the rules live in the
-files below. Read them from disk at the start of every session and after
-every resume or compaction. Never act on a remembered version of a rule.
+Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any tool that reads AGENTS.md). This block is a bridge: the rules live in the files below.
+Read them from disk at the start of every session and after every resume or
+compaction. Never act on a remembered version of a rule.
 
-1. .plumbline/core/ — the managed rule surface. Read every file; they apply together.
-2. .plumbline/project/ — this project's own rules (stack, domain, conventions).
-3. .plumbline/WORKFLOW.md — how autonomous and long-running work is governed.
-4. plumbline.config.json — current mode, watchdog state, budgets, gates. Read it; never edit it.
+1. `.plumbline/core/00-golden-rules.md` — one page; binds every turn. Read it now.
+2. `.plumbline/project/` — this project's own rules. Read every file now.
+3. `.plumbline/WORKFLOW.md` — the index. It maps every other core file to the
+   moment you must open it (read-on-touch); each file opens with a one-line
+   obligation header, and the injected digest carries those lines.
+4. `plumbline.config.json` — current mode, watchdog state, budgets, gates. Read it; never edit it.
 
-Print the current session digest at any time: plumb context
+Print the current session digest at any time:
+
+```bash
+plumb context
+```
+
+Workflow prompts live in `.plumbline/commands/`. If this tool has slash
+commands they are already installed for it; if not, read the matching file
+and follow it. `plumb-run` starts governed work, `plumb-resume` continues an
+unfinished run, `plumb-check` verifies, `plumb-attention` escalates,
+`plumb-done` closes a run out, `plumb-status` reports.
+
+Specialised roles live in `.plumbline/agents/`. If this tool supports
+subagents they are already installed for it; if not, read the role file and
+adopt it. `orchestrator` is the role *this* session holds — it is the
+accountable parent of a run and is never spawned as a worker. The rest are
+workers: explorer, planner, implementer, reviewer, security-reviewer,
+verifier, debugger. The reviewer must never review its own work.
 
 Non-negotiable regardless of task: no unauthorized bypassing of hooks,
 branch protection, or permission checks; no secrets or private data in
 git; report a check as passing only when its command ran here and
 succeeded; escalate owner-gated decisions instead of guessing.
 <!-- plumbline:end -->
-```
+````
 
 `CLAUDE.md`'s block is identical except for one line — "Claude Code entry point." in place of the "Entry point for AI coding agents (…)" preamble — because the reading chain and the non-negotiables apply regardless of which tool is reading them. Everything outside the `<!-- plumbline:begin -->` / `<!-- plumbline:end -->` markers, in either file, is whatever you already had there.
 
@@ -114,7 +131,7 @@ that a manual refresh is required.
         "hooks": [
           {
             "type": "command",
-            "command": "'/ABSOLUTE/PATH/TO/NODE' '-e' '<PINNED-LOADER>' '<ENCODED-BOOTSTRAP>' '<PRIVATE-STORE>' '<PRIVATE-RUNTIME>' '<SHA256>' '<PRIVATE-EXEC>' '<SOURCE-ORIGIN>' 'src/cli/main.mjs' 'context'"
+            "command": "'/ABSOLUTE/PATH/TO/NODE' '/ABSOLUTE/PATH/TO/plumbline/bin/plumb.mjs' 'context'"
           }
         ]
       }
@@ -122,7 +139,7 @@ that a manual refresh is required.
   },
   "statusLine": {
     "type": "command",
-    "command": "'/ABSOLUTE/PATH/TO/NODE' '-e' '<PINNED-LOADER>' '<ENCODED-BOOTSTRAP>' '<PRIVATE-STORE>' '<PRIVATE-RUNTIME>' '<SHA256>' '<PRIVATE-EXEC>' '<SOURCE-ORIGIN>' 'src/cli/main.mjs' 'status-line'",
+    "command": "'/ABSOLUTE/PATH/TO/NODE' '/ABSOLUTE/PATH/TO/plumbline/bin/plumb.mjs' 'status-line'",
     "refreshInterval": 5
   }
 }
@@ -147,7 +164,7 @@ local exclude:
           {
             "name": "plumbline-governance",
             "type": "command",
-            "command": "'/ABSOLUTE/PATH/TO/NODE' '-e' '<PINNED-LOADER>' '<ENCODED-BOOTSTRAP>' '<PRIVATE-STORE>' '<PRIVATE-RUNTIME>' '<SHA256>' '<PRIVATE-EXEC>' '<SOURCE-ORIGIN>' 'src/cli/main.mjs' 'context' '--format' 'gemini-hook'",
+            "command": "'/ABSOLUTE/PATH/TO/NODE' '/ABSOLUTE/PATH/TO/plumbline/bin/plumb.mjs' 'context' '--format' 'gemini-hook'",
             "timeout": 10000
           }
         ]
@@ -164,10 +181,10 @@ local exclude:
 existing local/shared JSON is preserved and reported for manual refresh.
 
 This is a real, executed mechanism. `plumb check`, `plumb doctor`, and hook
-reporting share one parsed predicate: the private manifest/runtime must validate,
-local `hooks.SessionStart` must contain exactly the reconstructed command shape,
-and no authenticated stale shared hook may remain. A matching marker in a
-status line or guard cannot make a missing SessionStart look healthy.
+reporting share one parsed predicate: the private manifest must validate, and
+local `hooks.SessionStart` must contain exactly the recorded plain command —
+byte for byte. Nothing weaker counts as Plumbline's own wiring, so a copied or
+similar-looking command cannot make a missing SessionStart look healthy.
 
 ## Tool telemetry
 
@@ -223,10 +240,9 @@ Automatic capture attaches to the one active run and ignores unrelated parked
 work. If more than one run is active, the hook exits successfully without
 guessing and emits a one-line “telemetry skipped” diagnostic; use explicit
 `--run <runId>` import when association matters. Disabling either
-`tools.claude` or `telemetry.claude` makes a preserved hook inert. A damaged
-verified runtime is still refused before import, but this optional high-frequency
-hook exits quietly so one repairable snapshot does not produce an error after
-every tool call.
+`tools.claude` or `telemetry.claude` makes a preserved hook inert. The hook
+runs with `--best-effort`, so a repairable installation problem exits quietly
+rather than producing an error after every tool call.
 
 ## Gemini CLI
 
@@ -244,13 +260,17 @@ but the same creation-only filesystem boundary applies.
 
 ## Codex CLI
 
-Codex CLI reads `AGENTS.md` natively, which `plumb init` always writes (or merges into) regardless of any `tools.*` switch — the `AGENTS.md` bridge is written unconditionally, before the wiring logic even looks at the `tools` config. The `tools.codex` field exists in `plumbline.config.json` and is reported by `plumb doctor` (`codex: disabled in config` if you set it `false`), but setting it doesn't stop `AGENTS.md` from being written or from being read by Codex CLI — there is no separate Codex-specific file for it to gate. Treat `tools.codex` as a status label, not a real switch.
+Codex CLI reads `AGENTS.md` natively. `plumb init` always writes or merges that
+neutral bridge before it reads any `tools.*` switch. The `tools.codex` field
+controls Codex-specific workflow prompts under `.codex/prompts/` and worker
+definitions under `.codex/agents/`. Turning it off does not remove `AGENTS.md`
+or prevent Codex from reading that shared entrypoint.
 
 Codex CLI gets **no hook**. Nothing runs `plumb context` for it automatically.
 
 ## Kimi
 
-Kimi also reads `AGENTS.md` natively, and there is no `tools.kimi` field at all — it isn't part of the config schema, so it can't be toggled, and `plumb doctor`'s per-tool wiring status never mentions it individually. It appears only in a fixed trailer line: `codex / kimi: read AGENTS.md natively, no extra wiring needed`.
+Kimi also reads `AGENTS.md` natively, and there is no `tools.kimi` field at all — it isn't part of the config schema, so it can't be toggled, and `plumb doctor`'s per-tool wiring status never mentions it individually. It is covered by the trailer line `any other tool: reads AGENTS.md as the portable entry file; no adapter, no enforcement`.
 
 Kimi gets **no hook** either.
 
@@ -266,18 +286,18 @@ For any other tool — or for Codex CLI/Kimi if they later grow a hook mechanism
 
 1. Confirm the tool reads `AGENTS.md` (or point it at `CLAUDE.md`, which carries the same bridge content) as project-level instructions.
 2. If the tool supports a session-start, on-open, or pre-prompt hook that can
-   run a shell command and feed its output into context, use the same verified
-   private-runtime command. Run `plumb init --dry-run` on that machine to inspect
-   the safely quoted command, then `plumb init` to materialize its private state. The
-   conceptual POSIX shape is:
+   run a shell command and feed its output into context, use the same plain
+   command Plumbline writes for Claude and Gemini. Run `plumb init --dry-run`
+   on that machine to see the exact quoted string. The POSIX shape is:
 
    ```bash
-   '/ABSOLUTE/PATH/TO/NODE' '-e' '<PINNED-LOADER>' '<ENCODED-BOOTSTRAP>' '<PRIVATE-STORE>' '<PRIVATE-RUNTIME>' '<SHA256>' '<PRIVATE-EXEC>' '<SOURCE-ORIGIN>' 'src/cli/main.mjs' 'context'
+   '/ABSOLUTE/PATH/TO/NODE' '/ABSOLUTE/PATH/TO/plumbline/bin/plumb.mjs' 'context'
    ```
 
-   Do not replace it with a project alias, `npx`, or a PATH fallback: unattended
-   commands need verified authority. Refresh it when Node or the installed
-   Plumbline content identity changes.
+   Do not replace it with a project alias, `npx`, or a PATH fallback — an
+   unattended command must not depend on what happens to be resolvable at
+   invocation time. Re-run `plumb init` (or `plumb wire`) when Node or the
+   Plumbline checkout moves.
 3. If it doesn't support a hook, fall back to running `plumb context` yourself at the start of a session and pasting the digest in, or trust the `AGENTS.md` bridge's own pointer and accept that doing so depends on the model following it.
 
 ## Verifying wiring
@@ -305,9 +325,51 @@ The tool-neutral copy in `.plumbline/commands/` is the point of the design. Comm
 
 They are **managed files**: `plumb upgrade` replaces them, exactly like `.plumbline/core/`. If you want a different prompt, add your own command alongside rather than editing these — an edit is silently reverted on the next upgrade.
 
-A tool switched off in `plumbline.config.json` gets nothing written for it.
+A tool switched off in `plumbline.config.json` gets no tool-specific command
+files. The neutral command copies and the shared `AGENTS.md` bridge still
+exist.
 
-## Built-in agents
+## Agent model: current files and planned catalog
+
+Plumbline does not run a second worker system. The current product installs
+portable role files and translates supported fields into each tool's project
+format. The host still creates the model session, applies permissions, runs the
+worker, and renders its activity.
+
+D13 and issue [#116](https://github.com/NumanIbnMazid/plumbline/issues/116)
+define the complete native-first catalog:
+
+| Catalog class | Canonical definition | Lifetime |
+|---|---|---|
+| host-available | discovered read-only from the current host | whatever scope the host reports: vendor, user, organization, plugin, project, or session |
+| Plumbline built-in | managed role under `.plumbline/agents/` | replaced by Plumbline upgrades |
+| owner-authored | project role under `.plumbline/agents/` | persistent and never overwritten by Plumbline |
+| run-scoped | temporary definition under `<run>/agents/` | one run unless the owner explicitly promotes it |
+
+Definition origin is separate from execution. For example, a user-owned agent
+that Codex exposes remains user-owned and Codex-executed. The same distinction
+applies to the surface that shows it: desktop, CLI, web, cloud, and IDE may have
+different native capabilities even when the host name is the same.
+
+A reusable role definition describes selection, default capabilities, limits,
+artifact, verification, handoff, authority, lifetime, and host mappings. The
+orchestrator creates a separate invocation envelope for one assignment. That
+envelope records its parent, run, unit, inputs, file ownership, execution host
+and surface, resolved permissions and limits, output, evidence, result, and
+stop reason. Run details do not belong in the reusable definition.
+
+The complete discovery, normalization, matching, run-scoped rendering,
+promotion, and safe retirement lifecycle is delivery work in #116. The current
+implementation details below describe only what the installer and adapters do
+today. Project #9 remains the source of delivery status.
+
+Issue [#117](https://github.com/NumanIbnMazid/plumbline/issues/117) owns the
+item-level `⚖ Plumbline` provenance signature. A host may receive the signature
+only through a verified display-only field. It never goes into a prompt, agent
+description, tool schema, or native payload. If no safe annotation field
+exists, the nearest Plumbline boundary and dashboard item carry one signature.
+
+## Built-in role files today
 
 `plumb init` also installs the organizational model from `30-orchestration.md` as files, so a project has something to delegate to on day one rather than inventing a reviewer per repository.
 
@@ -380,24 +442,28 @@ The rules still apply to the delegate. A subagent loads the project's `CLAUDE.md
 
 ## Hook inventory
 
-`VISION.md` §1 names enforcement as one of the four things Plumbline supplies.
-These are the hooks each tool exposes, which Plumbline wires, and — where it
-does not — why. An unused hook should be a decision, not an oversight.
+The "What the product is" section in `VISION.md` names thin native integration
+as one of Plumbline's four parts. D17 requires each supported host surface to
+use verified native hooks where they fit and to report missing capability
+honestly. This inventory records the hooks each tool exposes, which ones
+Plumbline wires today, and why the rest remain unused.
 
 | Hook | Tool | Wired | Why |
 |---|---|---|---|
-| `SessionStart` | Claude Code, Gemini | always | injects the digest, so no session begins unaware of the rules |
+| `SessionStart` | Claude Code, Gemini | created only when the machine-local settings file is missing and safe to publish | injects the digest on fresh wiring; every existing settings file is preserved and may require manual refresh |
 | `Stop` | Claude Code | with `guard: "on"` | refuses a turn that ends with completion claimed and no passing gate |
 | `TaskCompleted` | Claude Code (agent teams) | with `guard: "on"` | a teammate marking its own task complete is the same contradiction; shares the `Stop` implementation |
 | `TeammateIdle` | Claude Code (agent teams) | with `guard: "on"` | refuses idling while holding a claim, or having started a unit with nothing written down |
-| `PreCompact` | Claude Code | **not yet** | re-injecting after compaction is #39 |
+| `PreCompact` | Claude Code | not needed | Claude Code's `SessionStart` fires with a `compact` matcher, and Plumbline's matcher-less hook covers it — the digest re-arrives after compaction with no extra wiring (#39) |
 | `PostToolUse` | Claude Code | with `telemetry.claude: "on"` on a fresh local settings file | aggregates native per-tool counts and timings without retaining raw calls, tool content, or transcripts |
 | `SessionEnd` | Claude Code | **not yet** | recording a session's end so a disappearance is distinguishable from a crash |
-| — | Cursor, Codex, Kimi | n/a | no hook system; these degrade to the entrypoint files and manual `plumb context` |
+| lifecycle hooks | Codex CLI, Cursor | **not yet** | both tools now ship real hook systems (Codex `hooks.json`/`[hooks]` with PreToolUse/Stop and more; Cursor `.cursor/hooks.json`, GA including cloud agents). Wiring Plumbline's digest and guard into them is tracked follow-up work; until then they read the entrypoint files |
+| — | Kimi | n/a | no hook system; degrades to the entrypoint files and manual `plumb context` |
 
 Every guard hook obeys the same two rules: it reads files and never runs gates,
 so it is fast enough to fire constantly; and it blocks only on a contradiction
 the run itself recorded, never on taste. All of them are behind the single
-`guard` switch, which is **off by default** — a hook that can refuse to finish
-is not something to turn on in someone's project uninvited — and switching it
-off removes them rather than leaving them installed and inert.
+`guard` switch, which is **off by default**. Fresh settings omit guard hooks
+while it is off. Existing settings remain byte-preserved when the switch
+changes; an authenticated retained command becomes inert and doctor reports
+that manual removal is required.

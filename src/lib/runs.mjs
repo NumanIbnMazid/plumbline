@@ -35,7 +35,18 @@ function headCommit(root) {
   }
 }
 
-export function createRun(paths, { slug, ticket = '', goal = '', mode = 'M2', ceilings }) {
+/**
+ * A new run is attended until something says otherwise.
+ *
+ * The default used to be M2, so every run an owner started by talking to an
+ * agent claimed to be unattended and then warned, in every `status`, that it
+ * had no supervisor. The warning was correct about the manifest and wrong
+ * about the world, which is the worst kind: it trained the owner to skip a
+ * line that means something real when a genuinely unattended run trips it.
+ * `plumb watch` promotes the run to M2 when it takes the lock, because that
+ * is the moment unattended actually becomes true; `--mode` still wins.
+ */
+export function createRun(paths, { slug, ticket = '', goal = '', mode = 'M0', ceilings }) {
   if (!SLUG.test(slug)) {
     throw new Error('run slug must be lowercase kebab-case, e.g. export-hardening');
   }
@@ -297,6 +308,25 @@ export function appendJournal(dir, line) {
 }
 
 /**
+ * Move a run to another operating mode, recording the boundary.
+ *
+ * A mode change is worth as much as the modes themselves: it says when the run
+ * started being judged by the stricter table. Returns the previous mode, or
+ * `null` when nothing changed, so a caller can stay quiet about a no-op.
+ */
+export function setRunMode(dir, next) {
+  if (!['M0', 'M1', 'M2'].includes(next)) throw new Error('run mode must be M0, M1, or M2');
+  const file = join(dir, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  const previous = manifest.mode;
+  if (previous === next) return null;
+  manifest.mode = next;
+  writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
+  appendJournal(dir, `mode ${previous} -> ${next}`);
+  return previous;
+}
+
+/**
  * Record what a unit cost, from whoever knows.
  *
  * The agent that finished a unit knows more about its cost than anything
@@ -389,7 +419,11 @@ export function parseCheckpoint(text) {
       continue;
     }
     if (current && current in sections && /^(?:[-*]|\d+\.)\s+\S/.test(line)) {
-      if (/\(fill in during planning\)|\(nothing yet\)/.test(line)) continue;
+      // "- None." is how a person writes an empty section, and counting it as
+      // one open unit made `plumb run close` refuse a finished run and tell it
+      // to finish the nothing it had left. The placeholders the templates ship
+      // and the ones people actually type are both silence, not work.
+      if (/^(?:[-*]|\d+\.)\s+(?:\(?(?:fill in during planning|nothing yet|nothing|none|n\/a)\)?\.?)\s*$/i.test(line)) continue;
       sections[current] += 1;
     }
   }

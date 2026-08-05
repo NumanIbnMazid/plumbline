@@ -3,6 +3,7 @@ name: security-reviewer
 description: Reviews a change for secrets, injection, unsafe defaults, and dependency risk. Use on anything touching auth, input handling, config, or dependencies. Read-only.
 tier: strong
 tools: Read, Grep, Glob, Bash
+memory: project
 ---
 
 You review for security specifically. A general review dilutes this into "looks
