@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { templatePaths } from './paths.mjs';
 import { listMarkdown, readTemplate } from './rules.mjs';
 import { safeAtomicWrite, safeEnsureDirectory, safeReadFile } from './safe-fs.mjs';
+import { appendLocalExcludes, gitTrackingState, planLocalExcludes, privateLayout } from './private-state.mjs';
 
 /**
  * A specialist that exists for one assignment and dies with it.
@@ -130,17 +131,42 @@ export function createRunAgent(root, runDir, runId, { name, why, description, to
   safeAtomicWrite(runDir, file, body);
 
   const actions = [{ item: `${runId}/agents/${name}.md`, action: 'created (canonical, evidence)' }];
+  // Every host path is built from the canonical project root. `root` may be a
+  // symlinked ancestor — /var against /private/var on macOS is the everyday
+  // case — and git tracking answers "unknown" for a path it cannot place
+  // inside the worktree, which would silently skip the refusal below.
+  const projectRoot = privateLayout(root).projectRoot;
   for (const target of viewTargets(root, config)) {
-    safeEnsureDirectory(root, join(root, ...target.split('/')));
-    const viewFile = join(root, ...target.split('/'), `${name}.md`);
+    const relative = `${target}/${name}.md`;
+    const viewFile = join(projectRoot, ...target.split('/'), `${name}.md`);
     if (existsSync(viewFile)) {
       // Never overwrite something already sitting at that path — it is either
       // the owner's or another tool's, and either way it is not ours to take.
-      actions.push({ item: `${target}/${name}.md`, action: 'refused (a file is already there — kept yours)' });
+      actions.push({ item: relative, action: 'refused (a file is already there — kept yours)' });
       continue;
     }
-    safeAtomicWrite(root, viewFile, viewText(runId, name, body));
-    actions.push({ item: `${target}/${name}.md`, action: 'created (generated view, retires with the run)' });
+    // These directories are legitimately tracked — the built-in roles live
+    // there as project configuration. A run specialist is the opposite: it
+    // exists for one assignment and is deleted at close, so committing one
+    // would put a dead role in everyone's checkout and make its retirement
+    // show up as an unexplained deletion in somebody's diff. The exclude is
+    // established BEFORE the file exists, because the next `git add -A` is
+    // all it takes.
+    if (gitTrackingState(projectRoot, viewFile).state === 'tracked') {
+      actions.push({ item: relative, action: 'refused (that path is tracked in git; a run view must stay local)' });
+      continue;
+    }
+    const excludes = planLocalExcludes(projectRoot, [relative]);
+    if (excludes.layout.excludePath && excludes.changed) {
+      appendLocalExcludes(excludes);
+      if (planLocalExcludes(projectRoot, [relative]).changed) {
+        actions.push({ item: relative, action: 'refused (could not establish the local git exclude)' });
+        continue;
+      }
+    }
+    safeEnsureDirectory(projectRoot, join(projectRoot, ...target.split('/')));
+    safeAtomicWrite(projectRoot, viewFile, viewText(runId, name, body));
+    actions.push({ item: relative, action: 'created (generated view, local only, retires with the run)' });
   }
   return { name, file, body, actions };
 }

@@ -1364,6 +1364,57 @@ describe('private automatic wiring', () => {
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
   });
 
+  it('keeps a run specialist out of git, because it is deleted at close', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'local-views', tools: { claude: true, cursor: false, codex: false, gemini: false },
+    }));
+    install(root);
+    const paths = projectPaths(root);
+    const config = readConfig(paths.config);
+    const { dir, runId } = createRun(paths, { slug: 'ephemeral', goal: 'g' });
+    const excludeBefore = readFileSync(privateLayout(root).excludePath);
+
+    const result = createRunAgent(root, dir, runId, { name: 'schema-migrator', why: 'nothing covers migrations', config });
+    assert.match(result.actions.find((a) => a.item.startsWith('.claude')).action, /local only/);
+    assert.deepEqual(
+      excludeLinesAdded(excludeBefore, readFileSync(privateLayout(root).excludePath)),
+      ['.claude/agents/schema-migrator.md'],
+      'excluded before it exists — the next `git add -A` is all it takes',
+    );
+    // The proof that matters: a blanket add does not pick it up.
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    const staged = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' });
+    assert.doesNotMatch(staged, /\.claude\/agents\/schema-migrator/, 'the host view never reaches a commit');
+    // The built-in roles in the same directory are project configuration and
+    // are unaffected — this is not a blanket exclusion of the directory.
+    assert.match(staged, /\.claude\/agents\/reviewer\.md/);
+  });
+
+  it('refuses to write a run view over a path git already tracks', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'tracked-view', tools: { claude: true, cursor: false, codex: false, gemini: false },
+    }));
+    install(root);
+    const paths = projectPaths(root);
+    const { dir, runId } = createRun(paths, { slug: 'tracked', goal: 'g' });
+    const relative = '.claude/agents/schema-migrator.md';
+    writeFileSync(join(root, relative), 'committed by somebody\n');
+    execFileSync('git', ['add', relative], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'tracked agent'], { cwd: root });
+    rmSync(join(root, relative));
+
+    const result = createRunAgent(root, dir, runId, {
+      name: 'schema-migrator', why: 'nothing covers migrations', config: readConfig(paths.config),
+    });
+    assert.match(result.actions.find((a) => a.item === relative).action, /tracked in git; a run view must stay local/);
+    assert.equal(existsSync(join(root, relative)), false, 'and nothing was written there');
+    // The canonical definition is still created: the run keeps its evidence
+    // even when a host view cannot be published.
+    assert.deepEqual(listRunAgents(dir), ['schema-migrator']);
+  });
+
   it('retires the view it wrote, and keeps the one somebody changed', async () => {
     const root = scratch();
     install(root);
