@@ -349,6 +349,8 @@ doctor` reports when updates are available.
 | `plumb status` | runs, spend, anything awaiting you |
 | `plumb run new\|show\|gate\|close` | manage and prove run directories |
 | `plumb summary <runId> [--json] [--since <stamp>]` | one evidence-derived page for a run |
+| `plumb agent list [--run <runId>]` | every role the orchestrator can choose from, in all four catalog classes |
+| `plumb agent new <name> --run <runId> --why "..."` | a specialist for this run only, justified before it is written and retired with the run |
 | `plumb watch <runId> -- <cmd>` | supervise an unattended run until it is done |
 | `plumb service install\|list\|uninstall` | keep a run supervised across reboots |
 | `plumb dash` | the dashboard |

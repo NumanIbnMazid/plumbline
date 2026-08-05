@@ -581,12 +581,52 @@ capable worker, shares findings through the run, decides within its authority,
 integrates the results, and keeps the complete assignment moving until it is
 verified or blocked by a recorded boundary.
 
-This normalized catalog and lifecycle are tracked in
+See the catalog you actually have:
+
+```bash
+plumb agent list --run <runId>
+```
+
+It shows all four classes together, with **definition origin and execution host
+kept separate** — a personal agent Codex exposes and a project file Cursor reads
+are different things. Entries shadowed by a higher-precedence role of the same
+name stay visible, because a role silently losing a name is the failure you
+cannot see.
+
+### A specialist for one run
+
+When nothing in that catalog fits, the orchestrator can write a role for the
+current assignment only:
+
+```bash
+plumb agent new schema-migrator --run <runId> \
+  --why "no built-in role covers a destructive migration: implementer has no rollback contract and verifier never writes"
+```
+
+`--why` is required, and it is not documentation. It is the evidence that the
+existing roles genuinely lack something. An orchestrator that can create a
+specialist for free will create one instead of reading the bench it already
+has. A name any built-in or owner role already holds is refused outright.
+
+The definition it writes into the run is evidence and stays there. What your
+tool reads is a generated view, kept out of git on purpose — it is deleted when
+the run closes, and a file destined for deletion has no business in your
+history. `plumb run close` removes that view **only** if it still matches what
+Plumbline wrote; one you edited is kept, and the journal says why.
+
+Promoting a specialist into `.plumbline/agents/` is your explicit action. It
+never happens on its own.
+
+The rest of the normalized lifecycle is tracked in
 [#116](https://github.com/NumanIbnMazid/plumbline/issues/116). The compact
 `⚖ Plumbline` mark for each host-visible item Plumbline caused or affected is
-tracked in [#117](https://github.com/NumanIbnMazid/plumbline/issues/117). The
-mark is display-only. It never changes the host's prompt, tools, permissions,
-output, or live stream. Project #9 is the source for what has shipped.
+tracked in [#117](https://github.com/NumanIbnMazid/plumbline/issues/117) — the
+provenance record behind it has shipped, so the mark now appears on run rows in
+`plumb hud` and the dashboard observatory, derived from a recorded event rather
+than from anything an agent says about itself. Work Plumbline only observed
+carries no mark. The mark is display-only: it never changes the host's prompt,
+tools, permissions, output, or live stream. Project #9 is the source for what
+has shipped.
 
 ---
 
