@@ -5,6 +5,7 @@ import { orchestrationCheck } from './hierarchy.mjs';
 import { wiredHooks } from './hooks.mjs';
 import { tierStatus } from './routing.mjs';
 import { automaticWiringHealth, claudeTelemetryHealth } from './bridges.mjs';
+import { agentRenderGaps } from './agents.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
 import { HOME_DIR, PACKAGE_ROOT, packageVersion } from './paths.mjs';
@@ -131,6 +132,24 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
       : `hooks: ${hooks.map((hook) => `${hook.name} in ${hook.file}${hook.ours ? '' : ' (not ours)'}`).join(', ')}`,
   );
   sections.push({ title: 'Tool wiring', lines: toolLines });
+
+  // D13: an unsupported field is a visible capability gap, not an optimistic
+  // compatibility claim. Plumbline already drops and translates these fields
+  // correctly when it renders a role; doing it silently still reads as "this
+  // role works everywhere", which is the claim that gets an owner hurt.
+  const gaps = agentRenderGaps(paths.root, config);
+  if (gaps.length > 0) {
+    sections.push({
+      title: 'Agent capability gaps',
+      lines: [
+        'Fields your roles declare that the host cannot enforce:',
+        ...gaps.map((gap) => `  ${gap.host}: ${gap.field} ${gap.effect} — ${gap.why}`),
+        'A prompt that asks an agent to avoid a tool is guidance. Only the host\'s own',
+        'configuration is enforcement — so do not route a sensitive unit to a host that',
+        'drops the boundary the unit depends on.',
+      ],
+    });
+  }
 
   const claudeTelemetry = claudeTelemetryHealth(paths.root, {
     ownershipState: installState,

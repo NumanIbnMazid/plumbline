@@ -353,3 +353,71 @@ export function agentCatalog(root, config, runDir = null) {
     selected: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)),
   };
 }
+
+/**
+ * What each host cannot honour from a canonical role definition.
+ *
+ * D13 is explicit that an unsupported field becomes "a visible capability gap,
+ * not an optimistic compatibility claim". Plumbline already drops and
+ * translates fields correctly when it renders a role — Cursor has no `tools`
+ * at all, Codex's TOML carries neither `tools` nor `memory`, only Claude
+ * honours persistent memory — but it did all of that silently. An owner
+ * reading a role that says `tools: Read, Grep` had no way to learn that in
+ * Cursor the agent inherits every tool the parent holds.
+ *
+ * Silent correctness is still a compatibility claim: it reads as "this role
+ * works everywhere".
+ */
+const RENDER_GAPS = {
+  claude: [],
+  gemini: [
+    { field: 'memory', effect: 'dropped', why: 'Gemini documents no persistent per-agent memory' },
+  ],
+  cursor: [
+    { field: 'memory', effect: 'dropped', why: 'Cursor removed agent memories; nothing persists between sessions' },
+    {
+      field: 'tools',
+      effect: 'translated',
+      why: 'Cursor has no per-agent tool allowlist — a subagent inherits the parent\'s tools — so the allowlist becomes readonly: true/false, which is the boundary Cursor actually enforces',
+    },
+  ],
+  codex: [
+    { field: 'memory', effect: 'dropped', why: 'not part of the Codex agent schema' },
+    {
+      field: 'tools',
+      effect: 'dropped',
+      why: 'the Codex agent schema carries name, description, model, and instructions only — a tool allowlist in the prompt is guidance, never enforcement',
+    },
+  ],
+};
+
+/**
+ * The gaps that actually matter here: a field this project's roles declare and
+ * an enabled host cannot enforce.
+ *
+ * Reporting a gap for a field nobody uses would be noise, so the declared
+ * fields are read from the roles as they exist rather than assumed.
+ */
+export function agentRenderGaps(root, config) {
+  const declared = new Set();
+  const sources = [templatePaths.agents, join(root, '.plumbline', 'agents')];
+  for (const dir of sources) {
+    if (!existsSync(dir)) continue;
+    for (const file of listMarkdown(dir)) {
+      const body = dir === templatePaths.agents
+        ? readTemplate(join(dir, file))
+        : safeReadFile(root, join(dir, file), { encoding: 'utf8', missingValue: '' });
+      const front = /^---\n([\s\S]*?)\n---/.exec(body)?.[1] ?? '';
+      for (const [, key] of front.matchAll(/^([a-z_]+):/gm)) declared.add(key);
+    }
+  }
+  const gaps = [];
+  for (const [host, entries] of Object.entries(RENDER_GAPS)) {
+    if (!config?.tools?.[host]) continue;
+    for (const entry of entries) {
+      if (!declared.has(entry.field)) continue;
+      gaps.push({ host, ...entry });
+    }
+  }
+  return gaps;
+}

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
-import { VIEW_MARKER, createRunAgent, listRunAgents } from '../src/lib/agents.mjs';
+import { VIEW_MARKER, agentRenderGaps, createRunAgent, listRunAgents } from '../src/lib/agents.mjs';
 import { SIGNATURE, signOnce, signatureFor } from '../src/lib/provenance.mjs';
 import { doctor } from '../src/lib/doctor.mjs';
 import { stopGuard } from '../src/lib/guard.mjs';
@@ -1362,6 +1362,40 @@ describe('private automatic wiring', () => {
       /kebab-case/,
     );
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
+  });
+
+  it('names the fields a host cannot enforce, for the roles that actually declare them', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const all = readConfig(paths.config);
+
+    const claudeOnly = agentRenderGaps(root, { tools: { claude: true } });
+    assert.deepEqual(claudeOnly, [], 'Claude honours every field the roles use');
+
+    const gaps = agentRenderGaps(root, { ...all, tools: { claude: true, cursor: true, codex: true, gemini: true } });
+    const find = (host, field) => gaps.find((gap) => gap.host === host && gap.field === field);
+    assert.equal(find('cursor', 'tools').effect, 'translated',
+      'Cursor enforces readonly instead — the allowlist is not silently honoured');
+    assert.equal(find('codex', 'tools').effect, 'dropped',
+      'a tool allowlist in a Codex prompt is guidance, never enforcement');
+    for (const host of ['gemini', 'cursor', 'codex']) {
+      assert.equal(find(host, 'memory').effect, 'dropped', host);
+    }
+    // A gap is only reported for a host the project actually uses.
+    assert.equal(agentRenderGaps(root, { tools: { claude: true, cursor: false, codex: false, gemini: false } }).length, 0);
+
+    // And only for a field some role actually declares. A host limitation
+    // nobody is relying on is trivia, not a gap — so every reported field has
+    // to appear in the frontmatter Plumbline renders from.
+    const declared = new Set();
+    for (const file of readdirSync(join(root, '.plumbline', 'agents'))) {
+      const front = /^---\n([\s\S]*?)\n---/.exec(readFileSync(join(root, '.plumbline', 'agents', file), 'utf8'))?.[1] ?? '';
+      for (const [, key] of front.matchAll(/^([a-z_]+):/gm)) declared.add(key);
+    }
+    for (const gap of gaps) {
+      assert.ok(declared.has(gap.field), `${gap.field} is reported but no role declares it`);
+    }
   });
 
   it('keeps a run specialist out of git, because it is deleted at close', () => {
