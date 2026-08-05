@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { templatePaths } from './paths.mjs';
+import { HOME_DIR, templatePaths } from './paths.mjs';
 import { guardedWrite } from './protected.mjs';
 import { safeEnsureDirectory } from './safe-fs.mjs';
 
@@ -541,4 +541,84 @@ export function installOutputPaths(root, config) {
     for (const name of spawnable) files.push(join(root, directory, name.replace(/\.md$/, extension)));
   }
   return files;
+}
+
+/**
+ * Every repository path the rule surface tells an agent to read.
+ *
+ * `.plumbline/project/00-README.md` states the rule this enforces: "A rule
+ * pointing at a file that moved is worse than no rule: it teaches agents the
+ * surface is stale." Nothing checked it, so the only way a dead pointer was
+ * ever found was by a human following it.
+ *
+ * Deliberately narrow about what counts as a reference. Backtick-quoted paths
+ * and markdown link targets are instructions to go and read something; a bare
+ * word that happens to contain a dot is not, and treating it as one would make
+ * the check noisy enough to switch off.
+ */
+export function ruleReferences(paths) {
+  const sources = [
+    ...listMarkdown(paths.core).map((name) => ({ file: `${HOME_DIR}/core/${name}`, path: join(paths.core, name) })),
+    ...listMarkdown(paths.project).map((name) => ({ file: `${HOME_DIR}/project/${name}`, path: join(paths.project, name) })),
+    { file: `${HOME_DIR}/WORKFLOW.md`, path: paths.workflow },
+  ];
+  const references = [];
+  for (const source of sources) {
+    let text;
+    try {
+      text = readFileSync(source.path, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const target of referencedPaths(text)) {
+      references.push({ ...source, target });
+    }
+  }
+  return references;
+}
+
+// A path is repository-relative and looks like a file or directory this
+// project owns. URLs, anchors, shell fragments, and anything absolute are
+// somebody else's business.
+const RULE_PATH = /^(?!https?:|mailto:|#|\/)[\w.@-]+(?:\/[\w.@-]+)*\/?$/;
+
+function referencedPaths(text) {
+  const targets = new Set();
+  for (const [, value] of text.matchAll(/`([^`\n]+)`/g)) {
+    const candidate = value.trim();
+    if (RULE_PATH.test(candidate) && /[./]/.test(candidate)) targets.add(candidate);
+  }
+  for (const [, value] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+    const candidate = value.split('#')[0].trim();
+    if (candidate && RULE_PATH.test(candidate)) targets.add(candidate);
+  }
+  return [...targets];
+}
+
+/**
+ * A referenced path that does not exist, and is not one the rule is telling the
+ * agent to *create*.
+ *
+ * The rule surface legitimately names files that only appear once work starts —
+ * `ATTENTION.md` exists when the owner is needed, `completion.json` when a run
+ * is proven done — so a run-directory member is described, never demanded.
+ */
+const CREATED_ON_DEMAND = new Set([
+  'ATTENTION.md', 'completion.json', 'checkpoint.md', 'journal.md', 'manifest.json',
+  'budget.jsonl', 'verification.jsonl', 'events.jsonl', 'decisions.jsonl', 'lessons.jsonl',
+  'findings/', 'agents/', 'plumbline.config.json', 'AGENTS.md', 'CLAUDE.md',
+]);
+
+export function danglingRuleReferences(paths) {
+  const dangling = [];
+  for (const reference of ruleReferences(paths)) {
+    if (CREATED_ON_DEMAND.has(reference.target)) continue;
+    // Only paths that name a directory this project actually governs. A rule
+    // may mention `package.json` or `src/` in a project that has neither, and
+    // inventing a finding out of that would be a lie about somebody's layout.
+    if (!reference.target.startsWith(`${HOME_DIR}/`)) continue;
+    if (existsSync(join(paths.root, ...reference.target.replace(/\/$/, '').split('/')))) continue;
+    dangling.push(reference);
+  }
+  return dangling;
 }

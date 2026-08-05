@@ -1338,6 +1338,56 @@ describe('private automatic wiring', () => {
     assert.ok(existsSync(claudeLocalFile(zeroAnswer)), 'default zero-answer init wires Claude');
   });
 
+  it('reports a rule that points at a file which is not there', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const config = readConfig(paths.config);
+    assert.equal(
+      checkInstall(paths, config).findings.filter((f) => /does not exist here/.test(f.what)).length,
+      0,
+      'a fresh install has no dead pointers',
+    );
+
+    const rule = join(paths.project, 'zz-local.md');
+    writeFileSync(rule, [
+      '# Local policy',
+      '',
+      'Read `.plumbline/core/00-golden-rules.md` before anything else.',
+      'The retired guidance used to live in `.plumbline/core/99-was-deleted.md`.',
+      'See [the workflow](.plumbline/WORKFLOW.md#the-lifecycle) for the order.',
+      'Run `npm test`, keep `src/` tidy, and read https://example.invalid/docs.',
+    ].join('\n'));
+
+    const findings = checkInstall(paths, config).findings.filter((f) => /does not exist here/.test(f.what));
+    assert.equal(findings.length, 1, 'exactly the dead pointer, nothing else');
+    assert.match(findings[0].what, /zz-local\.md points at \.plumbline\/core\/99-was-deleted\.md/);
+    assert.match(findings[0].fix, /an agent that follows it learns the rules are approximate/);
+    assert.equal(findings[0].level, 'warn');
+  });
+
+  it('does not invent findings from prose that merely looks like a path', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const rule = join(paths.project, 'zz-noise.md');
+    writeFileSync(rule, [
+      '# Noise',
+      '',
+      // Every one of these is a path-shaped thing the check must leave alone:
+      // another project\'s layout, a command, an anchor, a URL, an absolute
+      // path, and a run file that exists only once work starts.
+      'Keep `package.json` and `src/lib/` tidy. Run `npm test -- --changed`.',
+      'Escalate through `ATTENTION.md`; completion lands in `completion.json`.',
+      'See [the hooks docs](https://example.invalid/hooks) and [above](#top).',
+      'Never write to `/etc/hosts`.',
+    ].join('\n'));
+    assert.deepEqual(
+      checkInstall(paths, readConfig(paths.config)).findings.filter((f) => /does not exist here/.test(f.what)),
+      [],
+    );
+  });
+
   it('wires Codex by mechanism, excludes the machine-local command, and never calls it live', () => {
     const root = gitScratch();
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
