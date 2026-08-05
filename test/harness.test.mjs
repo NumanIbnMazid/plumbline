@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
+import { SIGNATURE, signOnce, signatureFor } from '../src/lib/provenance.mjs';
 import { doctor } from '../src/lib/doctor.mjs';
 import { stopGuard } from '../src/lib/guard.mjs';
 import { sessionDigest } from '../src/lib/context.mjs';
@@ -1336,6 +1337,60 @@ describe('private automatic wiring', () => {
     const result = install(zeroAnswer);
     assert.equal(result.fresh, true);
     assert.ok(existsSync(claudeLocalFile(zeroAnswer)), 'default zero-answer init wires Claude');
+  });
+
+  it('signs what Plumbline caused, and nothing else', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'signed', goal: 'Provenance' });
+
+    const caused = appendEvent(dir, { verb: 'spawn', agentId: 'w1', actor: 'implementer', object: 'unit-a' });
+    const observed = appendEvent(dir, { verb: 'spawn', agentId: 'w2', actor: 'native', object: 'unit-b', source: 'observed' });
+    assert.equal(caused.source, 'caused', 'a writer that did the thing records that it did');
+    assert.equal(observed.source, 'observed');
+
+    assert.equal(signatureFor(caused), SIGNATURE);
+    assert.equal(signatureFor(caused, { verb: true }), `invoked via ${SIGNATURE}`);
+    assert.equal(signatureFor(observed), null, 'merely observed work is never signed');
+    assert.equal(signatureFor(observed, { verb: true }), null);
+    assert.equal(signatureFor(null), null, 'and neither is nothing at all');
+
+    // An event written before provenance was recorded is not evidence of
+    // causation. Unsigned is the honest answer, not a retroactive claim.
+    assert.equal(signatureFor({ verb: 'spawn', agentId: 'old' }), null);
+
+    assert.throws(() => appendEvent(dir, { verb: 'spawn', source: 'invented' }), /unknown event source/);
+  });
+
+  it('signs the container once, not every update it emits', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'once', goal: 'No signature noise' });
+    for (let i = 0; i < 4; i += 1) {
+      appendEvent(dir, { verb: 'finding', agentId: 'w1', actor: 'explorer', object: 'unit-a' });
+    }
+    // A different unit for the same worker is a second thing worth marking.
+    appendEvent(dir, { verb: 'finding', agentId: 'w1', actor: 'explorer', object: 'unit-b' });
+    appendEvent(dir, { verb: 'finding', agentId: 'w2', actor: 'native', object: 'unit-c', source: 'observed' });
+
+    const signed = signOnce(readEvents(dir));
+    const marked = signed.filter((event) => event.signature);
+    assert.equal(marked.length, 3, 'run spawn, unit-a, unit-b — each container once');
+    assert.deepEqual([...new Set(marked.map((event) => event.signature))], [SIGNATURE]);
+    assert.equal(
+      signed.filter((event) => event.signatureInherited).length,
+      3,
+      'the three repeats inherit the mark instead of repeating it',
+    );
+    assert.equal(signed.find((event) => event.agentId === 'w2').signature, null);
+
+    // And the same rule through the production reader the HUD and dashboard use.
+    const agents = liveAgents(dir);
+    assert.equal(agents.find((agent) => agent.agentId === 'w1').signature, SIGNATURE);
+    assert.equal(agents.find((agent) => agent.agentId === 'w2').signature, null,
+      'an agent known only from the host\'s telemetry carries no Plumbline mark');
   });
 
   it('reports a rule that points at a file which is not there', () => {

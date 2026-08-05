@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readSync, readdirSync, watch as watchFiles, w
 import { EventEmitter } from 'node:events';
 import { join, relative } from 'node:path';
 import { readConfig } from '../lib/config.mjs';
+import { signatureFor } from '../lib/provenance.mjs';
 import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
@@ -68,8 +69,8 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
 
   plumb init [--dry-run]     install or repair governance in this project
   plumb context              print the session digest (used interactively and by Claude)
-  plumb context --format gemini-hook
-                             emit Gemini SessionStart JSON only
+  plumb context --format gemini-hook|codex-hook|cursor-hook
+                             emit that tool's SessionStart hook JSON only
   plumb guard stop|task-completed|teammate-idle
                              refuse to finish on unproven or abandoned work (hooks)
   plumb check [--gates]      verify the governance surface; --gates also runs them
@@ -86,7 +87,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              what this mode enforces, or change it
   plumb run lesson <runId> --note "..." [--why "..."]
                              record something this project should remember
-  plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID]
+  plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID] [--observed]
                              record what an agent is doing, so the status line
                              and the dashboard can show it
   plumb event ingest (--from F | --stdin) --format NAME
@@ -1312,8 +1313,13 @@ function cmdEvent(paths, config, rest) {
     tool: flag(rest, '--tool'),
     model: flag(rest, '--model'),
     skill: flag(rest, '--skill'),
+    // `--observed` is how a caller says "Plumbline did not do this, it only
+    // saw it". The default is `caused`, because every internal writer of this
+    // log is a Plumbline code path that did the thing it is recording.
+    source: rest.includes('--observed') ? 'observed' : flag(rest, '--source'),
   });
-  out(`${run.runId}  ${line.verb}  ${line.actor}${line.object ? `  ${line.object}` : ''}`);
+  const mark = signatureFor(line, { verb: true });
+  out(`${run.runId}  ${line.verb}  ${line.actor}${line.object ? `  ${line.object}` : ''}${mark ? `  ${mark}` : ''}`);
   return 0;
 }
 
@@ -1448,7 +1454,11 @@ function cmdHud(paths, config, rest) {
           ` events:${String(agent.events).padStart(3)}` +
           ` tokens:${agent.tokens ? `${Math.round(agent.tokens / 1000)}k` : '  -'}` +
           ` ${cost}` +
-          `  ${agent.verb}${agent.object ? ` ${agent.object}` : ''}`,
+          `  ${agent.verb}${agent.object ? ` ${agent.object}` : ''}` +
+          // Once, on the row that is the container — never on every update.
+          // An agent read out of the host's own telemetry stays unmarked, which
+          // is the whole point: a mark that appears on everything says nothing.
+          `${agent.signature ? `  ${agent.signature}` : ''}`,
       );
       if (agent.bottleneck) {
         out(`      └─ bottleneck: ${agent.bottleneck.tool} (${agent.bottleneck.avgMs}ms avg)`);

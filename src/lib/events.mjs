@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { parseStamp, stamp } from './time.mjs';
 import { safeAppendFile } from './safe-fs.mjs';
 import { readToolTelemetry } from './tool-telemetry.mjs';
+import { SIGNATURE, normalizeSource } from './provenance.mjs';
 
 /**
  * What a run's agents actually did, moment by moment.
@@ -99,6 +100,10 @@ export function appendEvent(dir, entry = {}) {
     agentId: text(entry.agentId) || 'main',
     object: text(entry.object),
     detail: text(entry.detail),
+    // Whether Plumbline caused this or merely watched it happen. Recorded at
+    // the write, never inferred at render: the signature is only worth
+    // anything if it cannot be attached to work Plumbline had no hand in.
+    source: normalizeSource(entry.source),
   };
   // Who spawned this agent. Optional, because most tools do not tell us — but
   // where it is known, it is the only way the log records the *shape* of the
@@ -187,6 +192,10 @@ export function liveAgents(dir, options = {}) {
       agent.toolCalls += 1;
     }
     agent.last = event;
+    // One caused event is enough to sign the whole container: an agent
+    // Plumbline spawned stays Plumbline's even when its later events are
+    // routine progress.
+    if (event.source === 'caused') agent.caused = true;
     // A worker that reports idle and is then given more work is working again,
     // so this tracks the latest verb rather than latching on the first one.
     agent.finished = FINISHED.has(event.verb);
@@ -288,6 +297,12 @@ export function liveAgents(dir, options = {}) {
       lastAt: agent.lastAtText ?? agent.last?.ts ?? '',
       bottleneck: slowestTool(agent.toolMs),
       synthetic: Boolean(agent.synthetic),
+      // One mark per agent, on the container rather than on each update it
+      // emitted: an agent Plumbline caused stays signed for as long as it runs,
+      // and an agent read out of the host's own telemetry never gets a mark at
+      // all. `synthetic` agents come from ingested telemetry, so they are
+      // observed by construction.
+      signature: agent.synthetic || !agent.caused ? null : SIGNATURE,
     };
   });
 }

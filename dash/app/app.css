@@ -244,6 +244,9 @@ button { font: inherit; color: inherit; }
 .stat .n { font-size: 12px; color: var(--ink-3); }
 
 .muted { color: var(--ink-3); }
+/* Provenance: present enough to notice beside the host's own interface, quiet
+   enough to live there. It marks a container, never a stream of updates. */
+.provenance { color: var(--ink-3); white-space: nowrap; letter-spacing: 0.02em; }
 .small { font-size: 13px; }
 .tiny { font-size: 12px; }
 .mono { font-family: var(--mono); }

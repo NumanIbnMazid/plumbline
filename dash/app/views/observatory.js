@@ -58,7 +58,9 @@ export function ObservatoryView({ project }) {
                 <td>${row.synthetic
                   ? html`<span class="health-icon" title="unattributed overflow, not an agent">∑</span>`
                   : html`<span class="health-icon" title=${row.health}>${row.icon}</span>`}</td>
-                <td><div class="mono">${row.agentId}</div><div class="tiny muted">${row.actor}</div></td>
+                <td><div class="mono">${row.agentId}${row.signature
+                  ? html`<span class="tiny provenance" title="Plumbline caused or materially affected this item"> ${row.signature}</span>`
+                  : ''}</div><div class="tiny muted">${row.actor}</div></td>
                 <td><div class="mono">${row.runId}</div><div class="tiny muted">${row.goal || 'goal not recorded'}</div></td>
                 <td>${row.object || html`<span class="muted">not recorded</span>`}<div class="tiny muted">${row.verb || ''}</div></td>
                 <td class="mono tiny">${duration(row.elapsedMs)}</td>
