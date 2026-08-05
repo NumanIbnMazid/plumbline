@@ -103,6 +103,20 @@ export function teammateIdleGuard(paths, config, { agent = '' } = {}) {
  */
 export function wiredHooks(root) {
   const health = automaticWiringHealth(root);
+  // "Ours" means byte-equal to a command this installation recorded — never a
+  // marker match, which let a copied entry in committed settings launder
+  // itself into Plumbline's own (PR #109 review finding S6).
+  const commands = health.ownership?.status === 'valid' ? health.ownership.commands : null;
+  const recorded = new Set(
+    commands
+      ? [
+          commands.claudeContext,
+          commands.statusLine,
+          commands.telemetry?.claudePostToolUse,
+          ...Object.values(commands.guards ?? {}),
+        ].filter((value) => typeof value === 'string')
+      : [],
+  );
   const seen = new Map();
   for (const relativePath of CLAUDE_SETTINGS_FILES) {
     const file = join(root, ...relativePath.split('/'));
@@ -116,20 +130,6 @@ export function wiredHooks(root) {
     for (const [name, entries] of Object.entries(settings?.hooks ?? {})) {
       if (!Array.isArray(entries) || entries.length === 0) continue;
       if (seen.has(name)) continue;
-      // "Ours" means byte-equal to a command this installation recorded —
-      // never a marker match, which let a copied entry in committed settings
-      // launder itself into Plumbline's own (PR #109 review finding S6).
-      const commands = health.ownership?.status === 'valid' ? health.ownership.commands : null;
-      const recorded = new Set(
-        commands
-          ? [
-              commands.claudeContext,
-              commands.statusLine,
-              commands.telemetry?.claudePostToolUse,
-              ...Object.values(commands.guards ?? {}),
-            ].filter((value) => typeof value === 'string')
-          : [],
-      );
       const entryCommands = entries.flatMap((entry) => (Array.isArray(entry?.hooks) ? entry.hooks : []))
         .map((hook) => hook?.command)
         .filter((command) => typeof command === 'string');

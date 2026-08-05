@@ -261,10 +261,16 @@ function noteLimit(text, state, push) {
  * correctness requirement rather than a precaution.
  */
 export function createStreamProjector({ now = () => new Date(), maxFrames = MAX_FRAMES } = {}) {
-  const decoder = new StringDecoder('utf8');
+  // One decoder and one residual PER STREAM. Sharing them let an ordinary line
+  // on stderr land in the middle of a half-read stdout line, corrupting both:
+  // the format was then never recognised, the session id was lost, and the
+  // whole projector silently degraded to opaque.
+  const channels = {
+    out: { decoder: new StringDecoder('utf8'), residual: '' },
+    err: { decoder: new StringDecoder('utf8'), residual: '' },
+  };
   const state = { tokens: 0, costUsd: null, limitHit: false, resetAtMs: null, sessionId: null, now };
   const frames = [];
-  let residual = '';
   let format = null;
   let dropped = 0;
   let seq = 0;
@@ -299,16 +305,21 @@ export function createStreamProjector({ now = () => new Date(), maxFrames = MAX_
   return {
     push(chunk, stream = 'out') {
       currentStream = stream === 'err' ? 'err' : 'out';
-      const text = decoder.write(chunk);
+      const channel = channels[currentStream];
+      const text = channel.decoder.write(chunk);
       if (!text) return;
-      const parts = `${residual}${text}`.split('\n');
-      residual = parts.pop() ?? '';
+      const parts = `${channel.residual}${text}`.split('\n');
+      channel.residual = parts.pop() ?? '';
       for (const part of parts) line(part);
     },
     flush() {
-      const rest = `${residual}${decoder.end()}`;
-      residual = '';
-      if (rest.trim()) line(rest);
+      for (const name of ['out', 'err']) {
+        currentStream = name;
+        const channel = channels[name];
+        const rest = `${channel.residual}${channel.decoder.end()}`;
+        channel.residual = '';
+        if (rest.trim()) line(rest);
+      }
     },
     get format() {
       return format ?? 'opaque';

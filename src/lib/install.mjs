@@ -108,6 +108,12 @@ function planAutomaticWiring(root, { config, ownership, commandOptions = {}, lay
   const excludePaths = [
     ...(wiring.claude?.local.publish ? ['.claude/settings.local.json'] : []),
     ...(wiring.gemini?.publish ? ['.gemini/settings.json'] : []),
+    // Persistent agent memory: model-authored notes about this project and the
+    // owner, written by roles that declare `memory: project`. It is local
+    // evidence, never shared history — committing it would both leak private
+    // context and turn a model's own notes into branch-controlled instructions
+    // that later sessions read as guidance.
+    ...(config.tools.claude ? ['.claude/agent-memory/'] : []),
   ];
   return { wiring, excludes: planLocalExcludes(root, excludePaths), layout };
 }

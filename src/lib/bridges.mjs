@@ -242,37 +242,32 @@ export function carriesLegacyBootstrap(command) {
 }
 
 /**
- * Whether the session digest reaches this tool at all, and from where.
- *
- * `healthy` answers "did Plumbline wire this, and is the command current".
- * `injected` answers "does the owner actually get governed". They are different
- * questions and this project reported the first as if it were the second, in
- * both directions: a hand-written hook in the shared settings file injected
- * every session's digest while the report said `hooks: none wired`.
- */
-/**
  * Which SessionStart command, if any, actually delivers the digest.
  *
  * Three outcomes, and the distinction between the last two is the whole point.
- * A command carrying Plumbline's runtime marker is *not* evidence that the
- * digest arrives: the marker is a public literal in a public repository, and a
- * marker-bearing command whose recorded identity no longer matches the package
- * refuses to run — `runtime integrity check failed`, exit 1. Treating the
- * marker as proof of delivery reported "the digest keeps arriving" for a hook
- * that had already stopped arriving, which is the exact class of false claim
- * this whole change exists to remove.
- *
- * So `ours` means authenticated — byte-equal to the command this installation
- * recorded — and nothing weaker.
+ * `ours` means byte-equal to the command this installation recorded, and
+ * nothing weaker: a marker-bearing leftover from the retired eval-bootstrap
+ * era is Plumbline's past, not its wiring, and is reported as needing
+ * replacement rather than as a working hook.
  */
 function digestInjection(root, files, currentCommand) {
   let settingsExist = false;
   let hit = null;
+  // Every settings file this tool loads runs its hooks, so a second
+  // SessionStart command elsewhere also executes on every session. Reporting
+  // only the first one found meant a foreign hook in committed settings was
+  // invisible whenever the local wiring was healthy — the same blindness in
+  // the opposite direction from the one this function was written to fix.
+  const foreignElsewhere = [];
   for (const relativePath of files) {
     const settings = readJson(root, relativePath);
     if (!settings.exists) continue;
     settingsExist = true;
-    if (settings.invalid || hit) continue;
+    if (settings.invalid) continue;
+    for (const command of everyHookCommand(settings.value, 'SessionStart')) {
+      if (command !== currentCommand) foreignElsewhere.push({ file: relativePath, command });
+    }
+    if (hit) continue;
     const commands = everyHookCommand(settings.value, 'SessionStart');
     const authenticated = currentCommand ? commands.filter((command) => command === currentCommand) : [];
     // A leftover eval-bootstrap command is Plumbline's past, not the owner's
@@ -297,6 +292,8 @@ function digestInjection(root, files, currentCommand) {
     file: hit?.file ?? null,
     ours: Boolean(hit?.ours),
     settingsExist,
+    // Commands that are not the current one but still run every session.
+    foreignElsewhere,
   };
 }
 
@@ -316,26 +313,44 @@ export function wiringRepairHint(tool, { exists = true } = {}) {
   return `run "plumb wire --tool ${tool}" to merge the managed hook into the settings that already exist (it shows the change and asks first)`;
 }
 
+/**
+ * Counted per role, not summed.
+ *
+ * `sessionStart` is the digest; `guards` are the completion hooks, which exist
+ * only when the owner turned the guard on. Collapsing them into one `current`
+ * meant a correctly wired project with `guard: "on"` had `current === 4`,
+ * failed the `current === 1` health test, and was reported as "SessionStart
+ * hook not wired locally" — false, permanent, and pointing at a repair that
+ * could not change it.
+ */
 function countClaudeHooks(settings, commands, ownership) {
-  let authenticated = 0;
-  let current = 0;
+  const sessionStart = { authenticated: 0, current: 0 };
+  const guards = { authenticated: 0, current: 0 };
   for (const entry of eventEntries(settings, 'SessionStart')) {
     const command = claudeHookCommand(entry);
     if (command === commands.claudeContext) {
-      current += 1;
-      authenticated += 1;
-    } else if (command !== null && command === previousCommand(ownership, 'claudeContext')) authenticated += 1;
+      sessionStart.current += 1;
+      sessionStart.authenticated += 1;
+    } else if (command !== null && command === previousCommand(ownership, 'claudeContext')) sessionStart.authenticated += 1;
   }
   for (const { event } of GUARD_HOOKS) {
     for (const entry of eventEntries(settings, event)) {
       const command = claudeHookCommand(entry);
       if (command === commands.guards[event]) {
-        current += 1;
-        authenticated += 1;
-      } else if (command !== null && command === previousCommand(ownership, 'guard', event)) authenticated += 1;
+        guards.current += 1;
+        guards.authenticated += 1;
+      } else if (command !== null && command === previousCommand(ownership, 'guard', event)) guards.authenticated += 1;
     }
   }
-  return { authenticated, current, stale: authenticated - current, removed: 0 };
+  const authenticated = sessionStart.authenticated + guards.authenticated;
+  const current = sessionStart.current + guards.current;
+  return {
+    authenticated,
+    current,
+    sessionStart,
+    guards,
+    stale: authenticated - current,
+  };
 }
 
 function countClaudeTelemetry(settings, commands, ownership) {
@@ -537,18 +552,29 @@ export function automaticWiringHealth(root, options = {}) {
       managed.claude,
       digestInjection(root, CLAUDE_SETTINGS_FILES, trusted('claudeContext')),
       'claude',
+      ownership,
     ),
     gemini: decorate(
       managed.gemini,
       digestInjection(root, GEMINI_SETTINGS_FILES, trusted('geminiContext')),
       'gemini',
+      ownership,
     ),
   };
 }
 
-function decorate(tool, injection, name) {
+function decorate(tool, injection, name, ownership) {
+  // "Not ours" has two very different causes, and reporting them the same way
+  // was a regression: an unauthenticatable installation (corrupt manifest,
+  // upgraded Node, moved checkout) means Plumbline wrote the hook and can no
+  // longer prove it — not that the owner wrote it. Only `plumb init` clears
+  // that state; `plumb wire` structurally cannot, because it never writes the
+  // manifest. Sending the owner to `wire` looped forever.
+  const unauthenticated = ownership?.status !== 'valid';
+  const reason = ownership?.reason ? ` (${ownership.reason})` : '';
   return {
     ...tool,
+    unauthenticated,
     injected: injection.injected,
     injectedFile: injection.file,
     ours: injection.ours,
@@ -556,13 +582,18 @@ function decorate(tool, injection, name) {
     // silent failure — but Plumbline cannot verify a command it did not write,
     // and saying otherwise would make the integrity check decorative.
     authenticated: Boolean(tool.healthy),
-    repair: wiringRepairHint(name, { exists: injection.settingsExist }),
+    repair: unauthenticated
+      ? 'run "plumb init" to re-record this installation (only init writes the ownership manifest)'
+      : wiringRepairHint(name, { exists: injection.settingsExist }),
     // One sentence an owner can act on, covering both facts at once. `state`
     // stays exactly what the strict wiring logic said, so nothing downstream
     // that reasons about Plumbline's own wiring changes meaning.
     stale: injection.stale,
+    foreignElsewhere: injection.foreignElsewhere,
     summary: tool.healthy
       ? `wired by Plumbline (${tool.state})`
+      : unauthenticated
+        ? `this installation cannot be authenticated${reason}, so Plumbline cannot verify or refresh the hook in ${injection.file ?? 'your settings'}`
       : injection.stale
         ? `SessionStart hook in ${injection.file} is left over from the retired eval-bootstrap era — replace it with the plain command — ${tool.state}`
         : !injection.injected
@@ -635,7 +666,9 @@ function managedWiringHealth(root, { ownershipState } = {}) {
   const localCounts = countClaudeHooks(localClaude.value, commands, ownership);
   const sharedCounts = countClaudeHooks(sharedClaude.value, commands, ownership);
   const staleAuthenticated = localCounts.stale + sharedCounts.authenticated;
-  const healthy = localCounts.current === 1 && staleAuthenticated === 0;
+  // Exactly one current SessionStart hook. Guard hooks are counted separately
+  // because their number depends on a switch the owner controls.
+  const healthy = localCounts.sessionStart.current === 1 && staleAuthenticated === 0;
   return {
     manifest: 'valid', ownership,
     claude: {

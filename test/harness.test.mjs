@@ -100,7 +100,7 @@ import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation
 import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard, wiredHooks } from '../src/lib/hooks.mjs';
-import { applyWirePlan, describeCommand, describePlan, planWire } from '../src/lib/wire.mjs';
+import { applyWirePlan, describeCommand, describePlan, planWire as productionPlanWire } from '../src/lib/wire.mjs';
 import { createStreamProjector, parseStreamReset } from '../src/lib/agent-stream.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
@@ -116,7 +116,7 @@ import {
   waves,
 } from '../src/lib/plan.mjs';
 import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
-import { runHudDraw, watchRunFiles } from '../src/cli/main.mjs';
+import { main, runHudDraw, watchRunFiles } from '../src/cli/main.mjs';
 import { HEALTH_ICON, activitySummary } from '../src/lib/events.mjs';
 import {
   MAX_TOOL_DURATION_MS,
@@ -208,6 +208,17 @@ function guardCommand(root, which, options) {
   return productionGuardCommand(root, which, fixtureOptions(options));
 }
 
+// Scratch projects are installed from FIXTURE_RUNTIME, so their manifest records
+// that package. planWire refuses when the recorded package differs from the one
+// running — correct in production, an artifact here — so the fixture is threaded
+// through exactly as the other helpers do.
+function planWire(root, config, options = {}) {
+  return productionPlanWire(root, config, {
+    ...options,
+    commandOptions: fixtureOptions(options.commandOptions),
+  });
+}
+
 function statusLineCommand(root, options) {
   return productionStatusLineCommand(root, fixtureOptions(options));
 }
@@ -228,6 +239,19 @@ function scratch() {
 
 function claudeLocalFile(root) {
   return join(root, '.claude', 'settings.local.json');
+}
+
+/**
+ * Lines a wiring pass appended to `.git/info/exclude`.
+ *
+ * Byte-equality on the whole file used to stand in for "this settings path was
+ * not excluded". That broke the moment install started excluding
+ * `.claude/agent-memory/` for a reason unrelated to settings, so the check now
+ * names what appeared instead of forbidding every appearance.
+ */
+function excludeLinesAdded(before, after) {
+  const previous = new Set(before.toString('utf8').split(/\r?\n/));
+  return after.toString('utf8').split(/\r?\n/).filter((line) => line && !previous.has(line));
 }
 
 function privateManifest(root) {
@@ -1263,7 +1287,11 @@ describe('private automatic wiring', () => {
       wireTools(root, readConfig(join(root, 'plumbline.config.json')), { ownership: readOwnershipState(root) });
       upgrade(root);
       for (const [file, content] of files) assert.equal(readFileSync(file, 'utf8'), content, `${name}: ${file}`);
-      assert.deepEqual(readFileSync(privateLayout(root).excludePath), beforeExclude, `${name}: no exclude for existing settings`);
+      assert.deepEqual(
+        excludeLinesAdded(beforeExclude, readFileSync(privateLayout(root).excludePath)),
+        ['.claude/agent-memory/'],
+        `${name}: no exclude for existing settings`,
+      );
       assert.ok(first.actions.some((entry) => /existing settings preserved;.*manual refresh required/.test(entry.action)), `${name}: degraded action`);
       assert.equal(first.actions.some((entry) => /removed/.test(entry.action)), false, `${name}: zero false removal labels`);
     }
@@ -1624,7 +1652,8 @@ describe('private automatic wiring', () => {
     assert.equal(existsSync(file), false, 'no private command recreated in the tracked worktree path');
     assert.equal(execFileSync('git', ['show', `:${relativePath}`], { cwd: root, encoding: 'utf8' }), indexBefore,
       'tracked index bytes remain exact');
-    assert.deepEqual(readFileSync(excludeFile), excludeBefore, 'tracked path is not locally excluded');
+    assert.deepEqual(excludeLinesAdded(excludeBefore, readFileSync(excludeFile)), ['.claude/agent-memory/'],
+      'tracked path is not locally excluded');
     assert.ok(result.actions.some((entry) => entry.item === relativePath
       && /tracked path; automatic creation refused; manual refresh required/.test(entry.action)));
     assert.doesNotMatch(indexBefore, /plumb\.mjs|PLUMBLINE_RUNTIME_SHA256/, 'no machine command ever reaches the tracked bytes');
@@ -2121,6 +2150,32 @@ describe('private automatic wiring', () => {
     );
   });
 
+  it('refuses to apply a plan when the settings file changed since it was made, and the concurrent edit survives', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'toctou' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(claudeLocalFile(root), `${JSON.stringify({ foo: 'bar' }, null, 2)}\n`);
+    install(root);
+
+    const config = readConfig(projectPaths(root).config);
+    const plan = planWire(root, config, { tool: 'claude' }).plans[0];
+    assert.equal(plan.changed, true);
+
+    // B2: the owner approves the printed diff, and before the write actually
+    // lands the tool (or the owner, granting a permission) rewrites the same
+    // file. Applying the stale plan without re-checking would silently
+    // discard that edit — this is exactly what applyWirePlan's re-read and
+    // compare against the plan's snapshot defends.
+    const concurrent = `${JSON.stringify({ foo: 'bar', permissions: { allow: ['Bash(npm test)'] } }, null, 2)}\n`;
+    writeFileSync(claudeLocalFile(root), concurrent);
+
+    assert.throws(
+      () => applyWirePlan(root, plan),
+      (error) => error.code === 'PLUMBLINE_PUBLICATION_CONFLICT',
+    );
+    assert.equal(readFileSync(claudeLocalFile(root), 'utf8'), concurrent, 'the concurrent edit must survive a refused apply');
+  });
+
   it('establishes the local git exclude before wire writes machine settings into a repository', () => {
     const root = gitScratch();
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'wire-exclude' }));
@@ -2342,6 +2397,21 @@ describe('private automatic wiring', () => {
     assert.ok(doctor(paths, config, { readUpdate: () => ({ kind: 'other' }) }).findings.some((finding) => /SessionStart hook is not wired/.test(finding.what)));
   });
 
+  it('reports a correctly wired project as healthy when guard is on, not just when it is off', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'guard-on-healthy', guard: 'on' }));
+    install(root);
+    const paths = projectPaths(root);
+    const config = readConfig(paths.config);
+    // With guard on, a correct install also wires three guard hooks alongside
+    // SessionStart, so a health check that summed every current hook into one
+    // count read "current === 4" as unhealthy — permanently, for every
+    // project that ever turns the guard on. Counting SessionStart on its own
+    // is what this test pins.
+    assert.equal(automaticWiringHealth(root).claude.healthy, true);
+    assert.equal(checkInstall(paths, config).findings.some((finding) => finding.what.startsWith('Claude Code')), false);
+  });
+
   it('degrades malformed and non-object shared Claude settings through health, check, and doctor', () => {
     for (const [name, sharedBytes] of [
       ['malformed', '{"hooks":'],
@@ -2398,6 +2468,119 @@ describe('private automatic wiring', () => {
       assert.ok(checkInstall(paths, config).findings.some((finding) => /Gemini automatic injection is unavailable/.test(finding.what)));
       assert.ok(doctor(paths, config, { readUpdate: () => ({ kind: 'other' }) }).findings.some((finding) => /Gemini automatic injection is unavailable/.test(finding.what)));
     }
+  });
+});
+
+describe('plumb wire — the CLI entry point', () => {
+  // main() resolves its project root from process.cwd() and prints through
+  // out()/err(), which write straight to the real stdout/stderr. Driving it
+  // in-process means chdir'ing into the scratch project and capturing both
+  // streams for the call, restoring everything no matter how it returns —
+  // the same discipline the suite already applies to process.env mutation
+  // elsewhere in this file.
+  async function cliWire(root, args) {
+    const cwd = process.cwd();
+    const originalStdoutWrite = process.stdout.write.bind(process.stdout);
+    const originalStderrWrite = process.stderr.write.bind(process.stderr);
+    let stdout = '';
+    let stderr = '';
+    process.stdout.write = (chunk) => { stdout += chunk; return true; };
+    process.stderr.write = (chunk) => { stderr += chunk; return true; };
+    process.chdir(root);
+    try {
+      const code = await main(['wire', ...args]);
+      return { code, stdout, stderr };
+    } finally {
+      process.chdir(cwd);
+      process.stdout.write = originalStdoutWrite;
+      process.stderr.write = originalStderrWrite;
+    }
+  }
+
+  it('refuses an unattended write with no TTY and no --yes, leaving settings byte-unchanged', async () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'cli-non-tty' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    // Real, unwired owner content: a plan with nothing to change would return
+    // before the TTY is ever checked, and this is the exact shape wire must
+    // never touch without a person answering yes.
+    const before = `${JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } }, null, 2)}\n`;
+    writeFileSync(claudeLocalFile(root), before);
+
+    const originalIsTTY = process.stdin.isTTY;
+    process.stdin.isTTY = false;
+    let result;
+    try {
+      result = await cliWire(root, ['--tool', 'claude']);
+    } finally {
+      process.stdin.isTTY = originalIsTTY;
+    }
+    assert.notEqual(result.code, 0, 'a non-TTY caller without --yes is not a caller who consented');
+    assert.match(result.stderr, /refusing to edit your settings without a confirmation/);
+    assert.equal(
+      readFileSync(claudeLocalFile(root), 'utf8'),
+      before,
+      'the only guard between an agent and an unattended settings write must leave the file untouched',
+    );
+  });
+
+  it('refuses --force combined with --yes before writing anything', async () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'cli-force-yes' }));
+    const result = await cliWire(root, ['--tool', 'claude', '--force', '--yes']);
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /--force cannot be combined with --yes/);
+    assert.equal(existsSync(claudeLocalFile(root)), false, 'the refused combination must never reach a write');
+  });
+
+  it('--dry-run writes nothing and prints only the managed entries, never the owner\'s values', async () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'cli-dry-run' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(
+      claudeLocalFile(root),
+      `${JSON.stringify({ env: { TOKEN: 'never-print-me' }, permissions: { allow: ['Bash(ls)'] } }, null, 2)}\n`,
+    );
+    const before = readFileSync(claudeLocalFile(root));
+
+    const result = await cliWire(root, ['--tool', 'claude', '--dry-run']);
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /--dry-run: nothing was written\./);
+    assert.match(result.stdout, /arguments: context/, 'the change itself is still disclosed');
+    assert.doesNotMatch(result.stdout, /never-print-me/);
+    assert.doesNotMatch(result.stdout, /Bash\(ls\)/);
+    assert.deepEqual(readFileSync(claudeLocalFile(root)), before, '--dry-run needs no consent, and must act like it');
+  });
+
+  it('refuses a git-tracked settings target and leaves it unchanged', async () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'cli-tracked' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    const before = `${JSON.stringify({ owner: true }, null, 2)}\n`;
+    writeFileSync(claudeLocalFile(root), before);
+    execFileSync('git', ['add', '.claude/settings.local.json'], { cwd: root });
+
+    const result = await cliWire(root, ['--tool', 'claude']);
+    assert.match(result.stdout, /refused — .*is tracked in git/, 'the owner is told why, not just that nothing happened');
+    assert.equal(
+      readFileSync(claudeLocalFile(root), 'utf8'),
+      before,
+      'a tracked settings file must never receive machine-local paths silently',
+    );
+  });
+
+  it('--yes merges into an untracked existing settings file: owner keys survive, exactly one managed SessionStart entry lands', async () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'cli-yes-merge' }));
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(claudeLocalFile(root), `${JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } }, null, 2)}\n`);
+
+    const result = await cliWire(root, ['--tool', 'claude', '--yes']);
+    assert.equal(result.code, 0, result.stderr);
+    const settings = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    assert.deepEqual(settings.permissions, { allow: ['Bash(npm test)'] }, 'owner keys survive the merge');
+    assert.equal(settings.hooks.SessionStart.length, 1, 'exactly one managed SessionStart entry, not a duplicate');
+    assert.equal(settings.hooks.SessionStart[0].hooks[0].command, productionContextCommand(root, { sourceRoot: PKG }));
   });
 });
 
@@ -7717,6 +7900,32 @@ describe('the supervised agent stops being a black box', () => {
     const wide = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'héllo — wörld 🌍' }] } })}\n`;
     const frames = feed(wide, 3).frames();
     assert.equal(frames.find((frame) => frame.kind === 'text').text, 'héllo — wörld 🌍');
+  });
+
+  it('keeps a stderr line arriving mid-stdout-line from corrupting either stream\'s decode', () => {
+    const projector = createStreamProjector();
+    // Before per-channel state, one shared decoder and residual meant an
+    // ordinary stderr line landing inside a half-read stdout line merged into
+    // a single invalid JSON blob: the format was never recognised and the
+    // session id was lost — the projector silently degraded to opaque for the
+    // rest of the attempt.
+    projector.push(Buffer.from('{"type":"system","subtype":"init","session_id":"sess-'), 'out');
+    projector.push(Buffer.from('warning: something\n'), 'err');
+    projector.push(Buffer.from('99"}\n'), 'out');
+    projector.flush();
+    const summary = projector.summary();
+    assert.equal(summary.format, 'claude-stream-json');
+    assert.equal(summary.sessionId, 'sess-99');
+
+    // Each channel owns its own StringDecoder, not only its own residual
+    // string: a multibyte character split across two chunks must still
+    // decode correctly on stderr, not only on stdout — the chunk-boundary
+    // test above only ever pushes to 'out'.
+    const wide = Buffer.from(`${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'wörld 🌍' }] } })}\n`, 'utf8');
+    const other = createStreamProjector();
+    for (let at = 0; at < wide.length; at += 3) other.push(wide.subarray(at, at + 3), 'err');
+    other.flush();
+    assert.equal(other.frames().find((frame) => frame.kind === 'text')?.text, 'wörld 🌍');
   });
 
   it('reads Codex, which reports tokens but never a cost', () => {

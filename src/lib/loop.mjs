@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stamp } from './time.mjs';
@@ -185,23 +186,25 @@ function run1(command, cwd, { outFile = null, mirror = null } = {}) {
     const [program, ...args] = command;
     const child = spawn(program, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
     let tail = '';
+    // As in the watchdog: raw bytes out, decoded only for the tail.
+    const tailDecoder = new StringDecoder('utf8');
     const capture = (chunk) => {
-      const text = chunk.toString();
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       if (outFile) {
         try {
-          appendFileSync(outFile, text);
+          appendFileSync(outFile, bytes);
         } catch {
           // The log is evidence, not a lifeline.
         }
       }
       if (mirror) {
         try {
-          mirror.write(text);
+          mirror.write(bytes);
         } catch {
           // A closed mirror must never end an iteration.
         }
       }
-      tail = `${tail}${text}`.slice(-8000);
+      tail = `${tail}${tailDecoder.write(bytes)}`.slice(-8000);
     };
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);

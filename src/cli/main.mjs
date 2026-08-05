@@ -247,6 +247,12 @@ export async function main(argv) {
  * terminal to ask on, it refuses rather than assuming consent.
  */
 function cmdWire(root, config, rest) {
+  // `flag()` returns undefined when the next token is another flag, so a bare
+  // `--tool` silently meant "all four tools" — the opposite of narrowing.
+  if (rest.includes('--tool') && flag(rest, '--tool') === undefined) {
+    err('--tool needs a value: plumb wire --tool claude|cursor|codex|gemini (omit --tool to wire every enabled tool).');
+    return 1;
+  }
   const tool = flag(rest, '--tool') ?? 'all';
   const dryRun = rest.includes('--dry-run');
   const assumeYes = rest.includes('--yes');

@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
@@ -451,8 +452,10 @@ export async function watch(
       // latest one so the next relaunch can resume warm. A fresh id also
       // clears the warm-failure count — it names a different session.
       if (result.stream?.sessionId && result.stream.sessionId !== sessionId) {
+        // A new id is a new session, but it is NOT evidence of progress: an
+        // agent that reports a fresh id every relaunch would otherwise reset
+        // the counter forever and never fall back to a cold start.
         sessionId = result.stream.sessionId;
-        warmFailures = 0;
       }
       // What this attempt is leaving behind, so the next cold start has a fact
       // instead of a guess.
@@ -468,7 +471,12 @@ export async function watch(
       // total and fires on a tool result that merely quotes "rate limit". They
       // remain the answer for a plain-text agent, and only for one.
       const usage = result.stream ? result.stream.usage : parseUsage(result.tail);
-      const hitLimit = result.stream ? result.stream.limit.hit : LIMIT_PATTERN.test(result.tail);
+      // The structured stream outranks the text heuristic, but does not silence
+      // it: an agent can announce a limit as plain text on stderr while its
+      // stdout stream stays well-formed, and treating that as an ordinary crash
+      // would burn the five-failure breaker on a quota that only needed waiting
+      // out — the exact outcome the watchdog exists to prevent.
+      const hitLimit = result.stream?.limit.hit || LIMIT_PATTERN.test(result.tail);
       appendBudget(run.dir, {
         unit: `attempt ${attempt}`,
         outcome: result.code === 0 ? 'clean' : hitLimit ? 'usage-limit' : 'failed',
@@ -521,7 +529,6 @@ export async function watch(
         await sleep(crashBackoffMs);
       } else if (result.code === 0) {
         consecutiveFailures = 0;
-        warmFailures = 0;
         if (singleShot) {
           record('agent exited cleanly');
           appendJournal(after.dir, 'watchdog: agent exited cleanly');
@@ -558,6 +565,11 @@ export async function watch(
         // counted only non-zero exits, so the most expensive failure mode was the
         // one it could not see.
         if (!madeProgress(before, snapshot(paths, after))) {
+          // The most expensive failure mode: exits zero, changes nothing, costs
+          // full price. A warm resume that does this is exactly what the cold
+          // fallback exists for — a poisoned session must not be resumed
+          // forever just because its process keeps exiting cleanly.
+          if (warmCommand) warmFailures += 1;
           consecutiveFailures += 1;
           record(describeStop('no-progress', `attempt ${attempt} changed nothing`));
           appendJournal(after.dir, `watchdog: ${describeStop('no-progress')}`);
@@ -569,6 +581,9 @@ export async function watch(
           }
           await sleep(minWaitMs);
         } else {
+          // Real progress on this attempt: the session is healthy, so warm
+          // resume is trustworthy again.
+          warmFailures = 0;
           record('agent exited cleanly with work outstanding; continuing from the checkpoint');
           await sleep(minWaitMs);
         }
@@ -736,19 +751,23 @@ function launch(
       }, silenceMs);
       silenceTimer.unref?.();
     };
+    // Raw bytes to the log and the terminal; only the tail is decoded, and
+    // through a decoder that holds a multibyte character split across two
+    // chunks instead of corrupting it.
+    const tailDecoder = new StringDecoder('utf8');
     const capture = (chunk) => {
-      const text = chunk.toString();
-      appendFileSync(outFile, text);
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      appendFileSync(outFile, bytes);
       // Tee, don't swallow: the terminal keeps the agent's live stream at the
       // tool's own fidelity while the log keeps the durable copy.
       if (mirror) {
         try {
-          mirror.write(text);
+          mirror.write(bytes);
         } catch {
           // A closed mirror must never end a run.
         }
       }
-      tailBuffer = `${tailBuffer}${text}`.slice(-8000);
+      tailBuffer = `${tailBuffer}${tailDecoder.write(bytes)}`.slice(-8000);
       resetSilence();
     };
     // Projection is separate from capture, and capture runs first. `capture`

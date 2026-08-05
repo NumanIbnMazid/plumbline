@@ -1,5 +1,7 @@
 import { dirname, join } from 'node:path';
 import {
+  BEGIN,
+  END,
   CLAUDE_SETTINGS_FILES,
   GEMINI_SETTINGS_FILES,
   GUARD_HOOKS,
@@ -150,6 +152,26 @@ function duplicateInjection(root, targetRelative, files) {
   return null;
 }
 
+
+/**
+ * Would refreshing the managed block in this text file change anything?
+ *
+ * Computed rather than assumed, so a fully-current project can say "Nothing to
+ * wire." instead of asking the owner to approve two no-ops.
+ */
+function blockChanged(root, tool, relativePath) {
+  const file = join(root, ...relativePath.split('/'));
+  const snapshot = readFileSnapshot(root, file, { encoding: 'utf8' });
+  if (!snapshot.exists) return true;
+  const block = bridgeBlock({ home: HOME_DIR, tool: tool === 'cursor' ? 'cursor' : 'agents' });
+  const managed = `${BEGIN}\n${block.trimEnd()}\n${END}\n`;
+  if (tool === 'cursor') {
+    const body = ['---', "description: Discover this project's canonical agent rules", 'alwaysApply: true', '---', '', block, ''].join('\n');
+    return snapshot.text !== body;
+  }
+  return !snapshot.text.includes(managed);
+}
+
 function settingsPlan(root, { tool, relativePath, build, files, managed }) {
   const workspace = workspacePathDisposition(root, relativePath);
   if (workspace.unknown) return { tool, relativePath, blocked: workspace.reason };
@@ -204,13 +226,27 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
   const unknown = requested.filter((name) => !WIRE_TOOLS.includes(name));
   if (unknown.length > 0) throw new Error(`unknown tool ${unknown.join(', ')}; use one of: ${WIRE_TOOLS.join(' ')} all`);
   const trusted = ownership ?? readOwnershipState(root);
-  // The commands the installation actually recorded, not a freshly derived set.
-  // Wire's job is to install the command that health authenticates, so it reads
-  // from the same place health does; only a project with no valid manifest gets
+  // The commands the installation actually recorded, not a freshly derived set:
+  // wire's job is to install the command that health authenticates, so it reads
+  // from the same place health does. Only a project with no valid manifest gets
   // a freshly derived set — which init/upgrade then records.
-  const commands = trusted?.status === 'valid' && trusted.commands
-    ? trusted.commands
-    : automaticCommands(root, commandOptions);
+  //
+  // But a recorded command is a path that gets executed on every session, so it
+  // is never written blindly. If the manifest names a different package than
+  // the one running now, the two disagree about who owns this project's hooks,
+  // and writing either one silently is wrong: the recorded one points somewhere
+  // this checkout cannot vouch for, and the derived one would leave health
+  // reporting the project unwired. Say so and stop.
+  const derived = automaticCommands(root, commandOptions);
+  const recorded = trusted?.status === 'valid' && trusted.commands ? trusted.commands : null;
+  if (recorded && recorded.claudeContext !== derived.claudeContext) {
+    throw new Error(
+      'this installation records a different Plumbline package than the one running now, '
+      + 'so wiring would write a command this checkout cannot vouch for. '
+      + 'Run "plumb init" (or "plumb upgrade") from the package that should own this project\'s hooks, then wire.',
+    );
+  }
+  const commands = recorded ?? derived;
   // Every command string this installation may replace: the set being written
   // plus anything the manifest recorded earlier.
   const managed = new Set();
@@ -254,11 +290,15 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
       // and `upsertBlock` already merges without disturbing the owner's own
       // content. There is nothing here that init refuses to do, so wiring them
       // is a refresh rather than a repair.
+      // Whether the managed block actually differs, rather than assuming it
+      // does: claiming a change for a current file made "Nothing to wire."
+      // unreachable and asked the owner to approve no-ops.
+      const relativePath = name === 'cursor' ? '.cursor/rules/plumbline.mdc' : 'AGENTS.md';
       plans.push({
         tool: name,
-        relativePath: name === 'cursor' ? '.cursor/rules/plumbline.mdc' : 'AGENTS.md',
+        relativePath,
         block: true,
-        changed: true,
+        changed: blockChanged(root, name, relativePath),
       });
     }
   }
@@ -308,7 +348,12 @@ export function applyWirePlan(rootArgument, plan) {
  */
 export function describeCommand(command) {
   const text = String(command ?? '');
-  const quoted = [...text.matchAll(/'((?:[^']|'"'"')*)'/g)].map((match) => match[1].replace(/'"'"'/g, "'"));
+  const posix = [...text.matchAll(/'((?:[^']|'"'"')*)'/g)].map((match) => match[1].replace(/'"'"'/g, "'"));
+  // Windows commands are double-quoted, so falling through to a whitespace
+  // split mis-parsed any path containing a space and showed the owner the
+  // wrong node binary in the confirmation prompt.
+  const windows = posix.length > 0 ? [] : [...text.matchAll(/"([^"]*)"/g)].map((match) => match[1]);
+  const quoted = posix.length > 0 ? posix : windows;
   const parts = quoted.length > 0 ? quoted : text.split(/\s+/).filter(Boolean);
   const node = parts[0] ?? '(unknown)';
   const script = parts[1] ?? null;

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { BEGIN, CLAUDE_SETTINGS_FILES, automaticWiringHealth } from './bridges.mjs';
-import { coreDrift, ruleSurface } from './rules.mjs';
+import { agentCollisions, coreDrift, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
 import { OWNED, looksManaged } from './protected.mjs';
@@ -47,6 +47,14 @@ export function checkInstall(paths, config) {
       level: 'error',
       what: `${HOME_DIR}/WORKFLOW.md missing`,
       fix: 'run "plumb upgrade"',
+    });
+  }
+
+  for (const name of agentCollisions(paths.root)) {
+    findings.push({
+      level: 'warn',
+      what: `${HOME_DIR}/agents/${name} is yours and shadows a shipped role of the same name, so the shipped one is not installed`,
+      fix: `keep it (nothing is overwritten), or rename yours to stop shadowing "${name.replace(/\.md$/, '')}"`,
     });
   }
 
@@ -96,6 +104,20 @@ export function checkInstall(paths, config) {
 
   if (config.tools.claude || config.tools.gemini) {
     const health = automaticWiringHealth(paths.root);
+    // A hook Plumbline did not write, in any settings file the tool loads,
+    // executes on every session whether or not our own wiring is healthy.
+    // Naming it is the point: a command in committed settings is repository
+    // content, and repository content is not authority.
+    for (const [tool, state] of [['Claude Code', health.claude], ['Gemini', health.gemini]]) {
+      for (const entry of state.foreignElsewhere ?? []) {
+        if (state.injected && state.file === entry.file && !state.ours) continue;
+        findings.push({
+          level: 'warn',
+          what: `${tool}: a SessionStart hook Plumbline did not write also runs every session, from ${entry.file}`,
+          fix: 'confirm you meant to run it — a hook in committed settings is repository content, not authority; remove it if you did not add it',
+        });
+      }
+    }
     if (config.tools.claude && !health.claude.healthy) {
       findings.push(wiringFinding('Claude Code:', health.claude, {
         unwiredLabel: 'Claude Code',
@@ -179,6 +201,12 @@ export function checkInstall(paths, config) {
  * settings file that already exists.
  */
 function wiringFinding(label, tool, { unwiredLabel = label, oursLabel = unwiredLabel, ungoverned = '' } = {}) {
+  // An installation Plumbline cannot authenticate is reported as exactly that,
+  // whatever the settings file contains. Calling it "your own wiring" told the
+  // owner something false and offered a repair that could not change it.
+  if (tool.unauthenticated) {
+    return { level: 'warn', what: `${label} ${tool.summary}`, fix: tool.repair };
+  }
   if (!tool.injected) {
     return {
       level: 'warn',

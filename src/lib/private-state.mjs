@@ -173,7 +173,7 @@ export function authenticateRecordedCommands(layout, manifest, { win = process.p
     if (manifest.schemaVersion !== PRIVATE_MANIFEST_SCHEMA) {
       throw new Error(
         manifest.schemaVersion === 2
-          ? 'manifest is from the eval-bootstrap era (schema 2); run "plumb init" (fresh settings) or "plumb wire" (existing settings) to rewrite it plainly'
+          ? 'manifest is from the eval-bootstrap era (schema 2); run "plumb init" to re-record it plainly (only init writes the ownership manifest), then "plumb wire" if your tool settings already exist'
           : 'unsupported schema version',
       );
     }

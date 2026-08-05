@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { templatePaths } from './paths.mjs';
 import { guardedWrite } from './protected.mjs';
@@ -275,9 +275,22 @@ export function installAgents(root, config) {
   // owner files never shadow them here (an upgrade must stay deterministic),
   // and `plumb check` reports a name collision instead of guessing.
   const ownerDir = join(root, '.plumbline', 'agents');
-  for (const name of listMarkdown(ownerDir)) {
-    if (shipped.has(name)) continue;
+  const ownerDirIsReal = existsSync(ownerDir) && !lstatSync(ownerDir).isSymbolicLink();
+  const collisions = [];
+  for (const name of ownerDirIsReal ? listMarkdown(ownerDir) : []) {
     const body = readTemplate(join(ownerDir, name));
+    if (shipped.has(name)) {
+      // An owner file named after a shipped role. Rewriting it would delete
+      // their work silently, so the shipped copy is withheld and `plumb check`
+      // reports the collision. Their file wins; nothing is destroyed.
+      if (body !== shipped.get(name)) {
+        collisions.push(name);
+        shipped.delete(name);
+        if (!/^surface:\s*neutral\s*$/m.test(body)) spawnable.set(name, body);
+        else spawnable.delete(name);
+      }
+      continue;
+    }
     if (!/^---\n[\s\S]*?\n---\n/.test(body)) continue;
     if (!/^surface:\s*neutral\s*$/m.test(body)) spawnable.set(name, body);
   }
@@ -386,7 +399,29 @@ export function installAgents(root, config) {
       '.codex/agents/',
     );
   }
+  for (const name of collisions) {
+    actions.push({ item: `.plumbline/agents/${name}`, action: 'kept (yours — shadows a shipped role)' });
+  }
   return actions;
+}
+
+/**
+ * Owner files in `.plumbline/agents/` that shadow a shipped role name.
+ *
+ * The owner's file wins and is never overwritten, but a silent win is its own
+ * trap: an upgrade that ships a better `reviewer` would appear to do nothing.
+ * `plumb check` names the collision so the choice stays deliberate.
+ */
+export function agentCollisions(root) {
+  const dir = join(root, '.plumbline', 'agents');
+  if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) return [];
+  const shipped = new Map();
+  for (const name of listMarkdown(templatePaths.agents)) {
+    shipped.set(name, readTemplate(join(templatePaths.agents, name)));
+  }
+  return listMarkdown(dir).filter(
+    (name) => shipped.has(name) && readTemplate(join(dir, name)) !== shipped.get(name),
+  );
 }
 
 /**
@@ -398,7 +433,9 @@ export function installAgents(root, config) {
  */
 export function installSkills(root, config) {
   const source = join(root, '.plumbline', 'skills');
-  if (!existsSync(source)) return [];
+  // A committed symlink here would redirect the fan-out at whatever it points
+  // at, so the directory itself must be a real directory, not a link.
+  if (!existsSync(source) || lstatSync(source).isSymbolicLink()) return [];
   const skills = readdirSync(source, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
@@ -444,14 +481,6 @@ export function installSkills(root, config) {
   return actions;
 }
 
-export function skillNames(root) {
-  const source = join(root, '.plumbline', 'skills');
-  if (!existsSync(source)) return [];
-  return readdirSync(source, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && existsSync(join(source, entry.name, 'SKILL.md')))
-    .map((entry) => entry.name)
-    .sort();
-}
 
 /**
  * The shipped agent roles, parsed from their own definitions.
