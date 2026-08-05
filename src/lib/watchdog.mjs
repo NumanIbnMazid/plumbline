@@ -5,8 +5,9 @@ import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './r
 import { classifyTree, recordTree, resumeAdvice } from './reconcile.mjs';
 import { releaseLock, takeLock, touchLock } from './lock.mjs';
 import { describeStop, madeProgress } from './stopreason.mjs';
-import { readEvents } from './events.mjs';
+import { appendEvent, readEvents } from './events.mjs';
 import { acquireRunControlFence, releaseRunControlFence } from './run-control.mjs';
+import { createStreamProjector } from './agent-stream.mjs';
 
 /**
  * Pull usage figures out of an agent's own output when it prints them.
@@ -364,7 +365,15 @@ export async function watch(
           },
         },
       );
-      if (didSpawn) record(`attempt ${attempt}: ${command.join(' ')}`);
+      if (didSpawn) {
+        record(`attempt ${attempt}: ${command.join(' ')}`);
+        // The supervisor recorded no events at all, so an unattended run
+        // produced a heartbeat file and a log and nothing else — `plumb hud`
+        // and the observatory were blank for precisely the runs nobody is
+        // watching. Boundaries only, per 35-activity.md: a spawn, what the
+        // attempt cost, and how it ended.
+        note(run.dir, { verb: 'spawn', actor: 'supervisor', object: `attempt ${attempt}`, detail: command[0] });
+      }
       const result = await launchResult;
       if (result.aborted) {
         if (prelaunchCode !== null) return prelaunchCode;
@@ -394,14 +403,31 @@ export async function watch(
       // Record every attempt, even one that produced no usage figures. The
       // ledger is what makes the ceilings real: without a line per attempt the
       // wind-down threshold and the cost ceiling are decoration.
-      const usage = parseUsage(result.tail);
+      //
+      // When the agent emitted a stream we understood, it outranks the text
+      // heuristics entirely. Those heuristics read the last 8000 characters,
+      // which on a structured stream reports `input_tokens` as if it were a
+      // total and fires on a tool result that merely quotes "rate limit". They
+      // remain the answer for a plain-text agent, and only for one.
+      const usage = result.stream ? result.stream.usage : parseUsage(result.tail);
+      const hitLimit = result.stream ? result.stream.limit.hit : LIMIT_PATTERN.test(result.tail);
       appendBudget(run.dir, {
         unit: `attempt ${attempt}`,
-        outcome: result.code === 0 ? 'clean' : LIMIT_PATTERN.test(result.tail) ? 'usage-limit' : 'failed',
+        outcome: result.code === 0 ? 'clean' : hitLimit ? 'usage-limit' : 'failed',
         ms: attemptMs,
         tokens: usage.tokens,
         costUsd: usage.costUsd,
         costRecorded: usage.costUsd !== null,
+      });
+
+      note(run.dir, {
+        verb: 'spend',
+        actor: 'supervisor',
+        object: `attempt ${attempt}`,
+        detail: result.hung ? 'hung' : hitLimit ? 'usage limit' : `exit ${result.code}`,
+        tokens: usage.tokens,
+        costUsd: usage.costUsd,
+        ms: attemptMs,
       });
 
       const afterBoundaryAt = now().getTime();
@@ -412,6 +438,12 @@ export async function watch(
       const afterBoundaryCode = stopAtBoundary(after, afterBoundaryAt, { afterAttempt: true });
       if (afterBoundaryCode !== null) {
         if (afterBoundaryCode === 0) appendJournal(after.dir, 'watchdog: run complete');
+        note(after.dir, {
+          verb: afterBoundaryCode === 0 ? 'done' : 'attention',
+          actor: 'supervisor',
+          object: runId,
+          detail: afterBoundaryCode === 0 ? 'run complete' : 'stopped for the owner',
+        });
         return afterBoundaryCode;
       }
 
@@ -480,14 +512,17 @@ export async function watch(
           record('agent exited cleanly with work outstanding; continuing from the checkpoint');
           await sleep(minWaitMs);
         }
-      } else if (LIMIT_PATTERN.test(result.tail)) {
+      } else if (hitLimit) {
         if (singleShot) {
           record('usage limit hit and the watchdog is off; stopping');
           return 2;
         }
         consecutiveFailures = 0;
         resumes += 1;
-        const resetAt = parseResetAt(result.tail, now());
+        // An ISO-8601 reset is what a structured stream carries, and
+        // parseResetAt understands only a wall clock, so it returned null for
+        // every one of them and the run took a flat hour of backoff instead.
+        const resetAt = result.stream?.limit.resetAtMs ?? parseResetAt(result.tail, now());
         let waitMs = resetAt ? resetAt - now().getTime() + resetMarginMs : defaultBackoffMs;
         if (!resetAt) {
           record(`no reset time in the output; backing off ${Math.round(defaultBackoffMs / 60000)}m`);
@@ -569,6 +604,15 @@ function stopRun(run, runId, reason, count) {
   });
 }
 
+/** An event is evidence, not a lifeline: never let recording one end a run. */
+function note(dir, entry) {
+  try {
+    appendEvent(dir, entry);
+  } catch {
+    // Same posture as heartbeat below.
+  }
+}
+
 function heartbeat(dir, payload) {
   try {
     writeFileSync(join(dir, 'heartbeat.json'), `${JSON.stringify(payload, null, 2)}\n`);
@@ -594,7 +638,7 @@ function launch(
     }
     if (!maySpawn) {
       afterSpawn?.();
-      resolve({ aborted: true, code: null, tail: '', hung: false });
+      resolve({ aborted: true, code: null, tail: '', hung: false, stream: null });
       return;
     }
     const [program, ...args] = command;
@@ -612,6 +656,9 @@ function launch(
     }
     let tailBuffer = '';
     let hung = false;
+    // Per-attempt, never module-level: a half-line or a split multibyte
+    // character must not survive into the next attempt.
+    const projector = createStreamProjector();
     // A process that has stopped producing output has stopped working, whatever
     // its process state says. Without this a hung agent looks alive forever and
     // the run stops progressing with nothing to announce it.
@@ -632,20 +679,38 @@ function launch(
       tailBuffer = `${tailBuffer}${text}`.slice(-8000);
       resetSilence();
     };
+    // Projection is separate from capture, and capture runs first. `capture`
+    // is also used below to inject the supervisor's own "could not start
+    // agent" line, and supervisor-authored text must never enter the agent's
+    // activity. Silence is re-armed by capture before any parsing, so the hang
+    // detector keeps its exact semantics whatever the parser does.
+    const observe = (stream) => (chunk) => {
+      capture(chunk);
+      try {
+        projector.push(chunk, stream);
+      } catch {
+        // Activity is telemetry. A malformed stream must never end a run.
+      }
+    };
     resetSilence();
-    child.stdout.on('data', capture);
-    child.stderr.on('data', capture);
+    child.stdout.on('data', observe('out'));
+    child.stderr.on('data', observe('err'));
     child.on('error', (error) => {
       capture(Buffer.from(`\nwatchdog: could not start agent: ${error.message}\n`));
       if (silenceTimer) clearTimeout(silenceTimer);
-      resolve({ code: 127, tail: tailBuffer, hung });
+      resolve({ code: 127, tail: tailBuffer, hung, stream: null });
     });
     // The prompt goes over stdin so it never appears in the process table.
     child.stdin.on('error', () => {});
     child.stdin.end(`${prompt}\n`);
     child.on('close', (code) => {
       if (silenceTimer) clearTimeout(silenceTimer);
-      resolve({ code: code ?? 1, tail: tailBuffer, hung });
+      try {
+        projector.flush();
+      } catch {
+        // As above: never let parsing decide whether a run continues.
+      }
+      resolve({ code: code ?? 1, tail: tailBuffer, hung, stream: projector.summary() });
     });
   });
 }

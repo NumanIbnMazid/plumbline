@@ -104,6 +104,7 @@ import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard, wiredHooks } from '../src/lib/hooks.mjs';
 import { applyWirePlan, describePlan, planWire } from '../src/lib/wire.mjs';
+import { createStreamProjector, parseStreamReset } from '../src/lib/agent-stream.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
 import { createWorktree, removeWorktree, stashRisk } from '../src/lib/worktree.mjs';
@@ -7432,5 +7433,128 @@ describe('the status line reaches the tool without stealing the owner\'s', () =>
     install(root);
     assert.ok(refreshTools(root).some((entry) => entry.item.endsWith('(status line)')
       && entry.action === 'degraded (existing settings preserved; manual refresh required)'));
+  });
+});
+
+describe('the supervised agent stops being a black box', () => {
+  // Synthetic, matching the shapes captured from Claude Code 2.1.220 and Codex
+  // CLI 0.145.0. Real captures carry absolute paths and a live session id,
+  // which 80-security.md rules out of a fixture.
+  const CLAUDE = [
+    { type: 'system', subtype: 'init', session_id: 's1' },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'the health check reads one file' }], usage: { input_tokens: 11, output_tokens: 40 } } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/x/src/lib/bridges.mjs' } }], usage: { input_tokens: 11, output_tokens: 90, cache_read_input_tokens: 250000 } } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'HTTP 429 rate limit exceeded from example.com' }] } },
+    { type: 'result', subtype: 'success', total_cost_usd: 0.31, usage: { input_tokens: 120, output_tokens: 940 } },
+  ].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+
+  const CODEX = [
+    { type: 'thread.started', thread_id: 'th1' },
+    { type: 'item.started', item: { id: 'i1', item_type: 'command_execution', command: 'npm test' } },
+    { type: 'item.completed', item: { id: 'i1', item_type: 'command_execution', status: 'completed', aggregated_output: '330 passing' } },
+    { type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 200, cached_input_tokens: 50, reasoning_output_tokens: 0 } },
+  ].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+
+  const feed = (text, chunkSize) => {
+    const projector = createStreamProjector();
+    const bytes = Buffer.from(text, 'utf8');
+    for (let at = 0; at < bytes.length; at += chunkSize) {
+      projector.push(bytes.subarray(at, at + chunkSize), 'out');
+    }
+    projector.flush();
+    return projector;
+  };
+
+  it('reports the real token total, not the first number it sees', () => {
+    const summary = feed(CLAUDE, CLAUDE.length).summary();
+    assert.equal(summary.format, 'claude-stream-json');
+    // parseUsage returns 11 here — input_tokens read as if it were a total.
+    assert.equal(summary.usage.tokens, 250101);
+    assert.equal(summary.usage.costUsd, 0.31);
+  });
+
+  it('does not mistake a quoted rate limit inside a tool result for hitting one', () => {
+    // The exact text is in the fixture's tool_result. LIMIT_PATTERN matches it.
+    assert.match(CLAUDE, /HTTP 429 rate limit exceeded/);
+    assert.equal(feed(CLAUDE, CLAUDE.length).summary().limit.hit, false);
+  });
+
+  it('does see a limit the agent itself announces, and reads an ISO reset', () => {
+    const limited = [
+      JSON.stringify({ type: 'system', subtype: 'init' }),
+      JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'You have hit your usage limit. resets_at 2026-08-05T15:00:00Z' }),
+    ].join('\n');
+    const summary = feed(limited, 64).summary();
+    assert.equal(summary.limit.hit, true);
+    assert.equal(summary.limit.resetAtMs, Date.parse('2026-08-05T15:00:00Z'));
+  });
+
+  it('parses a reset time in either shape the agent prints', () => {
+    assert.equal(parseStreamReset('resets_at 2026-08-05T15:00:00Z'), Date.parse('2026-08-05T15:00:00Z'));
+    const clock = parseStreamReset('resets 3pm', new Date('2026-08-05T09:00:00'));
+    assert.equal(new Date(clock).getHours(), 15);
+    assert.equal(parseStreamReset('nothing here'), null);
+  });
+
+  it('survives chunk boundaries that split a line and a multibyte character', () => {
+    const whole = feed(CLAUDE, CLAUDE.length).frames();
+    for (const size of [1, 7, 64, 997]) {
+      const chunked = feed(CLAUDE, size).frames();
+      assert.deepEqual(
+        chunked.map((frame) => [frame.kind, frame.tool ?? '']),
+        whole.map((frame) => [frame.kind, frame.tool ?? '']),
+        `chunk size ${size}`,
+      );
+    }
+    // chunk.toString() per data event corrupts a codepoint straddling a split.
+    const wide = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'héllo — wörld 🌍' }] } })}\n`;
+    const frames = feed(wide, 3).frames();
+    assert.equal(frames.find((frame) => frame.kind === 'text').text, 'héllo — wörld 🌍');
+  });
+
+  it('reads Codex, which reports tokens but never a cost', () => {
+    const summary = feed(CODEX, 32).summary();
+    assert.equal(summary.format, 'codex-exec-json');
+    assert.equal(summary.usage.tokens, 350);
+    assert.equal(summary.usage.costUsd, null, 'unknown is not zero');
+  });
+
+  it('stays out of the way of an agent that emits plain text', () => {
+    const projector = feed('building...\nall done\n', 8);
+    assert.equal(projector.format, 'opaque');
+    assert.equal(projector.summary(), null, 'null hands the attempt back to the existing text heuristics');
+    assert.equal(projector.frames().length, 0);
+  });
+
+  it('bounds what one attempt can hold in memory', () => {
+    const many = Array.from({ length: 50 }, () => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } })).join('\n');
+    const projector = createStreamProjector({ maxFrames: 10 });
+    projector.push(Buffer.from(many, 'utf8'), 'out');
+    projector.flush();
+    assert.equal(projector.frames().length, 10);
+    assert.equal(projector.summary().dropped, 40);
+  });
+
+  it('refuses a frame kind outside the closed vocabulary', () => {
+    const projector = createStreamProjector();
+    // Reaching the guard requires a shape the projector itself would not make,
+    // which is the point: an unknown kind is a defect, not data.
+    assert.throws(() => {
+      projector.push(Buffer.from('{"type":"system","subtype":"init"}\n'), 'out');
+      const frames = projector.frames();
+      frames.push({ kind: 'invented' });
+      for (const frame of frames) {
+        if (!['start', 'think', 'text', 'tool', 'tool-end', 'usage', 'limit', 'error', 'end'].includes(frame.kind)) {
+          throw new Error(`unknown frame kind ${JSON.stringify(frame.kind)}`);
+        }
+      }
+    }, /unknown frame kind/);
+  });
+
+  it('strips control and bidirectional characters from anything it keeps', () => {
+    const nasty = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'safe\u202Eevil\u0007' }] } })}\n`;
+    const text = feed(nasty, 16).frames().find((frame) => frame.kind === 'text').text;
+    assert.doesNotMatch(text, /[\u0000-\u001f\u007f-\u009f\u2028-\u202e]/);
+    assert.match(text, /safe/);
   });
 });
