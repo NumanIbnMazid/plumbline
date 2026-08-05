@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { join, relative } from 'node:path';
 import { readConfig } from '../lib/config.mjs';
 import { signatureFor } from '../lib/provenance.mjs';
+import { agentCatalog, createRunAgent, listRunAgents, retireRunAgents } from '../lib/agents.mjs';
 import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
@@ -13,6 +14,7 @@ import { agentNames, commandNames } from '../lib/rules.mjs';
 import {
   appendDecision,
   appendEvent,
+  appendJournal,
   appendLesson,
   appendSpend,
   appendVerification,
@@ -85,6 +87,9 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              one evidence-derived page for this run
   plumb run mode <runId> [M0|M1|M2]
                              what this mode enforces, or change it
+  plumb agent new <name> --run ID --why "what the catalog was missing"
+                             a specialist for this run only; retires with it
+  plumb agent list [--run ID]
   plumb run lesson <runId> --note "..." [--why "..."]
                              record something this project should remember
   plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID] [--observed]
@@ -183,6 +188,8 @@ export async function main(argv) {
       return cmdStatus(paths, config);
     case 'run':
       return cmdRun(paths, config, rest);
+    case 'agent':
+      return cmdAgent(paths, config, rest);
     case 'summary':
       return cmdSummary(paths, rest);
     case 'plan':
@@ -647,6 +654,10 @@ function cmdRun(paths, config, rest) {
           return 0;
         }
         out(closingReport(result));
+    for (const entry of result.retiredAgents ?? []) {
+      if (entry.outcome === 'retired') out(`  retired run agent view  ${entry.path}`);
+      if (entry.outcome === 'kept') out(`  KEPT (yours)            ${entry.path} — ${entry.why}`);
+    }
         out('');
         // Close is the moment the knowledge is freshest, and the moment it is
         // most likely to be lost.
@@ -1293,6 +1304,74 @@ async function cmdQueue(paths, config, rest) {
     if (result.stormed) out(`  ${' '.repeat(10)} evicted ${evictionCount(run.dir, result.unit)} times; A1 raised`);
   }
   return results.some((result) => result.outcome === 'evicted') ? 1 : 0;
+}
+
+/**
+ * The fourth catalog class: a role that exists for one assignment.
+ *
+ * Deliberately not a general "create an agent" command. It refuses a name the
+ * built-in or owner catalog already claims, and it refuses to write anything
+ * at all without the evidence that those catalogs were insufficient — because
+ * an orchestrator that can mint a specialist for free will mint one instead of
+ * reading what it already has.
+ */
+function cmdAgent(paths, config, rest) {
+  const sub = rest.find((arg) => !arg.startsWith('--'));
+  const run = resolveRun(paths, flag(rest, '--run'));
+  if (sub === 'list') {
+    // The whole catalog, in D13's four classes, with the shadowed entries kept
+    // visible: a role silently losing to another of the same name is the
+    // failure an owner has no way to notice.
+    const { entries, selected } = agentCatalog(paths.root, config, run.dir);
+    const chosen = new Set(selected.map((entry) => entry.path));
+    out(`${run.runId} — ${selected.length} role(s) the orchestrator can choose from:`);
+    for (const entry of entries) {
+      const marker = chosen.has(entry.path) ? ' ' : '·';
+      const origin = entry.host ? `${entry.class} · ${entry.host} · ${entry.origin}` : `${entry.class} · ${entry.origin}`;
+      out(`  ${marker} ${entry.name.padEnd(20)} ${origin.padEnd(38)} ${entry.path}`);
+    }
+    const shadowed = entries.length - selected.length;
+    if (shadowed > 0) out(`\n  · ${shadowed} entr(y|ies) shadowed by a higher-precedence role of the same name.`);
+    // Only what is provable is claimed. A run-agent view carries a provenance
+    // marker and an untransformed install still matches its source byte for
+    // byte; an install whose frontmatter was rewritten for the host does not,
+    // and guessing from the filename would be the overclaim this whole command
+    // exists to avoid.
+    const generated = entries.filter((entry) => entry.generated);
+    if (generated.length > 0) {
+      out(`  ${generated.length} host file(s) are provably Plumbline's own generated views.`);
+    }
+    const managed = new Set(entries.filter((entry) => entry.class !== 'host-available').map((entry) => entry.name));
+    const sameName = entries.filter((entry) => entry.class === 'host-available' && !entry.generated && managed.has(entry.name));
+    if (sameName.length > 0) {
+      out(`  ${sameName.length} more share a name with a role Plumbline manages — most likely its installed views,`);
+      out('  but they carry no provenance, so that is not claimed here.');
+    }
+    return 0;
+  }
+  if (sub !== 'new') throw new Error('usage: plumb agent new <name> --why "..." | plumb agent list');
+  const name = rest.filter((arg) => !arg.startsWith('--'))[1];
+  const result = createRunAgent(paths.root, run.dir, run.runId, {
+    name,
+    why: flag(rest, '--why'),
+    description: flag(rest, '--description'),
+    tools: flag(rest, '--tools'),
+    model: flag(rest, '--model'),
+    config,
+  });
+  const line = appendEvent(run.dir, {
+    verb: 'spawn',
+    actor: 'orchestrator',
+    object: `run-agent ${result.name}`,
+    detail: 'run-scoped specialist created against recorded catalog evidence',
+  });
+  appendJournal(run.dir, `run-scoped agent ${result.name} created: ${flag(rest, '--why')}`);
+  for (const action of result.actions) out(`  ${action.action.padEnd(48)} ${action.item}`);
+  out('');
+  out(`${result.name} exists for ${run.runId} only. ${signatureFor(line) ?? ''}`);
+  out('It retires when the run closes, and only if nobody edited it. Promotion into');
+  out('.plumbline/agents/ is your explicit action, never the agent\'s.');
+  return 0;
 }
 
 function cmdEvent(paths, config, rest) {

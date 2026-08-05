@@ -26,6 +26,7 @@ The run gets an ID of `<today's date>-<slug>`, for example `20260730-export-fix`
   verification.jsonl      one JSON line per gate execution
   ATTENTION.md            present only once an A1 or A2 has been raised
   completion.json         present only once "done" is actually proven
+  agents/                 present only once a run-scoped specialist was created
 ```
 
 All plain files — any tool, or a person with a text editor, can read and resume a run another tool started. A few of these are populated only by the CLI itself; the rest are the agent's (or your) responsibility to keep current:
@@ -38,6 +39,33 @@ All plain files — any tool, or a person with a text editor, can read and resum
   only supported completion writer: it refuses open work, runs or validates
   recent gate evidence, writes `completion.json`, clears the heartbeat, and
   releases the supervisor lock.
+
+## Specialists that exist for one run
+
+When nothing in the catalog fits a unit — not a role the host already exposes, not one Plumbline ships, not one you wrote — the orchestrator can write a role for this assignment only:
+
+```bash
+plumb agent new schema-migrator --run <runId> --why "no built-in role covers a destructive migration: implementer has no rollback contract and verifier never writes"
+```
+
+`--why` is required, and it is not documentation. It is the evidence that the existing roles genuinely lack something, recorded before anything is written, because an orchestrator that can mint a specialist for free will mint one instead of reading the catalog it already has. A name any built-in or owner role already claims is refused outright: a run specialist never shadows a role that outlives the run.
+
+Two files result. The canonical definition lands in `<run>/agents/<name>.md` and stays there as part of the run's evidence. What your tool actually reads is a **generated view** in `.claude/agents/` (and `.cursor/agents/`), carrying a provenance marker and a digest of its body.
+
+`plumb run close` removes that view — but only when the marker, run id, digest, and body all still match what Plumbline wrote. Anything else is kept and reported in the journal:
+
+| What close finds | What it does |
+|---|---|
+| the view exactly as Plumbline wrote it | removes it |
+| a view you edited | keeps it, and says why |
+| a file with no Plumbline provenance | keeps it — it was never ours |
+| a view belonging to a different run | keeps it |
+
+Deleting any of those on the strength of a filename would be the automated damage this project exists to refuse. The canonical definitions survive the close regardless: retiring a view is not erasing what the run did.
+
+A run specialist never becomes permanent on its own. Promoting one into `.plumbline/agents/` is your explicit action.
+
+`plumb agent list --run <runId>` shows what a run created.
 
 ## The checkpoint contract
 
