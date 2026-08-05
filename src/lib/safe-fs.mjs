@@ -272,7 +272,10 @@ function atomicWrite(anchorPath, filePath, content, {
   }
   safeEnsureDirectory(anchor, dirname(target), { privateMode });
   const rechecked = inspectSafePath(anchor, target, { final: 'file' });
-  const fileMode = mode ?? (rechecked.exists ? rechecked.stat.mode & 0o777 : privateMode ? 0o600 : 0o666);
+  // No explicit mode and no existing file: leave the mode to the umask instead
+  // of forcing 0666 — an unconditional chmod made every managed file
+  // world-writable on shared hosts (issue #110).
+  const fileMode = mode ?? (rechecked.exists ? rechecked.stat.mode & 0o777 : privateMode ? 0o600 : null);
   const temporary = `${target}.plumbline-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   inspectSafePath(anchor, temporary, { final: 'file' });
   let fd;
@@ -280,13 +283,13 @@ function atomicWrite(anchorPath, filePath, content, {
     fd = openSync(
       temporary,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
-      fileMode,
+      fileMode ?? 0o666,
     );
     writeFileSync(fd, bytes);
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    if (process.platform !== 'win32') chmodSync(temporary, fileMode);
+    if (fileMode !== null && process.platform !== 'win32') chmodSync(temporary, fileMode);
     const immediatelyBefore = readFileSnapshot(anchor, target);
     if (!sameFileIdentity(immediatelyBefore, before)) {
       throw publicationConflict(target, 'managed-file target changed before replacement');
@@ -331,7 +334,8 @@ export function safeExclusiveCreate(anchorPath, filePath, content, {
   const target = inspectSafePath(anchor, initial.file, { final: 'file' });
   if (target.exists) throw publicationConflict(target.target, 'exclusive publication target appeared');
   const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content));
-  const fileMode = mode ?? (privateMode ? 0o600 : 0o666);
+  // Same umask posture as atomicWrite above (issue #110).
+  const fileMode = mode ?? (privateMode ? 0o600 : null);
   const temporary = `${target.target}.plumbline-publish-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   inspectSafePath(anchor, temporary, { final: 'file' });
   let fd;
@@ -339,13 +343,13 @@ export function safeExclusiveCreate(anchorPath, filePath, content, {
     fd = openSync(
       temporary,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
-      fileMode,
+      fileMode ?? 0o666,
     );
     writeFileSync(fd, bytes);
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    if (process.platform !== 'win32') chmodSync(temporary, fileMode);
+    if (fileMode !== null && process.platform !== 'win32') chmodSync(temporary, fileMode);
     const publication = readFileSnapshot(anchor, temporary);
     const publicationIdentity = { ...publication, file: target.target };
     beforePublish?.({ path: target.target });

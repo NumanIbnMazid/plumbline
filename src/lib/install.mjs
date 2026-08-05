@@ -20,7 +20,6 @@ import {
   writePrivateManifest,
 } from './private-state.mjs';
 import { recordProject } from './registry.mjs';
-import { runtimeDisposition } from './runtime-integrity.mjs';
 import {
   inspectSafePath,
   preflightSafePaths,
@@ -49,7 +48,7 @@ function rootFile(root, name) {
   return join(root, ...name.split('/'));
 }
 
-function preflight(root, config, layout, identity) {
+function preflight(root, config, layout) {
   const projectFiles = [
     rootFile(root, 'plumbline.config.json'),
     rootFile(root, '.plumbline/installed.json'),
@@ -66,11 +65,8 @@ function preflight(root, config, layout, identity) {
   preflightSafePaths(root, projectFiles.map((path) => ({ path, final: 'file' })));
   preflightSafePaths(layout.privateAnchor, [
     { path: layout.storeRoot, final: 'directory' },
-    { path: layout.runtimeRoot, final: 'directory' },
-    { path: layout.execRoot, final: 'directory' },
     { path: layout.installsRoot, final: 'directory' },
     { path: layout.manifestPath, final: 'file' },
-    { path: identity.packageRoot, final: 'directory' },
     ...(layout.excludePath ? [{ path: layout.excludePath, final: 'file' }] : []),
   ]);
 }
@@ -199,7 +195,10 @@ function publishSettings(root, disposition, workspace, relativeTarget, { attempt
     root,
     disposition.file,
     `${JSON.stringify(disposition.next, null, 2)}\n`,
-    { beforePublish: () => barrier?.('at-exclusive-publication', { attempt, relativeTarget }) },
+    // Machine-local settings can hold private values (env, key helpers) and
+    // absolute owner paths; 0600 so no other local user can read or rewrite
+    // what the owner's next session will execute (issue #110).
+    { mode: 0o600, beforePublish: () => barrier?.('at-exclusive-publication', { attempt, relativeTarget }) },
   );
   barrier?.('after-settings-publication-before-tracking-postcheck', { attempt, relativeTarget });
   const afterTracking = gitTrackingState(root, workspace.path, { layout: workspace.layout });
@@ -284,8 +283,8 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
   const layout = privateLayout(canonicalRoot);
   const ownership = readOwnershipState(canonicalRoot);
   if (ownership.status === 'unknown') throw new Error(ownership.reason ?? 'installation ownership is unknown; refusing mutation');
-  const commands = automaticCommands(canonicalRoot, { layout, sourceRoot });
-  preflight(canonicalRoot, config, layout, commands.identity);
+  const commands = automaticCommands(canonicalRoot, { sourceRoot });
+  preflight(canonicalRoot, config, layout);
   const commandSet = {
     claudeContext: commands.claudeContext,
     geminiContext: commands.geminiContext,
@@ -310,8 +309,6 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
   const actions = [];
   actions.push({ item: 'plumbline.config.json', action: fresh ? 'would create' : force ? 'would reset' : 'would keep (yours)' });
   actions.push({ item: layout.storeRoot, action: `selected ${layout.kind} private root` });
-  const runtime = runtimeDisposition(commands.identity);
-  actions.push({ item: commands.identity.packageRoot, action: runtime.action });
   actions.push({ item: layout.manifestPath, action: manifestAction });
   if (ownership.status === 'tracked-legacy') {
     actions.push({ item: layout.legacyManifestPath, action: 'ignored (tracked legacy is not ownership authority)' });
@@ -350,7 +347,7 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
     paths, config, actions, fresh,
     hookCommand: commands.claudeContext,
     commands: commandNamesList,
-    layout, ownership, runtime, identity: commands.identity,
+    layout, ownership, identity: commands.identity,
     wiring, excludes, manifest, manifestAction,
   };
 }
@@ -373,11 +370,7 @@ function apply(root, { force = false, sourceRoot, barrier, maxAttempts } = {}) {
   if (!created.length) actions.push({ item: `${HOME_DIR}/project/`, action: 'kept (yours)' });
 
   const currentConfig = readConfig(paths.config);
-  const commands = automaticCommands(root, { layout, materialize: true, sourceRoot });
-  if (commands.identity.publicationAction !== plan.runtime.action) {
-    throw new Error(`private runtime changed after planning (${plan.runtime.action} -> ${commands.identity.publicationAction}); rerun init`);
-  }
-  actions.push({ item: commands.identity.packageRoot, action: commands.identity.publicationAction });
+  const commands = automaticCommands(root, { sourceRoot });
   const automatic = applyAutomaticWiring(root, {
     config: currentConfig,
     ownership: plan.ownership,

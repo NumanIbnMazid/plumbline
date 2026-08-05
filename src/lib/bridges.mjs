@@ -1,16 +1,16 @@
 import { join } from 'node:path';
-import { readOwnershipState, privateLayout, workspacePathDisposition } from './private-state.mjs';
+import { readOwnershipState, workspacePathDisposition } from './private-state.mjs';
 import {
-  RUNTIME_VERIFY_MARKER,
+  LEGACY_BOOTSTRAP_MARKER,
   manualCliCommand,
-  runtimeCommandSet,
-  runtimeIdentity,
-} from './runtime-integrity.mjs';
+  plainCommandSet,
+  sourceIdentity,
+} from './commands.mjs';
 import { readFileSnapshot, safeAtomicWrite, safeReadFile } from './safe-fs.mjs';
 
 export const BEGIN = '<!-- plumbline:begin — managed block, edits here are overwritten -->';
 export const END = '<!-- plumbline:end -->';
-export const HOOK_MARKER = RUNTIME_VERIFY_MARKER;
+export { LEGACY_BOOTSTRAP_MARKER } from './commands.mjs';
 export const GUARD_MARKER = 'guard';
 export const STATUS_LINE_REFRESH_SECONDS = 5;
 
@@ -76,20 +76,14 @@ export function bridgeBlock({ home, tool }) {
   ].join('\n');
 }
 
-function commandOptions(root, options = {}) {
-  const layout = options.layout ?? privateLayout(root);
-  const identity = options.identity ?? runtimeIdentity(root, { ...options, layout });
-  return { layout, identity };
-}
-
 /** Automatic consumers only; the manual CLI remains bound to the source install. */
 export function automaticCommands(root, options = {}) {
-  const { identity } = commandOptions(root, options);
-  return { identity, ...runtimeCommandSet(identity, { win: options.win }) };
+  const identity = options.identity ?? sourceIdentity(options);
+  return { identity, ...plainCommandSet(identity, { win: options.win }) };
 }
 
 export function cliCommand(root, options = {}) {
-  const { identity } = commandOptions(root, options);
+  const identity = options.identity ?? sourceIdentity(options);
   return manualCliCommand(identity, { win: options.win });
 }
 
@@ -242,9 +236,9 @@ export function looksLikeDigestCommand(command) {
   return /(?:^|[\s'"])context['"]?\s*$/.test(text);
 }
 
-/** Plumbline's own bootstrap, which contains no readable `plumb context`. */
-export function carriesRuntimeMarker(command) {
-  return String(command ?? '').includes(RUNTIME_VERIFY_MARKER);
+/** A leftover from the retired eval-bootstrap era; only Plumbline ever wrote these. */
+export function carriesLegacyBootstrap(command) {
+  return String(command ?? '').includes(LEGACY_BOOTSTRAP_MARKER);
 }
 
 /**
@@ -281,14 +275,16 @@ function digestInjection(root, files, currentCommand) {
     if (settings.invalid || hit) continue;
     const commands = everyHookCommand(settings.value, 'SessionStart');
     const authenticated = currentCommand ? commands.filter((command) => command === currentCommand) : [];
-    const foreign = commands.filter((command) => command !== currentCommand && looksLikeDigestCommand(command));
-    // Marker-bearing but not the recorded command: present, and refusing.
-    const unverified = commands.filter(
-      (command) => command !== currentCommand && carriesRuntimeMarker(command) && !foreign.includes(command),
+    // A leftover eval-bootstrap command is Plumbline's past, not the owner's
+    // wiring — classify it before the digest heuristic so it is reported as
+    // needing replacement, never as "your own hook".
+    const legacy = commands.filter((command) => command !== currentCommand && carriesLegacyBootstrap(command));
+    const foreign = commands.filter(
+      (command) => command !== currentCommand && !legacy.includes(command) && looksLikeDigestCommand(command),
     );
     if (authenticated.length > 0) hit = { file: relativePath, ours: true, delivers: true, unverified: false };
     else if (foreign.length > 0) hit = { file: relativePath, ours: false, delivers: true, unverified: false };
-    else if (unverified.length > 0) hit = { file: relativePath, ours: false, delivers: false, unverified: true };
+    else if (legacy.length > 0) hit = { file: relativePath, ours: false, delivers: false, unverified: true };
   }
   return {
     // "The digest reaches this tool." Never true for a command that will
@@ -568,7 +564,7 @@ function decorate(tool, injection, name) {
     summary: tool.healthy
       ? `wired by Plumbline (${tool.state})`
       : injection.stale
-        ? `SessionStart hook in ${injection.file} is left over from an earlier installation and refuses to run, so no digest is injected — ${tool.state}`
+        ? `SessionStart hook in ${injection.file} is left over from the retired eval-bootstrap era — replace it with the plain command — ${tool.state}`
         : !injection.injected
           ? `SessionStart hook is not wired — nothing injects the digest — ${tool.state}`
           : injection.ours

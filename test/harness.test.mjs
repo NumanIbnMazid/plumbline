@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
@@ -45,8 +44,8 @@ import {
 } from '../src/lib/runs.mjs';
 import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
 import {
-  HOOK_MARKER,
   automaticWiringHealth,
+  carriesLegacyBootstrap,
   looksLikeDigestCommand,
   automaticCommands as productionAutomaticCommands,
   cliCommand as productionCliCommand,
@@ -57,13 +56,11 @@ import {
 } from '../src/lib/bridges.mjs';
 import * as bridgeExports from '../src/lib/bridges.mjs';
 import {
-  ensureRuntimeSnapshot,
+  LEGACY_BOOTSTRAP_MARKER,
   manualCliCommand,
-  releasedSnapshotCommandSet,
-  runtimeCommandSet,
-  runtimeDigest,
-  verifiedRuntimeCommand,
-} from '../src/lib/runtime-integrity.mjs';
+  plainCommandSet,
+  quoteCommand,
+} from '../src/lib/commands.mjs';
 import { privateLayout, readOwnershipState } from '../src/lib/private-state.mjs';
 import {
   inspectSafePath,
@@ -103,7 +100,7 @@ import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation
 import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard, wiredHooks } from '../src/lib/hooks.mjs';
-import { applyWirePlan, describePlan, planWire } from '../src/lib/wire.mjs';
+import { applyWirePlan, describeCommand, describePlan, planWire } from '../src/lib/wire.mjs';
 import { createStreamProjector, parseStreamReset } from '../src/lib/agent-stream.mjs';
 import { routingAudit, routingSaving, tierStatus, validateModels } from '../src/lib/routing.mjs';
 import { PERSISTENCE, PROMISE, loop, persistenceOf, promiseCount } from '../src/lib/loop.mjs';
@@ -264,20 +261,38 @@ process.exit(0);`;
   assert.fail('install unexpectedly succeeded');
 }
 
+// The pre-release manifest shape: schema-less, recording eval-bootstrap
+// commands. The bootstrap machinery is deleted, so these are inert
+// marker-bearing strings — the current contract classifies any untracked
+// legacy manifest as invalid and any leftover marker command as stale,
+// without ever re-deriving or executing either.
 function releasedLegacyManifest(root) {
   const project = realpathSync(root);
-  const digest = runtimeDigest(FIXTURE_RUNTIME);
+  const digest = 'a'.repeat(64);
   const packageRoot = join(project, '.plumbline', 'runtime', digest);
-  mkdirSync(packageRoot, { recursive: true });
-  for (const name of ['bin', 'dash', 'src']) cpSync(join(FIXTURE_RUNTIME, name), join(packageRoot, name), { recursive: true });
-  cpSync(join(FIXTURE_RUNTIME, 'package.json'), join(packageRoot, 'package.json'));
-  const runtime = {
-    digest,
-    nodePath: realpathSync(process.execPath),
-    packageRoot,
-    scriptPath: join(packageRoot, 'bin', 'plumb.mjs'),
+  mkdirSync(join(project, '.plumbline'), { recursive: true });
+  const bootstrap = (args) =>
+    `'${realpathSync(process.execPath)}' '--input-type=module' '-e' 'const ${LEGACY_BOOTSTRAP_MARKER}=${JSON.stringify(digest)};process.exit(1);' ${args}`;
+  return {
+    plumbline: '0.1.0',
+    runtime: {
+      digest,
+      nodePath: realpathSync(process.execPath),
+      packageRoot,
+      scriptPath: join(packageRoot, 'bin', 'plumb.mjs'),
+    },
+    automaticCommands: {
+      claudeContext: bootstrap('context'),
+      geminiContext: bootstrap('context --format gemini-hook'),
+      statusLine: bootstrap('status-line'),
+      telemetry: { claudePostToolUse: bootstrap('event ingest') },
+      guards: {
+        Stop: bootstrap('guard stop'),
+        TaskCompleted: bootstrap('guard task-completed'),
+        TeammateIdle: bootstrap('guard teammate-idle'),
+      },
+    },
   };
-  return { plumbline: '0.1.0', runtime, automaticCommands: releasedSnapshotCommandSet(runtime) };
 }
 
 function installFromObservedPlan(root) {
@@ -285,8 +300,7 @@ function installFromObservedPlan(root) {
   const planned = planInstall(root);
   const applied = install(root, { fastSurface: false });
   assert.deepEqual(applied.plan.actions, planned.actions, 'apply consumed the exact read-only disposition model');
-  const inScope = (entry) => entry.item === planned.identity.packageRoot
-    || entry.item === planned.layout.manifestPath
+  const inScope = (entry) => entry.item === planned.layout.manifestPath
     || entry.item === planned.layout.excludePath
     || entry.item === '.claude/settings.local.json'
     || entry.item === '.claude/settings.local.json (status line)'
@@ -356,7 +370,12 @@ describe('install', () => {
     assert.ok(result.surface.projectCount >= 3, 'project starters installed');
     assert.ok(existsSync(join(root, 'AGENTS.md')));
     assert.ok(existsSync(join(root, 'CLAUDE.md')));
-    assert.ok(readFileSync(claudeLocalFile(root), 'utf8').includes(HOOK_MARKER));
+    const local = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    assert.equal(
+      local.hooks.SessionStart[0].hooks[0].command,
+      automaticCommands(root).claudeContext,
+      'the wired hook is the plain recorded command',
+    );
     assert.equal(checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json'))).findings.filter((f) => f.level === 'error').length, 0);
   });
 
@@ -376,7 +395,7 @@ describe('install', () => {
     const local = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
     assert.deepEqual(shared.env, { MINE: '1' });
     assert.ok(shared.hooks.PreToolUse, 'existing shared hook preserved');
-    assert.ok(JSON.stringify(local.hooks.SessionStart).includes(HOOK_MARKER));
+    assert.equal(local.hooks.SessionStart.at(-1).hooks[0].command, automaticCommands(root).claudeContext);
   });
 
   it('writes a session hook that actually runs where it is installed', () => {
@@ -386,9 +405,12 @@ describe('install', () => {
     const command = settings.hooks.SessionStart.at(-1).hooks[0].command;
 
     assert.equal(command, productionContextCommand(root, { sourceRoot: PKG }), 'the persisted hook uses the one trusted command authority');
-    assert.match(command, new RegExp(HOOK_MARKER));
-    assert.match(command, /(?:\.git[/\\]plumbline|\.plumbline[/\\]private)[/\\]runtime[/\\][a-f0-9]{64}/);
-    assert.doesNotMatch(command, new RegExp(join(PKG, 'bin', 'plumb.mjs').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.ok(
+      command.includes(realpathSync(join(PKG, 'bin', 'plumb.mjs'))),
+      'the plain command names the executing checkout directly — no snapshot, no bootstrap',
+    );
+    assert.match(command, /'context'$/, 'one readable argv an owner can audit in a diff');
+    assert.doesNotMatch(command, new RegExp(LEGACY_BOOTSTRAP_MARKER), 'nothing new carries the retired bootstrap');
     assert.doesNotMatch(command, /\|\||\bnpx\b/, 'unattended execution never falls back to PATH or the registry');
 
     const printed = execSync(command, {
@@ -398,7 +420,7 @@ describe('install', () => {
     assert.match(printed, /PLUMBLINE GOVERNANCE/);
   });
 
-  it('wires the opt-in Claude PostToolUse hook through the verified runtime', () => {
+  it('wires the opt-in Claude PostToolUse hook as a plain executable command', () => {
     const root = scratch();
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
       projectName: 'telemetry-hook', telemetry: { claude: 'on' },
@@ -415,7 +437,8 @@ describe('install', () => {
     assert.equal(groups[0].hooks[0].timeout, 5);
     const command = groups[0].hooks[0].command;
     assert.equal(command, privateManifest(root).automaticCommands.telemetry.claudePostToolUse);
-    assert.match(command, new RegExp(HOOK_MARKER));
+    assert.ok(command.includes(realpathSync(join(PKG, 'bin', 'plumb.mjs'))));
+    assert.match(command, /'--best-effort'$/, 'a hook that fires on every tool call must never surface its own errors');
 
     execSync(command, {
       cwd: root,
@@ -532,67 +555,73 @@ describe('install', () => {
     const posix = contextCommand(root, { win: false });
     const windows = contextCommand(root, { win: true });
     for (const command of [posix, windows]) {
-      assert.match(command, new RegExp(HOOK_MARKER));
       assert.ok(command.includes(realpathSync(process.execPath)));
-      assert.match(command, /[a-f0-9]{64}/);
+      assert.ok(command.includes(realpathSync(join(FIXTURE_RUNTIME, 'bin', 'plumb.mjs'))));
       assert.doesNotMatch(command, /\|\||\bnpx\b|(^|\s)plumb context/, 'there is no PATH or registry fallback');
     }
+    assert.match(posix, /^'[^']*' '[^']*' 'context'$/, 'POSIX commands are fully single-quoted');
+    assert.match(windows, /^"[^"]*" "[^"]*" "context"$/, 'cmd.exe commands are fully double-quoted');
   });
 
-  it('quotes POSIX metacharacters and apostrophes, and rejects unsafe cmd.exe paths', () => {
+  it('quotes POSIX metacharacters and apostrophes, and rejects unsafe cmd.exe arguments', () => {
     const root = scratch();
-    const digest = 'a'.repeat(64);
-    const storeRoot = join(root, "private;$HOME`tick`'quoted");
     const identity = {
       nodePath: join(root, "node;$HOME`tick`'quoted"),
       sourceRoot: join(root, "source $(touch nope)&'s"),
       sourceScript: join(root, "source $(touch nope)&'s", 'bin', 'plumb.mjs'),
-      storeRoot,
-      packageRoot: join(storeRoot, 'runtime', digest),
-      execRoot: join(storeRoot, 'exec'),
-      entryModule: 'src/cli/main.mjs',
-      digest,
     };
-    const verified = verifiedRuntimeCommand(identity, ['context'], { win: false });
+    const wired = plainCommandSet(identity, { win: false }).claudeContext;
     const manual = manualCliCommand(identity, { win: false });
-    assert.match(verified, /'"'"'/, 'the real verified constructor quotes apostrophes');
+    assert.match(wired, /'"'"'/, 'the real automatic constructor quotes apostrophes');
     assert.match(manual, /'"'"'/, 'the real manual constructor quotes apostrophes');
     assert.doesNotMatch(automaticCommands(root).claudeContext, /\|\||\bnpx\b/);
+    assert.equal(quoteCommand(["it's"], false), `'it'"'"'s'`);
+    assert.throws(() => quoteCommand(['line\nbreak'], false), /cannot contain control characters/);
     for (const unsafe of ['%', '!', '"', '\n']) {
       assert.throws(
-        () => verifiedRuntimeCommand({ ...identity, nodePath: `${root}/node${unsafe}bad` }, ['context'], { win: true }),
+        () => plainCommandSet({ ...identity, nodePath: `${root}/node${unsafe}bad` }, { win: true }),
         /cannot be represented safely for cmd\.exe/,
       );
       assert.throws(() => manualCliCommand({ ...identity, nodePath: `${root}/node${unsafe}bad` }, { win: true }), /cannot be represented safely for cmd\.exe/);
     }
   });
 
-  it('keeps the immediately preceding released verifier identity migration-compatible', () => {
-    const command = releasedSnapshotCommandSet({
-      nodePath: '/placeholder/node',
-      packageRoot: '/placeholder/runtime',
-      digest: 'a'.repeat(64),
-    }, { win: false }).claudeContext;
-    const encoded = command.match(/[A-Za-z0-9+/=]{200,}/)?.[0];
-    assert.ok(encoded, 'released bootstrap remains embedded as base64');
-    const source = Buffer.from(encoded, 'base64');
-    // Captured from the released pre-private-runtime constructor during the
-    // repair review. This literal must not be derived from production code:
-    // changing it would silently strand valid untracked legacy manifests.
-    assert.equal(createHash('sha256').update(source).digest('hex'), 'f1d791adccd7f7abfe04e448bdc89b68057d99fe5eed3d407c5880dbdcf00a5e');
-    assert.ok(source.toString().startsWith('function verifierBootstrap() {'));
-    assert.ok(source.toString().endsWith(';verifierBootstrap();'));
+  it('pins the legacy bootstrap marker for detection and never writes it into new wiring', () => {
+    // Settings in the wild still carry eval-bootstrap commands from released
+    // versions, and stale detection is a literal match. This constant must not
+    // drift from what those releases embedded, and must never appear in
+    // anything constructed now.
+    assert.equal(LEGACY_BOOTSTRAP_MARKER, 'PLUMBLINE_RUNTIME_SHA256');
+    assert.equal(carriesLegacyBootstrap(`/*${LEGACY_BOOTSTRAP_MARKER}*/ node old-bootstrap context`), true);
+    const commands = automaticCommands(scratch());
+    for (const command of [
+      commands.claudeContext, commands.geminiContext, commands.statusLine,
+      commands.telemetry.claudePostToolUse, ...Object.values(commands.guards),
+    ]) {
+      assert.equal(carriesLegacyBootstrap(command), false, command);
+    }
   });
 
   it('refuses to construct or wire commands when the trusted package target is missing', () => {
     const root = scratch();
-    const missing = join(root, 'missing-plumb.mjs');
-    assert.throws(() => productionCliCommand(root, { scriptPath: missing }), /Trusted Plumbline executable is missing/);
+    assert.throws(
+      () => productionCliCommand(root, { sourceRoot: join(root, 'missing-package') }),
+      /Trusted Plumbline executable is missing/,
+    );
+    const scriptless = join(root, 'scriptless-package');
+    mkdirSync(scriptless, { recursive: true });
+    assert.throws(
+      () => productionCliCommand(root, { sourceRoot: scriptless }),
+      /Trusted Plumbline executable is missing/,
+      'a package root without bin/plumb.mjs is not a trusted target',
+    );
     assert.ok(!existsSync(claudeLocalFile(root)), 'a corrupt install writes no recurring command');
   });
 
   it('exports no direct automatic settings mutation entry point', () => {
-    for (const name of ['wireStatusLine', 'wireClaude', 'wireGemini', 'createJson']) {
+    // HOOK_MARKER rode along with the eval bootstrap: a public literal that
+    // was treated as provenance. It must stay gone, not merely unused.
+    for (const name of ['wireStatusLine', 'wireClaude', 'wireGemini', 'createJson', 'HOOK_MARKER']) {
       assert.equal(Object.hasOwn(bridgeExports, name), false, `${name} is not exported`);
     }
     assert.equal(typeof productionWireTools, 'function', 'the governed transaction remains the sole wiring entry point');
@@ -652,57 +681,21 @@ describe('install', () => {
     assert.equal(statusLineCommand(root), stored, 'retargeting the repository alias cannot alter the stored target');
   });
 
-  it('verifies the snapshot before import, refuses tampering, and repairs it on upgrade', () => {
-    const root = scratch();
-    productionInstall(root, { sourceRoot: PKG });
-    const manifest = privateManifest(root);
-    const command = manifest.automaticCommands.claudeContext;
-    const sentinel = join(root, 'UNVERIFIED_CODE_RAN');
-    const script = join(manifest.automatic.packageRoot, 'bin', 'plumb.mjs');
-    assert.match(execSync(command, { cwd: root, encoding: 'utf8' }), /PLUMBLINE GOVERNANCE/);
-
-    writeFileSync(script, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'bad');\n`);
-    assert.throws(
-      () => execSync(command, { cwd: root, encoding: 'utf8', stdio: 'pipe' }),
-      (error) => /content mismatch/.test(String(error.stderr)),
-    );
-    assert.equal(existsSync(sentinel), false, 'changed runtime code was never imported');
-
-    const optional = spawnSync(manifest.automaticCommands.telemetry.claudePostToolUse, {
-      cwd: root,
-      shell: true,
-      input: JSON.stringify({ session_id: 'damaged', hook_event_name: 'PostToolUse', tool_name: 'Read' }),
-      encoding: 'utf8',
-    });
-    assert.equal(optional.status, 0, optional.stderr);
-    assert.equal(optional.stdout, '');
-    assert.equal(optional.stderr, '', 'best-effort integrity refusal does not become a recurring hook error');
-    assert.equal(existsSync(sentinel), false, 'best effort never imports damaged bytes');
-
-    productionUpgrade(root, { sourceRoot: PKG });
-    assert.equal(runtimeDigest(manifest.automatic.packageRoot), manifest.automatic.digest, 'upgrade restored the exact pinned path');
-    assert.match(execSync(command, { cwd: root, encoding: 'utf8' }), /PLUMBLINE GOVERNANCE/);
-    assert.ok(
-      readdirSync(privateLayout(root).runtimeRoot).some((name) => name.startsWith(`${manifest.automatic.digest}.invalid.`)),
-      'the rejected generated snapshot remains quarantined for inspection',
-    );
-  });
-
-  it('persists canonical real targets and hides generated runtime state from git', {
+  it('persists canonical real targets even when reached through a symlinked package root', {
     skip: process.platform === 'win32' ? 'directory symlink permissions vary on Windows' : false,
   }, () => {
     const root = scratch();
-    execFileSync('git', ['init', '-q'], { cwd: root });
     const alias = join(root, 'package-alias');
     symlinkSync(PKG, alias, 'dir');
-    const commands = automaticCommands(root, { sourceRoot: alias, materialize: true });
+    // Command health is byte equality against the recorded manifest, so an
+    // uncanonical identity would wire commands the installation then refuses
+    // to recognise as its own.
+    const commands = productionAutomaticCommands(root, { sourceRoot: alias });
     assert.equal(commands.identity.nodePath, realpathSync(process.execPath));
-    assert.equal(commands.identity.packageRoot, realpathSync(commands.identity.packageRoot));
-    assert.doesNotMatch(cliCommand(root, { sourceRoot: alias }), /package-alias/);
-    assert.equal(runtimeDigest(commands.identity.packageRoot), commands.identity.digest);
-
-    const status = execFileSync('git', ['status', '--short', '--untracked-files=all'], { cwd: root, encoding: 'utf8' });
-    assert.doesNotMatch(status, /plumbline\/runtime\//, 'Git-common private state is outside the worktree status surface');
+    assert.equal(commands.identity.sourceRoot, realpathSync(alias));
+    assert.equal(commands.identity.sourceScript, realpathSync(join(PKG, 'bin', 'plumb.mjs')));
+    assert.doesNotMatch(commands.claudeContext, /package-alias/);
+    assert.doesNotMatch(productionCliCommand(root, { sourceRoot: alias }), /package-alias/);
   });
 
   it('does not silently untrack an install manifest owned by an older checkout', () => {
@@ -760,7 +753,11 @@ describe('install', () => {
       assert.ok(settings.hooks.SessionStart.some((entry) => entry.hooks?.[0]?.command === command), command);
     }
     assert.deepEqual(readFileSync(join(root, '.claude', 'settings.json')), sharedBytes);
-    assert.equal(JSON.stringify(local.hooks.SessionStart).split(HOOK_MARKER).length - 1, 1, 'exactly one local governance hook');
+    assert.deepEqual(
+      local.hooks.SessionStart.map((entry) => entry.hooks[0].command),
+      [automaticCommands(root).claudeContext],
+      'exactly one local governance hook, and it is the plain current command',
+    );
   });
 
   it('preserves an existing Gemini hook file and reports manual refresh', () => {
@@ -823,8 +820,6 @@ describe('install', () => {
     };
     manifest.automaticCommands = ownerCommands;
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
-    const runtimePackage = join(manifest.automatic.packageRoot, 'package.json');
-    writeFileSync(runtimePackage, `${readFileSync(runtimePackage, 'utf8')}\n`);
     const claudeFile = claudeLocalFile(root);
     const claude = JSON.parse(readFileSync(claudeFile, 'utf8'));
     claude.hooks.SessionStart.push({ hooks: [{ type: 'command', command: ownerCommands.claudeContext }] });
@@ -868,7 +863,11 @@ describe('install', () => {
     install(root);
     install(root);
     const settings = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
-    assert.equal(JSON.stringify(settings.hooks.SessionStart).split(HOOK_MARKER).length - 1, 1, 'hook not duplicated');
+    assert.deepEqual(
+      settings.hooks.SessionStart.map((entry) => entry.hooks[0].command),
+      [automaticCommands(root).claudeContext],
+      'hook not duplicated',
+    );
     assert.equal(readFileSync(join(root, 'AGENTS.md'), 'utf8').split('plumbline:begin').length - 1, 1);
   });
 
@@ -913,7 +912,6 @@ describe('install', () => {
     const before = {
       manifest: readFileSync(manifestFile, 'utf8'),
       settings: readFileSync(settingsFile, 'utf8'),
-      runtime: readdirSync(layout.runtimeRoot).sort(),
     };
 
     const plan = planInstall(root);
@@ -921,16 +919,15 @@ describe('install', () => {
       && /existing settings preserved; manual refresh required/.test(entry.action)));
     assert.equal(readFileSync(manifestFile, 'utf8'), before.manifest);
     assert.equal(readFileSync(settingsFile, 'utf8'), before.settings);
-    assert.deepEqual(readdirSync(layout.runtimeRoot).sort(), before.runtime);
   });
 
   it('--dry-run and apply share exact private dispositions for fresh Git, fresh non-Git, and idempotent installs', () => {
     for (const root of [scratch(), gitScratch()]) {
       const first = installFromObservedPlan(root);
-      assert.equal(first.planned.runtime.action, 'create');
+      assert.equal(first.planned.manifestAction, 'created');
       assert.equal(first.planned.ownership.status, 'missing');
       const second = installFromObservedPlan(root);
-      assert.equal(second.planned.runtime.action, 'reuse');
+      assert.equal(second.planned.manifestAction, 'unchanged');
       assert.equal(second.planned.ownership.status, 'valid');
     }
   });
@@ -1064,7 +1061,7 @@ describe('install', () => {
   });
 });
 
-describe('private automatic runtime', () => {
+describe('private automatic wiring', () => {
   it('preflights every install boundary before a repository symlink can redirect a write', {
     skip: process.platform === 'win32' ? 'symlink creation requires platform-specific privileges' : false,
   }, () => {
@@ -1339,7 +1336,7 @@ describe('private automatic runtime', () => {
     const other = privateLayout(linked);
     assert.equal(main.storeRoot, other.storeRoot);
     assert.notEqual(main.manifestPath, other.manifestPath);
-    assert.equal(privateManifest(root).automatic.packageRoot, privateManifest(linked).automatic.packageRoot);
+    assert.equal(privateManifest(root).source.packageRoot, privateManifest(linked).source.packageRoot);
   });
 
   it('fails closed without mutation when Git discovery or tracking is unknown', () => {
@@ -1370,59 +1367,26 @@ describe('private automatic runtime', () => {
     }
   });
 
-  it('treats a missing execution root as unhealthy and repairs it on init', () => {
+  it('treats a missing private manifest as unowned and repairs ownership on init', () => {
     const root = scratch();
     install(root);
     const paths = projectPaths(root);
     const config = readConfig(paths.config);
-    const layout = privateLayout(root);
-    rmSync(layout.execRoot, { recursive: true });
+    rmSync(privateLayout(root).manifestPath);
 
     const ownership = readOwnershipState(root);
-    assert.equal(ownership.status, 'invalid');
-    assert.match(ownership.reason, /execution root is missing/);
-    assert.equal(automaticWiringHealth(root).claude.healthy, false);
-    assert.ok(checkInstall(paths, config).findings.some((finding) => /Claude Code SessionStart/.test(finding.what)));
-    assert.ok(doctor(paths, config, { readUpdate: () => ({ kind: 'other' }) }).findings.some((finding) => /Claude Code SessionStart/.test(finding.what)));
+    assert.equal(ownership.status, 'missing');
+    const health = automaticWiringHealth(root).claude;
+    assert.equal(health.healthy, false);
+    // Without a manifest nothing can be authenticated, so its own written
+    // command is honestly reported as unverifiable rather than as healthy.
+    assert.equal(health.authenticated, false);
+    assert.ok(checkInstall(paths, config).findings.some((finding) => /Claude Code/.test(finding.what)));
+    assert.ok(doctor(paths, config, { readUpdate: () => ({ kind: 'other' }) }).findings.some((finding) => /Claude Code/.test(finding.what)));
 
     install(root);
     assert.equal(readOwnershipState(root).status, 'valid');
     assert.equal(automaticWiringHealth(root).claude.healthy, true);
-  });
-
-  it('refuses publication when the canonical source changes during materialization', async () => {
-    const root = scratch();
-    const source = join(root, 'source');
-    for (const name of ['bin', 'dash', 'src']) cpSync(join(PKG, name), join(source, name), { recursive: true });
-    cpSync(join(PKG, 'package.json'), join(source, 'package.json'));
-    const padding = join(source, 'src', '__publication_race__');
-    mkdirSync(padding);
-    for (let index = 0; index < 500; index += 1) {
-      writeFileSync(join(padding, `${String(index).padStart(4, '0')}.txt`), `${index}\n`);
-    }
-    const originalDigest = runtimeDigest(source);
-    const layout = privateLayout(root);
-    const writer = spawn(process.execPath, [
-      '-e',
-      `const { appendFileSync, existsSync, readdirSync } = require('node:fs');
-const [runtime, target] = process.argv.slice(1);
-const deadline = Date.now() + 5000;
-const timer = setInterval(() => {
-  if (existsSync(runtime) && readdirSync(runtime).some((name) => name.startsWith('.'))) {
-    clearInterval(timer); appendFileSync(target, '\\n'); process.exit(0);
-  }
-  if (Date.now() > deadline) { clearInterval(timer); process.exit(3); }
-}, 1);`,
-      layout.runtimeRoot,
-      join(source, 'package.json'),
-    ], { stdio: 'ignore' });
-    const writerExit = new Promise((resolve) => writer.once('exit', resolve));
-    assert.throws(
-      () => ensureRuntimeSnapshot(root, { sourceRoot: source, layout }),
-      /source changed during private materialization/i,
-    );
-    assert.equal(await writerExit, 0, 'fixture changed source only after staging began');
-    assert.equal(existsSync(join(layout.runtimeRoot, originalDigest)), false, 'mixed source was never published');
   });
 
   it('keeps automatic execution private across a branch that force-tracks the retired public runtime', () => {
@@ -1446,7 +1410,7 @@ const timer = setInterval(() => {
     assert.equal(existsSync(sentinel), false);
   });
 
-  it('cleans each fresh execution, preserves guard exit 2, and reaps only stale owned executions', () => {
+  it('executes the wired guard command and preserves guard exit 2', () => {
     const root = scratch();
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
       projectName: 'exec', guard: 'on', gates: [{ name: 'tests', command: ['node', '--version'] }],
@@ -1454,20 +1418,13 @@ const timer = setInterval(() => {
     productionInstall(root, { sourceRoot: PKG });
     const manifest = privateManifest(root);
     assert.match(execSync(manifest.automaticCommands.claudeContext, { cwd: root, encoding: 'utf8' }), /PLUMBLINE GOVERNANCE/);
-    assert.deepEqual(readdirSync(manifest.automatic.execRoot), [], 'fresh namespace removed after awaited main');
     const { dir } = createRun(projectPaths(root), { slug: 'guard-exit', goal: 'prove exit code' });
     writeFileSync(join(dir, 'completion.json'), JSON.stringify({ completedAt: stamp(), inferred: false }));
     assert.throws(
       () => execSync(manifest.automaticCommands.guards.Stop, { cwd: root, stdio: 'pipe' }),
       (error) => error.status === 2,
+      'the recorded guard command blocks with the exact exit code the tool honours',
     );
-    const stale = join(manifest.automatic.execRoot, 'run-stale-owned');
-    mkdirSync(stale);
-    writeFileSync(join(stale, 'owned'), 'x');
-    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
-    utimesSync(stale, old, old);
-    productionUpgrade(root, { sourceRoot: PKG });
-    assert.equal(existsSync(stale), false);
   });
 
   it('keeps the digest manual CLI bound to the originating clone', () => {
@@ -1549,20 +1506,10 @@ const timer = setInterval(() => {
       nodePath: realpathSync(retiredNode),
       sourceRoot: manifest.source.packageRoot,
       sourceScript: manifest.source.scriptPath,
-      storeRoot: manifest.automatic.storeRoot,
-      privateAnchor: layout.privateAnchor,
-      packageRoot: manifest.automatic.packageRoot,
-      execRoot: manifest.automatic.execRoot,
-      digest: manifest.automatic.digest,
-      entryModule: manifest.automatic.entryModule,
     };
-    const retiredCommands = runtimeCommandSet(retiredIdentity);
+    const retiredCommands = plainCommandSet(retiredIdentity);
     manifest.source.nodePath = retiredIdentity.nodePath;
-    manifest.source.cliCommand = manualCliCommand({
-      nodePath: retiredIdentity.nodePath,
-      sourceRoot: retiredIdentity.sourceRoot,
-      sourceScript: retiredIdentity.sourceScript,
-    });
+    manifest.source.cliCommand = manualCliCommand(retiredIdentity);
     manifest.automaticCommands = retiredCommands;
     writeFileSync(layout.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
@@ -1616,29 +1563,43 @@ const timer = setInterval(() => {
     assert.equal(result.actions.some((entry) => /removed/.test(entry.action)), false);
   });
 
-  it('never grants cleanup authentication to forged commands, roots, digests, or private paths', () => {
+  it('never grants stale-cleanup authentication to a forged manifest, and accepts only byte equality', () => {
     const root = scratch();
     install(root);
     const layout = privateLayout(root);
     const original = privateManifest(root);
+    // Every near-miss is foreign: health is byte equality between the recorded
+    // commands and the set recomputed from the recorded source identity.
     const cases = [
-      ['command text', (manifest) => { manifest.automaticCommands.claudeContext += ' --forged'; }],
-      ['root binding', (manifest) => { manifest.projectRoot = join(root, 'other-root'); }],
-      ['runtime path', (manifest) => { manifest.automatic.packageRoot = join(layout.storeRoot, '..', 'escaped-runtime'); }],
-      ['runtime digest', (manifest) => { manifest.automatic.digest = '0'.repeat(64); }],
-      ['execution containment', (manifest) => { manifest.automatic.execRoot = join(layout.storeRoot, '..', 'escaped-exec'); }],
+      ['command text', (manifest) => { manifest.automaticCommands.claudeContext += ' --forged; touch owned'; },
+        /automatic commands do not match/],
+      ['root binding', (manifest) => { manifest.projectRoot = join(root, 'other-root'); },
+        /belongs to another project root/],
+      ['node identity', (manifest) => { manifest.source.nodePath = join(root, 'forged-node'); },
+        /manual CLI command does not match source identity/],
+      ['package root', (manifest) => { manifest.source.packageRoot = join(root, 'forged-package'); },
+        /source script path is inconsistent/],
+      ['swapped guards', (manifest) => {
+        const guards = manifest.automaticCommands.guards;
+        [guards.Stop, guards.TaskCompleted] = [guards.TaskCompleted, guards.Stop];
+      }, /automatic commands do not match/],
+      ['extra command key', (manifest) => { manifest.automaticCommands.injected = '/opt/attacker/run'; },
+        /automatic commands do not match/],
+      ['eval-bootstrap schema', (manifest) => { manifest.schemaVersion = 2; },
+        /eval-bootstrap era \(schema 2\)/],
     ];
-    for (const [name, forge] of cases) {
+    for (const [name, forge, reason] of cases) {
       const manifest = structuredClone(original);
       forge(manifest);
       writeFileSync(layout.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-      const state = readOwnershipState(root, name === 'runtime digest' ? { verifyRuntime: false } : {});
+      const state = readOwnershipState(root);
       assert.equal(state.status, 'invalid', name);
+      assert.match(state.reason ?? '', reason, name);
       assert.equal(state.authenticatedCommands, undefined, `${name}: no cleanup-only authority`);
       assert.equal(automaticWiringHealth(root).manifest, 'invalid', `${name}: never live health`);
     }
     writeFileSync(layout.manifestPath, `${JSON.stringify(original, null, 2)}\n`);
-    assert.equal(readOwnershipState(root).status, 'valid');
+    assert.equal(readOwnershipState(root).status, 'valid', 'the byte-identical manifest is the only accepted one');
   });
 
   it('refuses tracked-but-worktree-missing Claude settings through the sole wiring transaction', () => {
@@ -1666,7 +1627,7 @@ const timer = setInterval(() => {
     assert.deepEqual(readFileSync(excludeFile), excludeBefore, 'tracked path is not locally excluded');
     assert.ok(result.actions.some((entry) => entry.item === relativePath
       && /tracked path; automatic creation refused; manual refresh required/.test(entry.action)));
-    assert.doesNotMatch(indexBefore, /PLUMBLINE_RUNTIME_SHA256/);
+    assert.doesNotMatch(indexBefore, /plumb\.mjs|PLUMBLINE_RUNTIME_SHA256/, 'no machine command ever reaches the tracked bytes');
   });
 
   it('degrades tracked Gemini settings without leaking a machine command', () => {
@@ -1800,14 +1761,14 @@ const timer = setInterval(() => {
     const claude = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
     assert.deepEqual(claude.ownerField, { first: true, concurrent: true });
     assert.equal(claude.hooks.SessionStart.filter((entry) => entry.hooks[0].command.startsWith('/owner/')).length, 2);
-    assert.equal(claude.hooks.SessionStart.filter((entry) => entry.hooks[0].command.includes('PLUMBLINE_RUNTIME_SHA256')).length, 0);
+    assert.equal(claude.hooks.SessionStart.filter((entry) => entry.hooks[0].command.includes('plumb.mjs')).length, 0);
     assert.equal(claude.hooks.Stop.some((entry) => entry.hooks[0].command === '/owner/stop-concurrent'), true);
     const gemini = JSON.parse(readFileSync(join(root, '.gemini', 'settings.json'), 'utf8'));
     assert.deepEqual(gemini.ownerField, { first: true, concurrent: true });
     assert.deepEqual(gemini.context.fileName, ['OWNER.md']);
     assert.equal(gemini.context.extra, 'owner-context');
     assert.equal(gemini.hooks.SessionStart.filter((entry) => entry.hooks[0].command.startsWith('/owner/')).length, 2);
-    assert.equal(gemini.hooks.SessionStart.filter((entry) => entry.hooks[0].command.includes('PLUMBLINE_RUNTIME_SHA256')).length, 0);
+    assert.equal(gemini.hooks.SessionStart.filter((entry) => entry.hooks[0].command.includes('plumb.mjs')).length, 0);
     assert.ok(result.actions.some((entry) => /manual refresh required/.test(entry.action)));
   });
 
@@ -1953,7 +1914,7 @@ const timer = setInterval(() => {
         },
       }), /Git index was not changed; inspect both the worktree and Git index/);
       assert.equal(existsSync(file), false, `${tool}: exact creation compensated`);
-      assert.match(execFileSync('git', ['show', `:${relativePath}`], { cwd: root, encoding: 'utf8' }), /PLUMBLINE_RUNTIME_SHA256/,
+      assert.match(execFileSync('git', ['show', `:${relativePath}`], { cwd: root, encoding: 'utf8' }), /plumb\.mjs/,
         `${tool}: compensation truthfully does not claim to unstage concurrent index bytes`);
       assert.notEqual(readOwnershipState(root).status, 'valid', `${tool}: no manifest attests failed publication`);
     }
@@ -2005,7 +1966,7 @@ const timer = setInterval(() => {
       },
     }), /inspect both the worktree and Git index/);
     assert.equal(readFileSync(file, 'utf8'), concurrent, 'concurrent worktree bytes preserved exactly');
-    assert.match(execFileSync('git', ['show', `:${relativePath}`], { cwd: root, encoding: 'utf8' }), /PLUMBLINE_RUNTIME_SHA256/);
+    assert.match(execFileSync('git', ['show', `:${relativePath}`], { cwd: root, encoding: 'utf8' }), /plumb\.mjs/);
     assert.equal(existsSync(layout.manifestPath), false, 'no manifest attests the failed wiring');
   });
 
@@ -2047,7 +2008,7 @@ const timer = setInterval(() => {
     assert.equal(existsSync(claudeLocalFile(root)), false);
   });
 
-  it('migrates only a semantically valid untracked released manifest into private ownership', () => {
+  it('invalidates an untracked pre-release manifest and records fresh private ownership over it', () => {
     const root = scratch();
     const legacy = releasedLegacyManifest(root);
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
@@ -2071,10 +2032,14 @@ const timer = setInterval(() => {
     ] } }));
     const sharedBytes = readFileSync(join(root, '.claude', 'settings.json'));
     const geminiBytes = readFileSync(join(root, '.gemini', 'settings.json'));
-    assert.equal(readOwnershipState(root).source, 'legacy');
+    const before = readOwnershipState(root);
+    assert.equal(before.source, 'legacy');
+    assert.equal(before.status, 'invalid', 'a pre-release manifest is never ownership authority');
+    assert.match(before.reason, /pre-release manifest/);
     installFromObservedPlan(root);
     const state = readOwnershipState(root);
     assert.equal(state.source, 'private');
+    assert.equal(state.status, 'valid');
     const local = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
     assert.equal(local.statusLine.padding, undefined);
     assert.equal(local.statusLine.refreshInterval, 5);
@@ -2149,6 +2114,46 @@ const timer = setInterval(() => {
     const after = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
     assert.equal(after.hooks.SessionStart.length, 1, 'the stale entry must be replaced, not appended to');
     assert.doesNotMatch(after.hooks.SessionStart[0].hooks[0].command, /stale-identity/);
+    assert.equal(
+      after.hooks.SessionStart[0].hooks[0].command,
+      automaticCommands(root).claudeContext,
+      'the replacement is the plain recorded command',
+    );
+  });
+
+  it('establishes the local git exclude before wire writes machine settings into a repository', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'wire-exclude' }));
+    const config = readConfig(join(root, 'plumbline.config.json'));
+    const plan = planWire(root, config, { tool: 'claude', commandOptions: fixtureOptions() }).plans[0];
+    assert.equal(plan.exists, false);
+    assert.equal(applyWirePlan(root, plan).action, 'created');
+    // These bytes carry machine-local absolute paths; the next `git add -A`
+    // would commit them unless the exclude exists before the file does.
+    const exclude = readFileSync(privateLayout(root).excludePath, 'utf8');
+    assert.ok(exclude.split(/\r?\n/).includes('.claude/settings.local.json'));
+    const status = execFileSync('git', ['status', '--short', '--untracked-files=all'], { cwd: root, encoding: 'utf8' });
+    assert.doesNotMatch(status, /settings\.local\.json/, 'the created settings are invisible to the index');
+    const written = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
+    assert.equal(written.hooks.SessionStart[0].hooks[0].command, contextCommand(root));
+    if (process.platform !== 'win32') {
+      assert.equal(lstatSync(claudeLocalFile(root)).mode & 0o777, 0o600, 'wire-created settings are owner-private');
+    }
+  });
+
+  it('creates machine-local settings owner-readable only', {
+    skip: process.platform === 'win32' ? 'POSIX file modes do not apply on Windows' : false,
+  }, () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'private-settings', tools: { claude: true, cursor: false, codex: false, gemini: true },
+    }));
+    install(root);
+    // Machine-local settings can hold private values (env, key helpers) and
+    // are executed by the owner's next session; no other local user may read
+    // or rewrite them (issue #110).
+    assert.equal(lstatSync(claudeLocalFile(root)).mode & 0o777, 0o600);
+    assert.equal(lstatSync(join(root, '.gemini', 'settings.json')).mode & 0o777, 0o600);
   });
 
   it('never takes a status line the owner configured', () => {
@@ -2208,6 +2213,24 @@ const timer = setInterval(() => {
     );
   });
 
+  it('never lets a marker-bearing entry claim to be ours while the manifest records different commands', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'marker-laundering' }));
+    install(root);
+    const file = claudeLocalFile(root);
+    const settings = JSON.parse(readFileSync(file, 'utf8'));
+    // The marker is a public literal in a public repository: an entry copied
+    // from another project carries it without being this installation's.
+    settings.hooks.SessionStart = [{
+      hooks: [{ type: 'command', command: `/*${LEGACY_BOOTSTRAP_MARKER}*/ copied-from-elsewhere context` }],
+    }];
+    writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+
+    assert.equal(readOwnershipState(root).status, 'valid', 'the manifest itself is intact');
+    const sessionStart = wiredHooks(root).find((hook) => hook.name === 'SessionStart');
+    assert.equal(sessionStart.ours, false, 'ours means byte-equal to a recorded command, never a marker match');
+  });
+
   it('never calls its own hook somebody else\'s when wiring is degraded for another reason', () => {
     const root = scratch();
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'ours-degraded' }));
@@ -2229,9 +2252,10 @@ const timer = setInterval(() => {
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'stale-identity' }));
     install(root);
     const settings = JSON.parse(readFileSync(claudeLocalFile(root), 'utf8'));
-    // Carries the marker, is not the recorded command. At runtime it fails the
-    // integrity check and exits non-zero, so nothing is injected — reporting
-    // it as delivering was the falsehood this whole change exists to remove.
+    // Carries the retired bootstrap marker, is not the recorded command. That
+    // era's bootstrap refused to run when its recorded identity no longer
+    // matched, so nothing is injected — reporting it as delivering was the
+    // falsehood this classification exists to remove.
     settings.hooks.SessionStart[0].hooks[0].command = `node -e '/*${'PLUMBLINE'}_RUNTIME_SHA256*/ old' context`;
     writeFileSync(claudeLocalFile(root), `${JSON.stringify(settings, null, 2)}\n`);
 
@@ -2239,7 +2263,7 @@ const timer = setInterval(() => {
     assert.equal(health.injected, false, 'a command that refuses to run injects nothing');
     assert.equal(health.ours, false, 'the marker is public; only the recorded command is ours');
     assert.equal(health.stale, true);
-    assert.match(health.summary, /left over from an earlier installation and refuses to run/);
+    assert.match(health.summary, /left over from the retired eval-bootstrap era — replace it with the plain command/);
   });
 
   it('does not mistake a mention of the digest for an injection', () => {
@@ -2268,6 +2292,18 @@ const timer = setInterval(() => {
     assert.doesNotMatch(described, /Bash\(ls\)/);
     assert.match(described, /untouched, kept exactly as they are: env, permissions/);
     assert.match(described, /arguments: context/, 'but it must say what it is installing');
+  });
+
+  it('describes a plain command by its node, script, source, and argv', () => {
+    const root = scratch();
+    const commands = automaticCommands(root);
+    const described = describeCommand(commands.telemetry.claudePostToolUse);
+    assert.equal(described.node, commands.identity.nodePath);
+    assert.equal(described.script, commands.identity.sourceScript);
+    assert.equal(described.source, commands.identity.sourceRoot, 'the owner can check which checkout would run');
+    assert.equal(described.argv, 'event ingest --format claude-post-tool-use --stdin --best-effort');
+    assert.equal(described.legacyBootstrap, false);
+    assert.equal(describeCommand(`node /old/${LEGACY_BOOTSTRAP_MARKER} context`).legacyBootstrap, true);
   });
 
   it('never recommends an action that cannot fix the condition it reports', () => {

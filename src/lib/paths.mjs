@@ -2,10 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const verifiedOrigin = globalThis.__PLUMBLINE_VERIFIED_ORIGIN__;
-export const PACKAGE_ROOT = resolve(
-  typeof verifiedOrigin === 'string' ? verifiedOrigin : fileURLToPath(new URL('../..', import.meta.url)),
-);
+export const PACKAGE_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 export const CONFIG_FILE = 'plumbline.config.json';
 export const HOME_DIR = '.plumbline';
 

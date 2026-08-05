@@ -1,8 +1,9 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   CLAUDE_SETTINGS_FILES,
   GEMINI_SETTINGS_FILES,
   GUARD_HOOKS,
+  LEGACY_BOOTSTRAP_MARKER,
   automaticCommands,
   bridgeBlock,
   looksLikeDigestCommand,
@@ -10,8 +11,13 @@ import {
   wireCursor,
 } from './bridges.mjs';
 import { HOME_DIR } from './paths.mjs';
-import { privateLayout, readOwnershipState, workspacePathDisposition } from './private-state.mjs';
-import { RUNTIME_VERIFY_MARKER } from './runtime-integrity.mjs';
+import {
+  appendLocalExcludes,
+  planLocalExcludes,
+  privateLayout,
+  readOwnershipState,
+  workspacePathDisposition,
+} from './private-state.mjs';
 import { publicationConflict, readFileSnapshot, safeAtomicWrite, sameFileIdentity } from './safe-fs.mjs';
 
 /**
@@ -50,57 +56,64 @@ function readSettings(root, relativePath) {
   }
 }
 
-/** A hook entry Plumbline owns, by the marker only Plumbline writes. */
-function isPlumblineEntry(entry) {
-  return JSON.stringify(entry ?? null).includes(RUNTIME_VERIFY_MARKER);
+/**
+ * A hook entry Plumbline owns: its command is byte-equal to one this
+ * installation wrote (current or previously recorded), or it is a leftover
+ * from the retired eval-bootstrap era, which only Plumbline ever wrote. The
+ * marker is never sufficient to *trust* a command — it only licenses
+ * replacing one of our own leftovers so the digest is not injected twice.
+ */
+function isPlumblineEntry(entry, managed) {
+  const text = JSON.stringify(entry ?? null);
+  if (text.includes(LEGACY_BOOTSTRAP_MARKER)) return true;
+  const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
+  return hooks.some((hook) => typeof hook?.command === 'string' && managed.has(hook.command));
 }
 
 /**
  * Replace Plumbline's own entries for one event and leave every other entry
- * exactly where it was.
- *
- * Filtering on the marker rather than on an exact command match is what makes
- * this idempotent across upgrades: a stale identity from a previous install is
- * still Plumbline's, and leaving it behind would inject the digest twice.
+ * exactly where it was — idempotent across upgrades because a previously
+ * recorded command is still recognised as ours.
  */
-function setManagedHook(hooks, event, entry) {
+function setManagedHook(hooks, event, entry, managed) {
   const existing = Array.isArray(hooks[event]) ? hooks[event] : [];
-  const preserved = existing.filter((candidate) => !isPlumblineEntry(candidate));
+  const preserved = existing.filter((candidate) => !isPlumblineEntry(candidate, managed));
   hooks[event] = [...preserved, entry];
 }
 
-function claudeNext(current, commands, { guard, telemetry }) {
+function claudeNext(current, commands, { guard, telemetry, managed }) {
   const next = JSON.parse(JSON.stringify(current));
   const hooks = (next.hooks && typeof next.hooks === 'object' && !Array.isArray(next.hooks)) ? next.hooks : {};
   next.hooks = hooks;
-  setManagedHook(hooks, 'SessionStart', { hooks: [{ type: 'command', command: commands.claudeContext }] });
+  setManagedHook(hooks, 'SessionStart', { hooks: [{ type: 'command', command: commands.claudeContext }] }, managed);
   for (const { event } of GUARD_HOOKS) {
-    if (guard) setManagedHook(hooks, event, { hooks: [{ type: 'command', command: commands.guards[event] }] });
+    if (guard) setManagedHook(hooks, event, { hooks: [{ type: 'command', command: commands.guards[event] }] }, managed);
   }
   if (telemetry) {
     setManagedHook(hooks, 'PostToolUse', {
       matcher: '*',
       hooks: [{ type: 'command', command: commands.telemetry.claudePostToolUse, timeout: 5 }],
-    });
+    }, managed);
   }
   // Never take a status line somebody else configured. An owner who set their
   // own is telling you what they want in that slot, and silently replacing it
   // is the behaviour that makes people uninstall a tool.
   const status = next.statusLine;
-  const ourStatus = status?.type === 'command' && String(status.command ?? '').includes(RUNTIME_VERIFY_MARKER);
+  const ourStatus = status?.type === 'command'
+    && (managed.has(String(status.command ?? '')) || String(status.command ?? '').includes(LEGACY_BOOTSTRAP_MARKER));
   if (!status || ourStatus) {
     next.statusLine = { ...(status ?? {}), type: 'command', command: commands.statusLine, refreshInterval: status?.refreshInterval ?? 5 };
   }
   return next;
 }
 
-function geminiNext(current, commands) {
+function geminiNext(current, commands, { managed }) {
   const next = JSON.parse(JSON.stringify(current));
   const hooks = (next.hooks && typeof next.hooks === 'object' && !Array.isArray(next.hooks)) ? next.hooks : {};
   next.hooks = hooks;
   setManagedHook(hooks, 'SessionStart', {
     hooks: [{ name: 'plumbline-governance', type: 'command', command: commands.geminiContext, timeout: 10000 }],
-  });
+  }, managed);
   const context = (next.context && typeof next.context === 'object' && !Array.isArray(next.context)) ? next.context : {};
   const files = Array.isArray(context.fileName) ? context.fileName : (context.fileName ? [context.fileName] : []);
   if (!files.includes('AGENTS.md')) context.fileName = [...files, 'AGENTS.md'];
@@ -137,7 +150,7 @@ function duplicateInjection(root, targetRelative, files) {
   return null;
 }
 
-function settingsPlan(root, { tool, relativePath, build, files }) {
+function settingsPlan(root, { tool, relativePath, build, files, managed }) {
   const workspace = workspacePathDisposition(root, relativePath);
   if (workspace.unknown) return { tool, relativePath, blocked: workspace.reason };
   const current = readSettings(root, relativePath);
@@ -167,6 +180,7 @@ function settingsPlan(root, { tool, relativePath, build, files }) {
     // write time, an approved plan silently reverts whatever landed during the
     // prompt. `install` already binds its writes this way.
     snapshot: current.snapshot,
+    managed: managed ? [...managed] : [],
     root,
   };
 }
@@ -191,15 +205,24 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
   if (unknown.length > 0) throw new Error(`unknown tool ${unknown.join(', ')}; use one of: ${WIRE_TOOLS.join(' ')} all`);
   const trusted = ownership ?? readOwnershipState(root);
   // The commands the installation actually recorded, not a freshly derived set.
-  // Deriving them again computes the runtime identity from whatever the package
-  // contains right now, which can differ from the snapshot this project was
-  // installed against — and then wiring writes a command that runs perfectly
-  // while the integrity check reports the project as unwired. Wire's job is to
-  // install the command health authenticates, so it reads it from the same
-  // place health does.
+  // Wire's job is to install the command that health authenticates, so it reads
+  // from the same place health does; only a project with no valid manifest gets
+  // a freshly derived set — which init/upgrade then records.
   const commands = trusted?.status === 'valid' && trusted.commands
     ? trusted.commands
     : automaticCommands(root, commandOptions);
+  // Every command string this installation may replace: the set being written
+  // plus anything the manifest recorded earlier.
+  const managed = new Set();
+  const collect = (set) => {
+    if (!set || typeof set !== 'object') return;
+    for (const value of [set.claudeContext, set.geminiContext, set.statusLine, set.telemetry?.claudePostToolUse]) {
+      if (typeof value === 'string') managed.add(value);
+    }
+    for (const value of Object.values(set.guards ?? {})) if (typeof value === 'string') managed.add(value);
+  };
+  collect(commands);
+  collect(trusted?.status === 'valid' ? trusted.commands : trusted?.authenticatedCommands);
   const plans = [];
   for (const name of requested) {
     if (!config.tools[name]) {
@@ -214,14 +237,17 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
         build: (value) => claudeNext(value, commands, {
           guard: config.guard === 'on',
           telemetry: config.telemetry?.claude === 'on',
+          managed,
         }),
+        managed,
       }));
     } else if (name === 'gemini') {
       plans.push(settingsPlan(root, {
         tool: name,
         relativePath: GEMINI_TARGET,
         files: GEMINI_SETTINGS_FILES,
-        build: (value) => geminiNext(value, commands),
+        build: (value) => geminiNext(value, commands, { managed }),
+        managed,
       }));
     } else {
       // Cursor and Codex are governed through a managed block in a text file,
@@ -249,6 +275,21 @@ export function applyWirePlan(rootArgument, plan) {
     return { tool: plan.tool, action: upsertBlock(file, bridgeBlock({ home: HOME_DIR, tool: 'agents' }), { root }) };
   }
   if (!plan.changed) return { tool: plan.tool, action: 'unchanged' };
+  // These files carry machine-local absolute paths and possibly private
+  // values, so they must be excluded from tracking BEFORE they exist — the
+  // next `git add -A` would otherwise commit them. Same discipline install
+  // uses; wire previously skipped it (PR #109 review finding M4). Refuse to
+  // write when the exclude cannot be established.
+  if (!plan.tracked) {
+    const excludes = planLocalExcludes(root, [plan.relativePath]);
+    if (excludes.layout.excludePath && excludes.changed) {
+      appendLocalExcludes(excludes);
+      const written = planLocalExcludes(root, [plan.relativePath]);
+      if (written.changed) {
+        throw new Error(`could not establish the local git exclude for ${plan.relativePath}; refusing to write machine-local settings`);
+      }
+    }
+  }
   // Refuse rather than clobber. The caller re-plans and asks again: the owner
   // must approve the change that will actually be written, not one that was
   // true when the prompt appeared.
@@ -256,36 +297,28 @@ export function applyWirePlan(rootArgument, plan) {
   if (!sameFileIdentity(now, plan.snapshot)) {
     throw publicationConflict(plan.file, `${plan.relativePath} changed while you were deciding`);
   }
-  safeAtomicWrite(root, plan.file, plan.after);
+  safeAtomicWrite(root, plan.file, plan.after, { mode: 0o600 });
   return { tool: plan.tool, action: plan.exists ? 'merged' : 'created' };
 }
 
 /**
- * Describe a wiring command in terms an owner can actually check.
- *
- * The raw command is ~6.5kB on one line, and two different commands are
- * byte-identical for their first ~6.4kB — the argv differs only at the very
- * end of a constant bootstrap. Printing it truncated asks the owner to approve
- * a wall of identical text. What decides whether this is safe is which node
- * binary and which package the hook bootstraps, so that is what gets printed.
+ * Describe a wiring command in terms an owner can actually check: which node
+ * binary, which script, which arguments. Commands are plain now, so this is a
+ * direct read of the quoted argv rather than bootstrap archaeology.
  */
 export function describeCommand(command) {
   const text = String(command ?? '');
   const quoted = [...text.matchAll(/'((?:[^']|'"'"')*)'/g)].map((match) => match[1].replace(/'"'"'/g, "'"));
-  const node = quoted[0] ?? text.split(/\s+/)[0] ?? '(unknown)';
-  const digest = /\b([a-f0-9]{64})\b/.exec(text)?.[1] ?? null;
-  // The bootstrap's argv is storeRoot, packageRoot, digest, execRoot,
-  // originRoot, entryModule, then the real arguments — so the package the hook
-  // will actually run is the value immediately before the entry module.
-  const entry = quoted.indexOf('src/cli/main.mjs');
-  const source = entry > 0 ? quoted[entry - 1] : null;
-  const argv = entry === -1 ? [] : quoted.slice(entry + 1);
+  const parts = quoted.length > 0 ? quoted : text.split(/\s+/).filter(Boolean);
+  const node = parts[0] ?? '(unknown)';
+  const script = parts[1] ?? null;
+  const argv = parts.slice(2);
   return {
     node,
-    source,
-    digest,
+    source: script ? dirname(dirname(script)) : null,
+    script,
     argv: argv.length > 0 ? argv.join(' ') : '(none)',
-    verified: text.includes(RUNTIME_VERIFY_MARKER),
+    legacyBootstrap: text.includes(LEGACY_BOOTSTRAP_MARKER),
   };
 }
 
@@ -303,23 +336,24 @@ export function describeCommand(command) {
  */
 export function describePlan(plan) {
   if (plan.block) return ['refresh the managed block; your own content in this file is preserved'];
+  const managedSet = new Set(plan.managed ?? []);
   const before = safeParse(plan.before);
   const after = safeParse(plan.after);
   const lines = [];
   const beforeHooks = before?.hooks ?? {};
   const afterHooks = after?.hooks ?? {};
   for (const event of Object.keys(afterHooks)) {
-    const had = countManaged(beforeHooks[event]);
-    const has = countManaged(afterHooks[event]);
+    const had = countManaged(beforeHooks[event], managedSet);
+    const has = countManaged(afterHooks[event], managedSet);
     if (had === 0 && has === 0) continue;
-    const managed = (Array.isArray(afterHooks[event]) ? afterHooks[event] : []).filter(isPlumblineEntry);
+    const managed = (Array.isArray(afterHooks[event]) ? afterHooks[event] : [])
+      .filter((entry) => isPlumblineEntry(entry, managedSet));
     for (const entry of managed) {
       for (const hook of Array.isArray(entry.hooks) ? entry.hooks : []) {
         const described = describeCommand(hook.command);
         lines.push(`${had > 0 ? 'replace' : 'add'} hook ${event}`);
         lines.push(`  runs: ${described.node}`);
-        if (described.source) lines.push(`  from package: ${described.source}`);
-        if (described.digest) lines.push(`  runtime digest: ${described.digest}`);
+        if (described.script) lines.push(`  script: ${described.script}`);
         lines.push(`  arguments: ${described.argv}`);
       }
     }
@@ -346,6 +380,6 @@ function safeParse(text) {
   }
 }
 
-function countManaged(entries) {
-  return (Array.isArray(entries) ? entries : []).filter(isPlumblineEntry).length;
+function countManaged(entries, managed) {
+  return (Array.isArray(entries) ? entries : []).filter((entry) => isPlumblineEntry(entry, managed)).length;
 }
