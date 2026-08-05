@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { BEGIN, CLAUDE_SETTINGS_FILES, CODEX_HOOKS_FILE, CURSOR_HOOKS_FILE, automaticWiringHealth } from './bridges.mjs';
-import { agentCollisions, coreDrift, ruleSurface } from './rules.mjs';
+import { agentCollisions, coreDrift, danglingRuleReferences, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
 import { OWNED, looksManaged } from './protected.mjs';
@@ -47,6 +47,18 @@ export function checkInstall(paths, config) {
       level: 'error',
       what: `${HOME_DIR}/WORKFLOW.md missing`,
       fix: 'run "plumb upgrade"',
+    });
+  }
+
+  // A rule that points at a file which moved is worse than no rule: it teaches
+  // every future agent that the surface is stale. The project layer says so;
+  // nothing checked it, so the only way a dead pointer was ever found was by a
+  // human following it.
+  for (const reference of danglingRuleReferences(paths)) {
+    findings.push({
+      level: 'warn',
+      what: `${reference.file} points at ${reference.target}, which does not exist here`,
+      fix: 'fix the reference, or restore the file it names — an agent that follows it learns the rules are approximate',
     });
   }
 
