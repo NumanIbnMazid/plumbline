@@ -2481,7 +2481,10 @@ describe('session digest', () => {
     assert.match(digest, /mode: agentic \| watchdog: on/);
     assert.match(digest, /Agentic mode is ACTIVE/);
     assert.match(digest, /00-golden-rules\.md/);
-    assert.match(digest, /Project rules/);
+    assert.match(digest, /the owner's own policy/);
+    assert.match(digest, /READ ON TOUCH/);
+    // Every read-on-touch file carries its obligation line in the digest.
+    assert.match(digest, /never retry an identical failure blindly/);
   });
 
   it('softens for regular mode but keeps the rules mandatory', () => {
@@ -2490,7 +2493,8 @@ describe('session digest', () => {
     const paths = projectPaths(root);
     const digest = sessionDigest(paths, normalizeConfig({ mode: 'regular' }));
     assert.match(digest, /Regular mode/);
-    assert.match(digest, /MANDATORY, EVERY SESSION/);
+    assert.match(digest, /READ NOW, FROM DISK/);
+    assert.match(digest, /READ ON TOUCH/);
   });
 
   it('surfaces an unfinished run and its blocking question', () => {
@@ -4853,7 +4857,7 @@ describe('starting work without the CLI', () => {
     install(root);
     const digest = sessionDigest(projectPaths(root), normalizeConfig({ mode: 'regular' }));
     assert.doesNotMatch(digest, /STARTING WORK FROM AN ORDINARY PROMPT/);
-    assert.match(digest, /MANDATORY, EVERY SESSION/, 'rules still apply');
+    assert.match(digest, /READ NOW, FROM DISK/, 'rules still apply');
   });
 });
 

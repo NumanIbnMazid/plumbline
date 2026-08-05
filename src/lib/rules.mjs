@@ -91,6 +91,27 @@ export function ruleSurface(paths) {
   };
 }
 
+/**
+ * The one-line `> **Obligation:** …` header a rule file opens with. The digest
+ * carries these lines so an agent can see what each file obliges before its
+ * domain comes up — and so a file that was never opened is a visible omission.
+ */
+export function ruleObligation(dir, name) {
+  let text;
+  try {
+    text = readFileSync(join(dir, name), 'utf8');
+  } catch {
+    return null;
+  }
+  const match = text.match(/^> \*\*Obligation:\*\*([^]*?)(?:\n\n|\n(?!>))/m);
+  if (!match) return null;
+  return match[1]
+    .split('\n')
+    .map((line) => line.replace(/^>\s?/, '').trim())
+    .join(' ')
+    .trim();
+}
+
 /** Detect hand-edits to managed core rules — the most common silent drift. */
 export function coreDrift(paths) {
   const shipped = readTemplateSet('core');

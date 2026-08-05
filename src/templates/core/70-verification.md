@@ -1,5 +1,9 @@
 # Verification
 
+> **Obligation:** report a check as passing only if its command ran in this
+> tree and succeeded; review independently of the author; de-sloppify in a
+> separate pass.
+
 Managed by Plumbline. Your gate commands live in `plumbline.config.json`.
 
 ## Evidence, not assertion

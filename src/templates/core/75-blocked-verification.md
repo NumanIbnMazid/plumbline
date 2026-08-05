@@ -1,5 +1,9 @@
 # When verification infrastructure is unavailable
 
+> **Obligation:** when hosted CI cannot run, the evidence obligation moves —
+> restore the provider, substitute equivalent runs, or use the owner-authorized
+> recorded-local protocol; never report infrastructure failure as tests passing.
+
 Managed by Plumbline.
 
 Hosted CI stops for reasons that have nothing to do with your code: a failed

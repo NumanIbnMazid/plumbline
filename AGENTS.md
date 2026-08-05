@@ -5,9 +5,11 @@ Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any t
 Read them from disk at the start of every session and after every resume or
 compaction. Never act on a remembered version of a rule.
 
-1. `.plumbline/core/` — the managed rule surface. Read every file; they apply together.
-2. `.plumbline/project/` — this project's own rules (stack, domain, conventions).
-3. `.plumbline/WORKFLOW.md` — how autonomous and long-running work is governed.
+1. `.plumbline/core/00-golden-rules.md` — one page; binds every turn. Read it now.
+2. `.plumbline/project/` — this project's own rules. Read every file now.
+3. `.plumbline/WORKFLOW.md` — the index. It maps every other core file to the
+   moment you must open it (read-on-touch); each file opens with a one-line
+   obligation header, and the injected digest carries those lines.
 4. `plumbline.config.json` — current mode, watchdog state, budgets, gates. Read it; never edit it.
 
 Print the current session digest at any time:

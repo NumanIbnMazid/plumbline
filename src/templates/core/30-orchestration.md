@@ -1,5 +1,9 @@
 # Orchestration and delegation
 
+> **Obligation:** use the smallest tier that fits; one accountable parent,
+> depth ≤ 2; workers return artifacts, never meetings; rotate only at a
+> boundary and record why.
+
 Managed by Plumbline.
 
 ## Tiers — use the smallest that fits

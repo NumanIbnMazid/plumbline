@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { listRuns } from './runs.mjs';
 import { cliCommand } from './bridges.mjs';
-import { commandNames, ruleSurface } from './rules.mjs';
+import { commandNames, ruleObligation, ruleSurface } from './rules.mjs';
 import { DEFAULT_WIDTH, openRuns, statusLine } from './status-line.mjs';
 
 /**
@@ -46,31 +46,34 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
   }
   lines.push('');
 
-  lines.push('MANDATORY, EVERY SESSION (read from disk, never from memory):');
   if (surface.coreCount === 0) {
-    lines.push(`  - NO RULES INSTALLED. Run "plumb init" before doing work here.`);
+    lines.push('READ NOW: NO RULES INSTALLED. Run "plumb init" before doing work here.');
   } else {
-    lines.push(`  - Core rules (managed, do not edit): ${home}/core/`);
-    for (const name of surface.core) lines.push(`      ${name}`);
-  }
-  if (surface.projectCount > 0) {
-    lines.push(`  - Project rules (this project's own policy): ${home}/project/`);
-    for (const name of surface.project) lines.push(`      ${name}`);
+    lines.push('READ NOW, FROM DISK — and again after every resume or compaction:');
+    lines.push(`  - ${home}/core/00-golden-rules.md (one page; binds every turn)`);
+    if (surface.projectCount > 0) {
+      lines.push(`  - ${home}/project/ — every file (the owner's own policy):`);
+      for (const name of surface.project) lines.push(`      ${name}`);
+    }
+    lines.push(`  - ${home}/WORKFLOW.md — the index of everything below.`);
+    lines.push('');
+    lines.push('READ ON TOUCH — open the owning file the moment its domain enters');
+    lines.push('the turn; never act on a remembered version of it:');
+    for (const name of surface.core) {
+      if (name === '00-golden-rules.md') continue;
+      const obligation = ruleObligation(paths.core, name);
+      lines.push(`  ${home}/core/${name}`);
+      if (obligation) lines.push(`      ${obligation}`);
+    }
   }
   lines.push('  - Both layers apply together. Where they conflict, stop at the');
   lines.push('    narrower safe boundary and ask the owner.');
   lines.push('  - Verify before claiming: a check passes only if its command ran');
   lines.push('    here and succeeded.');
-  lines.push('  - Capability discovery: enumerate the skills, specialized agents,');
-  lines.push('    and commands this runtime actually exposes; record what you used.');
 
-  if (!regular) {
-    lines.push('  - Underspecified prompt: refine it before spending tokens');
-    lines.push(`    (${home}/core/20-prompt-refinement.md).`);
-    if (config.watchdog !== 'off') {
-      lines.push('  - Unattended runs launch through "plumb watch" so a usage-limit');
-      lines.push('    cut resumes by itself.');
-    }
+  if (!regular && config.watchdog !== 'off') {
+    lines.push('  - Unattended runs launch through "plumb watch" so a usage-limit');
+    lines.push('    cut resumes by itself.');
   }
 
   const runs = existsSync(paths.runs) ? listRuns(paths) : [];

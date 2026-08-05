@@ -1,5 +1,9 @@
 # Failure playbook
 
+> **Obligation:** on any failure, find your row and follow it; never retry an
+> identical failure blindly; preserve what you did not create; escalate with a
+> recommendation.
+
 Managed by Plumbline. One row per failure an unattended run actually hits.
 
 | Scenario | How you notice | What to do |

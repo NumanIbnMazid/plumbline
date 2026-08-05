@@ -1,5 +1,9 @@
 # Prompt refinement
 
+> **Obligation:** classify every prompt (trivial / conversational / refine);
+> rewrite an underspecified prompt into the structured brief before spending on
+> implementation.
+
 Managed by Plumbline.
 
 The owner may hand any tool a one-line, novice, or ambiguous prompt. Never feed

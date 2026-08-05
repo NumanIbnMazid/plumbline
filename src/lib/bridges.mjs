@@ -40,9 +40,11 @@ export function upsertBlock(file, block, { root } = {}) {
 
 export function bridgeBlock({ home, tool }) {
   const readingChain = [
-    `1. \`${home}/core/\` — the managed rule surface. Read every file; they apply together.`,
-    `2. \`${home}/project/\` — this project's own rules (stack, domain, conventions).`,
-    `3. \`${home}/WORKFLOW.md\` — how autonomous and long-running work is governed.`,
+    `1. \`${home}/core/00-golden-rules.md\` — one page; binds every turn. Read it now.`,
+    `2. \`${home}/project/\` — this project's own rules. Read every file now.`,
+    `3. \`${home}/WORKFLOW.md\` — the index. It maps every other core file to the`,
+    '   moment you must open it (read-on-touch); each file opens with a one-line',
+    '   obligation header, and the injected digest carries those lines.',
     '4. `plumbline.config.json` — current mode, watchdog state, budgets, gates. Read it; never edit it.',
   ];
   const preamble = tool === 'claude'
