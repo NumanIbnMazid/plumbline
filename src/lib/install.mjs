@@ -36,6 +36,7 @@ import {
   installAgents,
   installCommands,
   installCore,
+  installSkills,
   installOutputPaths,
   installProject,
   listMarkdown,
@@ -381,6 +382,7 @@ function apply(root, { force = false, sourceRoot, barrier, maxAttempts } = {}) {
   actions.push(...automatic.actions);
   actions.push(...installCommands(root, currentConfig));
   actions.push(...installAgents(root, currentConfig));
+  actions.push(...installSkills(root, currentConfig));
   const surface = ruleSurface(paths);
   if (JSON.stringify(surface) !== JSON.stringify({
     core: plan.manifest.core,
@@ -420,6 +422,7 @@ export function wireTools(root, config, { ownership, previousCommands = ownershi
   actions.push(...automatic.actions);
   actions.push(...installCommands(root, config));
   actions.push(...installAgents(root, config));
+  actions.push(...installSkills(root, config));
   return actions;
 }
 

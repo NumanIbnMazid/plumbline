@@ -4197,18 +4197,21 @@ describe('built-in agents', () => {
 
   it('maps a role tier onto each tool, and never invents a model id', () => {
     // A stale model identifier does not degrade — the agent fails to start —
-    // so a tier the owner has not mapped must produce no `model` line at all.
+    // so an unmapped tier produces no `model` line for tools whose identifiers
+    // Plumbline cannot know. Claude is the exception: cheap/standard/strong
+    // route to its native haiku/sonnet/opus aliases by default, which is what
+    // makes the routing policy live instead of inert.
     const root = scratch();
     writeFileSync(
       join(root, 'plumbline.config.json'),
       JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, codex: true } }),
     );
     install(root);
-    for (const dir of ['.claude/agents', '.cursor/agents']) {
-      const body = readFileSync(join(root, dir, 'explorer.md'), 'utf8');
-      assert.doesNotMatch(body, /^model:/m, 'no mapping means no model line');
-      assert.doesNotMatch(body, /^tier:/m, 'tier is our own field, not a tool field');
-    }
+    assert.match(readFileSync(join(root, '.claude', 'agents', 'explorer.md'), 'utf8'), /^model: haiku$/m);
+    assert.match(readFileSync(join(root, '.claude', 'agents', 'planner.md'), 'utf8'), /^model: opus$/m);
+    const cursorBody = readFileSync(join(root, '.cursor', 'agents', 'explorer.md'), 'utf8');
+    assert.doesNotMatch(cursorBody, /^model:/m, 'no mapping means no model line outside Claude');
+    assert.doesNotMatch(cursorBody, /^tier:/m, 'tier is our own field, not a tool field');
     assert.doesNotMatch(readFileSync(join(root, '.codex', 'agents', 'explorer.toml'), 'utf8'), /^model = /m);
     // The neutral copy keeps the tier: an agent adopting the role inline can
     // read the mapping itself.
@@ -4226,10 +4229,61 @@ describe('built-in agents', () => {
     for (const dir of ['.claude/agents', '.cursor/agents']) {
       assert.match(readFileSync(join(root, dir, 'explorer.md'), 'utf8'), /^model: test-cheap-1$/m, dir);
       assert.match(readFileSync(join(root, dir, 'planner.md'), 'utf8'), /^model: test-strong-1$/m, dir);
-      // `standard` was left unmapped, so those roles still inherit.
-      assert.doesNotMatch(readFileSync(join(root, dir, 'implementer.md'), 'utf8'), /^model:/m);
     }
+    // `standard` was left unmapped: Claude falls back to its native alias,
+    // tools without safe defaults still inherit.
+    assert.match(readFileSync(join(root, '.claude', 'agents', 'implementer.md'), 'utf8'), /^model: sonnet$/m);
+    assert.doesNotMatch(readFileSync(join(root, '.cursor', 'agents', 'implementer.md'), 'utf8'), /^model:/m);
     assert.match(readFileSync(join(root, '.codex', 'agents', 'planner.toml'), 'utf8'), /^model = "test-strong-1"$/m);
+  });
+
+  it('keeps agent memory native to Claude and gives reviewers a persistent one', () => {
+    const root = scratch();
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, gemini: true } }),
+    );
+    install(root);
+    for (const role of ['reviewer', 'security-reviewer', 'verifier']) {
+      assert.match(readFileSync(join(root, '.claude', 'agents', `${role}.md`), 'utf8'), /^memory: project$/m, role);
+    }
+    // Tools that do not document the field must not receive it.
+    assert.doesNotMatch(readFileSync(join(root, '.cursor', 'agents', 'reviewer.md'), 'utf8'), /^memory:/m);
+    assert.doesNotMatch(readFileSync(join(root, '.gemini', 'agents', 'reviewer.md'), 'utf8'), /^memory:/m);
+  });
+
+  it('fans an owner-authored agent out to every enabled tool (D13)', () => {
+    const root = scratch();
+    install(root);
+    writeFileSync(
+      join(root, '.plumbline', 'agents', 'db-migrator.md'),
+      '---\nname: db-migrator\ndescription: Owner role\ntools: Read, Bash\n---\n\nMigrate carefully.\n',
+    );
+    upgrade(root);
+    assert.match(readFileSync(join(root, '.claude', 'agents', 'db-migrator.md'), 'utf8'), /Migrate carefully/);
+    assert.match(readFileSync(join(root, '.cursor', 'agents', 'db-migrator.md'), 'utf8'), /^readonly: true$/m);
+    assert.match(readFileSync(join(root, '.codex', 'agents', 'db-migrator.toml'), 'utf8'), /Migrate carefully/);
+  });
+
+  it('fans an owner skill directory out to the tools that read one (D14)', () => {
+    const root = scratch();
+    // Gemini is off by default; this test wants both skills-reading tools.
+    writeFileSync(
+      join(root, 'plumbline.config.json'),
+      JSON.stringify({ projectName: 'x', tools: { claude: true, gemini: true } }),
+    );
+    install(root);
+    mkdirSync(join(root, '.plumbline', 'skills', 'release-notes'), { recursive: true });
+    writeFileSync(
+      join(root, '.plumbline', 'skills', 'release-notes', 'SKILL.md'),
+      '---\nname: release-notes\ndescription: Draft release notes\n---\n\nDraft them.\n',
+    );
+    writeFileSync(join(root, '.plumbline', 'skills', 'release-notes', 'template.md'), '## Notes\n');
+    upgrade(root);
+    for (const dir of ['.claude/skills', '.gemini/skills']) {
+      assert.match(readFileSync(join(root, dir, 'release-notes', 'SKILL.md'), 'utf8'), /Draft them/, dir);
+      assert.ok(existsSync(join(root, dir, 'release-notes', 'template.md')), `${dir} carries the whole skill folder`);
+    }
   });
 
   it('names the neutral copy in AGENTS.md for tools without subagents', () => {
