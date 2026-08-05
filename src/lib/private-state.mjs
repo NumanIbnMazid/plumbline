@@ -13,13 +13,18 @@ import {
 } from './safe-fs.mjs';
 
 /**
- * Schema 3 is the plain-command era: the manifest records which node binary and
- * which checkout the installation wired, and the exact command strings written
- * into tool settings. Health is byte equality against those strings. Schema 2
- * recorded a content-addressed runtime snapshot and eval-bootstrap commands;
- * any schema-2 manifest is reported as stale and rewritten by init or wire.
+ * Schema 3 and 4 are the plain-command era: the manifest records which node
+ * binary and which checkout the installation wired, and the exact command
+ * strings written into tool settings. Health is byte equality against those
+ * strings. Schema 4 is the era where every wired tool has a hook command, so
+ * it adds the Codex and Cursor commands to that set — a manifest that predates
+ * them cannot authenticate a hook it never recorded, so it is reported as
+ * stale rather than partially trusted. Schema 2 recorded a
+ * content-addressed runtime snapshot and eval-bootstrap commands.
+ *
+ * Every superseded schema is reported honestly and rewritten by init.
  */
-export const PRIVATE_MANIFEST_SCHEMA = 3;
+export const PRIVATE_MANIFEST_SCHEMA = 4;
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -156,7 +161,7 @@ function normalizedAbsolute(path, label) {
  */
 function sameCommands(actual, expected) {
   if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false;
-  if (Object.keys(actual).sort().join(',') !== 'claudeContext,geminiContext,guards,statusLine,telemetry') return false;
+  if (Object.keys(actual).sort().join(',') !== 'claudeContext,codexContext,cursorContext,geminiContext,guards,statusLine,telemetry') return false;
   if (!actual.guards || Object.keys(actual.guards).sort().join(',') !== 'Stop,TaskCompleted,TeammateIdle') return false;
   if (!actual.telemetry || Object.keys(actual.telemetry).join(',') !== 'claudePostToolUse') return false;
   return JSON.stringify(actual) === JSON.stringify(expected);
@@ -174,7 +179,9 @@ export function authenticateRecordedCommands(layout, manifest, { win = process.p
       throw new Error(
         manifest.schemaVersion === 2
           ? 'manifest is from the eval-bootstrap era (schema 2); run "plumb init" to re-record it plainly (only init writes the ownership manifest), then "plumb wire" if your tool settings already exist'
-          : 'unsupported schema version',
+          : manifest.schemaVersion === 3
+            ? 'manifest predates the Codex and Cursor hook commands (schema 3); run "plumb init" to re-record it (only init writes the ownership manifest), then "plumb wire" if your tool settings already exist'
+            : 'unsupported schema version',
       );
     }
     if (manifest.projectRoot !== layout.projectRoot) throw new Error('manifest belongs to another project root');
