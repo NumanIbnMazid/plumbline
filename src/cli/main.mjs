@@ -355,11 +355,12 @@ function confirm(prompt) {
 
 function cmdInit(root, rest) {
   const force = rest.includes('--force');
-  if (force && assumeYes) {
-    // --force writes machine-local absolute paths into shared git history. That
-    // is a decision, not a default, so it may not be taken by a script or by an
-    // agent that hit the non-TTY refusal and reached for --yes.
-    err('--force cannot be combined with --yes: writing machine-local paths into a tracked file needs a person.');
+  if (force && rest.includes('--yes')) {
+    // --force resets the owner's config. That is a decision, not a default, so
+    // it may not be taken by a script or by an agent that hit a refusal and
+    // reached for --yes. (`assumeYes` was referenced here before it existed in
+    // this scope — plumb init --force crashed with a ReferenceError.)
+    err('--force cannot be combined with --yes: resetting owner configuration needs a person.');
     return 1;
   }
   if (rest.includes('--dry-run')) {
