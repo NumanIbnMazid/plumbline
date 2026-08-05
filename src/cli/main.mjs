@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { join, relative } from 'node:path';
 import { readConfig } from '../lib/config.mjs';
 import { signatureFor } from '../lib/provenance.mjs';
-import { createRunAgent, listRunAgents, retireRunAgents } from '../lib/agents.mjs';
+import { agentCatalog, createRunAgent, listRunAgents, retireRunAgents } from '../lib/agents.mjs';
 import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
@@ -1319,13 +1319,34 @@ function cmdAgent(paths, config, rest) {
   const sub = rest.find((arg) => !arg.startsWith('--'));
   const run = resolveRun(paths, flag(rest, '--run'));
   if (sub === 'list') {
-    const names = listRunAgents(run.dir);
-    if (names.length === 0) {
-      out(`${run.runId}: no run-scoped specialists (the catalog covered this run).`);
-      return 0;
+    // The whole catalog, in D13's four classes, with the shadowed entries kept
+    // visible: a role silently losing to another of the same name is the
+    // failure an owner has no way to notice.
+    const { entries, selected } = agentCatalog(paths.root, config, run.dir);
+    const chosen = new Set(selected.map((entry) => entry.path));
+    out(`${run.runId} — ${selected.length} role(s) the orchestrator can choose from:`);
+    for (const entry of entries) {
+      const marker = chosen.has(entry.path) ? ' ' : '·';
+      const origin = entry.host ? `${entry.class} · ${entry.host} · ${entry.origin}` : `${entry.class} · ${entry.origin}`;
+      out(`  ${marker} ${entry.name.padEnd(20)} ${origin.padEnd(38)} ${entry.path}`);
     }
-    out(`${run.runId} — ${names.length} run-scoped specialist(s), retired when the run closes:`);
-    for (const name of names) out(`  ${name}`);
+    const shadowed = entries.length - selected.length;
+    if (shadowed > 0) out(`\n  · ${shadowed} entr(y|ies) shadowed by a higher-precedence role of the same name.`);
+    // Only what is provable is claimed. A run-agent view carries a provenance
+    // marker and an untransformed install still matches its source byte for
+    // byte; an install whose frontmatter was rewritten for the host does not,
+    // and guessing from the filename would be the overclaim this whole command
+    // exists to avoid.
+    const generated = entries.filter((entry) => entry.generated);
+    if (generated.length > 0) {
+      out(`  ${generated.length} host file(s) are provably Plumbline's own generated views.`);
+    }
+    const managed = new Set(entries.filter((entry) => entry.class !== 'host-available').map((entry) => entry.name));
+    const sameName = entries.filter((entry) => entry.class === 'host-available' && !entry.generated && managed.has(entry.name));
+    if (sameName.length > 0) {
+      out(`  ${sameName.length} more share a name with a role Plumbline manages — most likely its installed views,`);
+      out('  but they carry no provenance, so that is not claimed here.');
+    }
     return 0;
   }
   if (sub !== 'new') throw new Error('usage: plumb agent new <name> --why "..." | plumb agent list');

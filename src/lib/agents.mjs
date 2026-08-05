@@ -200,3 +200,130 @@ export function retireRunAgents(root, runDir, runId, config) {
   }
   return results;
 }
+
+/**
+ * Where each tool keeps agent definitions, and who owns the ones found there.
+ *
+ * D13 insists that definition origin and execution host are separate facts. A
+ * personal agent Codex exposes is user-owned and Codex-executed; a project file
+ * Cursor reads is project-owned and Cursor-executed. Collapsing the two into
+ * "a Cursor agent" loses exactly the fact an owner needs when deciding whether
+ * something is theirs.
+ */
+const HOST_SOURCES = [
+  { host: 'claude', scope: 'project', dir: ['.claude', 'agents'] },
+  { host: 'cursor', scope: 'project', dir: ['.cursor', 'agents'] },
+  { host: 'codex', scope: 'project', dir: ['.codex', 'agents'] },
+];
+
+/**
+ * Read what the hosts already expose, without touching any of it.
+ *
+ * Discovery is strictly read-only. A definition somebody else owns is data:
+ * Plumbline reports that it exists, says who owns it, and never normalises,
+ * rewrites, or "fixes" it. The one thing it does interpret is its own
+ * provenance marker, so a view Plumbline generated is reported as Plumbline's
+ * rather than counted twice as something the host happened to have.
+ */
+export function discoverHostAgents(root, config, plumblineBodies = new Set()) {
+  const found = [];
+  for (const source of HOST_SOURCES) {
+    if (config?.tools && config.tools[source.host] === false) continue;
+    const dir = join(root, ...source.dir);
+    if (!existsSync(dir)) continue;
+    for (const file of listMarkdown(dir)) {
+      const name = file.replace(/\.md$/, '');
+      const path = join(dir, file);
+      const view = readView(root, path);
+      // Two ways a file in a host directory is Plumbline's rather than the
+      // host's: it carries a run-agent provenance marker, or its body is one
+      // Plumbline installed there. Reporting either as something the host
+      // brought would let Plumbline's own output masquerade as native
+      // capability — the catalog would look richer than the project is.
+      const body = safeReadFile(root, path, { encoding: 'utf8', missingValue: '' });
+      const ours = (view && !view.foreign) || plumblineBodies.has(body.trim());
+      found.push({
+        name,
+        host: source.host,
+        scope: source.scope,
+        path: `${source.dir.join('/')}/${file}`,
+        origin: ours ? 'plumbline' : source.scope,
+        generated: ours,
+        runId: view && !view.foreign ? view.runId : null,
+      });
+    }
+  }
+  return found;
+}
+
+/**
+ * The whole catalog, in the four classes D13 names, with a per-name winner.
+ *
+ * Precedence is stated rather than emergent: an owner file beats a shipped
+ * role of the same name, and a run specialist can never take a name either of
+ * them holds — `createRunAgent` refuses that at the write. Reporting the losers
+ * alongside the winner is the point, because a silently shadowed role is the
+ * failure mode an owner cannot see.
+ */
+export function agentCatalog(root, config, runDir = null) {
+  const entries = [];
+  const plumblineBodies = new Set();
+  const shippedBodies = new Map();
+  for (const file of listMarkdown(templatePaths.agents)) {
+    const shipped = readTemplate(join(templatePaths.agents, file));
+    shippedBodies.set(file, shipped);
+    plumblineBodies.add(shipped.trim());
+    entries.push({ name: file.replace(/\.md$/, ''), class: 'built-in', origin: 'plumbline', path: `(shipped) ${file}` });
+  }
+  // `.plumbline/agents/` holds two different things: the local copies install
+  // writes for every shipped role, and whatever the owner added. Only the
+  // second is owner-authored, and telling them apart is byte comparison against
+  // the template — calling an install artefact "yours" would report the entire
+  // built-in bench as the owner's work and shadow itself.
+  const ownerDir = join(root, '.plumbline', 'agents');
+  if (existsSync(ownerDir)) {
+    for (const file of listMarkdown(ownerDir)) {
+      const name = file.replace(/\.md$/, '');
+      const local = safeReadFile(root, join(ownerDir, file), { encoding: 'utf8', missingValue: '' });
+      const shipped = shippedBodies.get(file);
+      plumblineBodies.add(local.trim());
+      if (shipped !== undefined && shipped === local) continue;
+      entries.push({
+        name,
+        class: 'owner-authored',
+        origin: 'owner',
+        path: `.plumbline/agents/${file}`,
+        shadows: shipped !== undefined ? name : null,
+      });
+    }
+  }
+  if (runDir) {
+    for (const name of listRunAgents(runDir)) {
+      plumblineBodies.add(
+        safeReadFile(runDir, join(runAgentDir(runDir), `${name}.md`), { encoding: 'utf8', missingValue: '' }).trim(),
+      );
+      entries.push({ name, class: 'run-scoped', origin: 'orchestrator', path: `${runDir}/agents/${name}.md` });
+    }
+  }
+  for (const hostAgent of discoverHostAgents(root, config, plumblineBodies)) {
+    entries.push({
+      name: hostAgent.name,
+      class: 'host-available',
+      origin: hostAgent.origin,
+      host: hostAgent.host,
+      path: hostAgent.path,
+      generated: hostAgent.origin === 'plumbline',
+      runId: hostAgent.runId,
+    });
+  }
+  const RANK = { 'owner-authored': 0, 'run-scoped': 1, 'built-in': 2, 'host-available': 3 };
+  const byName = new Map();
+  for (const entry of entries) {
+    const held = byName.get(entry.name);
+    if (!held || RANK[entry.class] < RANK[held.class]) byName.set(entry.name, entry);
+  }
+  return {
+    entries: entries.sort((a, b) => a.name.localeCompare(b.name) || RANK[a.class] - RANK[b.class]),
+    selected: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
