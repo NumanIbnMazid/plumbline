@@ -427,7 +427,13 @@ function cmdContext(paths, config, rest = []) {
     })}\n`);
     return 0;
   }
-  throw new Error('usage: plumb context [--format gemini-hook|codex-hook]');
+  // Cursor's `sessionStart` takes a top-level `additional_context` instead.
+  // Not a variation on the envelope above — a different one.
+  if (rest.length === 2 && rest[0] === '--format' && rest[1] === 'cursor-hook') {
+    process.stdout.write(`${JSON.stringify({ additional_context: digest })}\n`);
+    return 0;
+  }
+  throw new Error('usage: plumb context [--format gemini-hook|codex-hook|cursor-hook]');
 }
 
 /**

@@ -6,6 +6,8 @@ import {
   CODEX_HOOKS_FILE,
   CODEX_SESSION_MATCHER,
   CODEX_SETTINGS_FILES,
+  CURSOR_HOOKS_FILE,
+  CURSOR_SETTINGS_FILES,
   GEMINI_SETTINGS_FILES,
   GUARD_HOOKS,
   LEGACY_BOOTSTRAP_MARKER,
@@ -71,6 +73,8 @@ function readSettings(root, relativePath) {
 function isPlumblineEntry(entry, managed) {
   const text = JSON.stringify(entry ?? null);
   if (text.includes(LEGACY_BOOTSTRAP_MARKER)) return true;
+  // Cursor's entries carry the command directly; every other tool nests it.
+  if (typeof entry?.command === 'string' && managed.has(entry.command)) return true;
   const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
   return hooks.some((hook) => typeof hook?.command === 'string' && managed.has(hook.command));
 }
@@ -84,6 +88,18 @@ function setManagedHook(hooks, event, entry, managed) {
   const existing = Array.isArray(hooks[event]) ? hooks[event] : [];
   const preserved = existing.filter((candidate) => !isPlumblineEntry(candidate, managed));
   hooks[event] = [...preserved, entry];
+}
+
+function cursorNext(current, commands, { guard, managed }) {
+  const next = JSON.parse(JSON.stringify(current));
+  // Cursor rejects a hooks file without it, so an omitted version would make
+  // the whole write a silent no-op.
+  next.version = 1;
+  const hooks = (next.hooks && typeof next.hooks === 'object' && !Array.isArray(next.hooks)) ? next.hooks : {};
+  next.hooks = hooks;
+  setManagedHook(hooks, 'sessionStart', { command: commands.cursorContext }, managed);
+  if (guard) setManagedHook(hooks, 'stop', { command: commands.guards.Stop }, managed);
+  return next;
 }
 
 function codexNext(current, commands, { guard, managed }) {
@@ -321,8 +337,26 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
         build: (value) => codexNext(value, commands, { guard: config.guard === 'on', managed }),
         managed,
       }));
+    } else if (name === 'cursor') {
+      // Both Cursor surfaces, for the same reason Codex wires both: the
+      // alwaysApply rule is what governs a session today (and the only thing
+      // that governs a cloud agent, which does not run sessionStart at all),
+      // while the hook is the mechanism.
+      plans.push({
+        tool: name,
+        relativePath: '.cursor/rules/plumbline.mdc',
+        block: true,
+        changed: blockChanged(root, name, '.cursor/rules/plumbline.mdc'),
+      });
+      plans.push(settingsPlan(root, {
+        tool: name,
+        relativePath: CURSOR_HOOKS_FILE,
+        files: CURSOR_SETTINGS_FILES,
+        build: (value) => cursorNext(value, commands, { guard: config.guard === 'on', managed }),
+        managed,
+      }));
     } else {
-      // Cursor is governed through a managed block in a text file,
+      // Anything left is governed through a managed block in a text file,
       // and `upsertBlock` already merges without disturbing the owner's own
       // content. There is nothing here that init refuses to do, so wiring them
       // is a refresh rather than a repair.

@@ -208,6 +208,10 @@ function eventEntries(settings, event) {
 function everyHookCommand(settings, event) {
   const commands = [];
   for (const entry of eventEntries(settings, event)) {
+    // Cursor puts the command on the entry itself; Claude, Gemini, and Codex
+    // nest it under `hooks`. Reading both shapes here keeps every caller from
+    // having to know which tool it is looking at.
+    if (typeof entry?.command === 'string' && entry.command.trim()) commands.push(entry.command);
     const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
     for (const hook of hooks) {
       if (typeof hook?.command === 'string' && hook.command.trim()) commands.push(hook.command);
@@ -250,7 +254,7 @@ export function carriesLegacyBootstrap(command) {
  * era is Plumbline's past, not its wiring, and is reported as needing
  * replacement rather than as a working hook.
  */
-function digestInjection(root, files, currentCommand) {
+function digestInjection(root, files, currentCommand, { event = 'SessionStart' } = {}) {
   let settingsExist = false;
   let hit = null;
   // Every settings file this tool loads runs its hooks, so a second
@@ -264,11 +268,11 @@ function digestInjection(root, files, currentCommand) {
     if (!settings.exists) continue;
     settingsExist = true;
     if (settings.invalid) continue;
-    for (const command of everyHookCommand(settings.value, 'SessionStart')) {
+    for (const command of everyHookCommand(settings.value, event)) {
       if (command !== currentCommand) foreignElsewhere.push({ file: relativePath, command });
     }
     if (hit) continue;
-    const commands = everyHookCommand(settings.value, 'SessionStart');
+    const commands = everyHookCommand(settings.value, event);
     const authenticated = currentCommand ? commands.filter((command) => command === currentCommand) : [];
     // A leftover eval-bootstrap command is Plumbline's past, not the owner's
     // wiring — classify it before the digest heuristic so it is reported as
@@ -455,6 +459,92 @@ function newCodexSettings(commands, guard) {
   };
   if (guard) hooks.Stop = [{ hooks: [{ type: 'command', command: commands.guards.Stop }] }];
   return { hooks };
+}
+
+/**
+ * A Cursor hook entry, in exactly the shape Plumbline writes.
+ *
+ * Flat, unlike Codex: one object per hook, no matcher group, no nested array.
+ */
+function cursorHookCommand(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  if (Object.keys(entry).sort().join(',') !== 'command') return null;
+  return typeof entry.command === 'string' ? entry.command : null;
+}
+
+export const CURSOR_HOOKS_FILE = '.cursor/hooks.json';
+export const CURSOR_SETTINGS_FILES = [CURSOR_HOOKS_FILE];
+
+function cursorEntries(settings, event) {
+  return Array.isArray(settings?.hooks?.[event]) ? settings.hooks[event] : [];
+}
+
+function countCursorHooks(settings, commands, ownership) {
+  let authenticated = 0;
+  let current = 0;
+  const wanted = { sessionStart: commands.cursorContext, stop: commands.guards.Stop };
+  for (const [event, expected] of Object.entries(wanted)) {
+    for (const entry of cursorEntries(settings, event)) {
+      const command = cursorHookCommand(entry);
+      if (command === expected) {
+        current += 1;
+        authenticated += 1;
+      } else if (
+        command !== null
+        && command === previousCommand(ownership, event === 'stop' ? 'guard' : 'cursorContext', 'Stop')
+      ) authenticated += 1;
+    }
+  }
+  return { authenticated, current, stale: authenticated - current, removed: 0 };
+}
+
+function newCursorSettings(commands, guard) {
+  // `version: 1` is required by Cursor and is not decoration: a file without it
+  // is rejected outright, so writing one would be a silent no-op.
+  const hooks = { sessionStart: [{ command: commands.cursorContext }] };
+  if (guard) hooks.stop = [{ command: commands.guards.Stop }];
+  return { version: 1, hooks };
+}
+
+/**
+ * Cursor's hook wiring — and the one place Plumbline's guard is weaker than
+ * its own contract.
+ *
+ * Cursor's `stop` hook cannot block. Exit 2 stops `beforeShellExecution` and
+ * the other pre-execution events; at `stop` it does nothing, and the only
+ * lever is `followup_message`, which auto-submits text as the next turn. So on
+ * Cursor the completion guard asks an agent to keep going where on Claude and
+ * Codex it refuses to let it stop. That is a real tier lower, and it is
+ * reported as one rather than counted as parity.
+ *
+ * Cloud agents are a second gap: they run repository command hooks, but not
+ * `sessionStart`. A Cursor cloud session gets no digest by mechanism at all —
+ * only the alwaysApply rule.
+ */
+export function cursorWiringDisposition(root, { guard = false, commandOptions = {}, ownership } = {}) {
+  const workspace = workspacePathDisposition(root, CURSOR_HOOKS_FILE);
+  const current = readJson(root, CURSOR_HOOKS_FILE);
+  const commands = automaticCommands(root, commandOptions);
+  if (!current.exists && workspace.unknown) throw new Error(workspace.reason);
+  const publish = !current.exists && !workspace.tracked;
+  const counts = countCursorHooks(current.value, commands, ownership);
+  return {
+    workspace,
+    file: current.file,
+    snapshot: current.snapshot,
+    next: publish ? newCursorSettings(commands, guard) : current.value,
+    publish,
+    changed: publish,
+    counts,
+    guardEnforces: false,
+    action: publish
+      ? guard
+        ? 'create (sessionStart enforces; stop can only nudge — Cursor stop hooks cannot block)'
+        : 'create'
+      : !current.exists && workspace.tracked
+        ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
+        : preservedAction(counts.stale, 'hook command'),
+  };
 }
 
 /**
@@ -669,6 +759,14 @@ export function automaticWiringHealth(root, options = {}) {
       'codex',
       ownership,
     ),
+    cursor: decorate(
+      managed.cursor,
+      // Cursor's event name is camelCase, and it is the only tool here that
+      // spells it differently.
+      digestInjection(root, CURSOR_SETTINGS_FILES, trusted('cursorContext'), { event: 'sessionStart' }),
+      'cursor',
+      ownership,
+    ),
   };
 }
 
@@ -723,6 +821,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       claude: { healthy: false, degraded: true, state: error.message },
       gemini: { healthy: false, degraded: true, state: error.message },
       codex: { healthy: false, degraded: true, state: error.message },
+      cursor: { healthy: false, degraded: true, state: error.message },
       ownership: { status: 'unknown', reason: error.message },
     };
   }
@@ -732,6 +831,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       claude: { healthy: false, state: `invalid private installation state (${ownership.status})` },
       gemini: { healthy: false, state: `invalid private installation state (${ownership.status})` },
       codex: { healthy: false, state: `invalid private installation state (${ownership.status})` },
+      cursor: { healthy: false, state: `invalid private installation state (${ownership.status})` },
       ownership,
     };
   }
@@ -743,6 +843,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       claude: { healthy: false, degraded: true, state: claudeWorkspace.reason },
       gemini: geminiHealth(root, commands, ownership),
       codex: codexHealth(root, commands, ownership),
+      cursor: cursorHealth(root, commands, ownership),
     };
   }
   if (claudeWorkspace.tracked) {
@@ -751,6 +852,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       claude: { healthy: false, degraded: true, state: 'not wired because local settings are tracked' },
       gemini: geminiHealth(root, commands, ownership),
       codex: codexHealth(root, commands, ownership),
+      cursor: cursorHealth(root, commands, ownership),
     };
   }
   const localClaude = readJson(root, '.claude/settings.local.json');
@@ -764,6 +866,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       claude: { healthy: false, degraded: localClaude.invalid, state },
       gemini: geminiHealth(root, commands, ownership),
       codex: codexHealth(root, commands, ownership),
+      cursor: cursorHealth(root, commands, ownership),
     };
   }
   if (sharedClaude.invalid) {
@@ -776,6 +879,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       },
       gemini: geminiHealth(root, commands, ownership),
       codex: codexHealth(root, commands, ownership),
+      cursor: cursorHealth(root, commands, ownership),
     };
   }
   const localCounts = countClaudeHooks(localClaude.value, commands, ownership);
@@ -797,6 +901,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
     },
     gemini: geminiHealth(root, commands, ownership),
     codex: codexHealth(root, commands, ownership),
+    cursor: cursorHealth(root, commands, ownership),
   };
 }
 
@@ -894,6 +999,40 @@ function codexHealth(root, commands, ownership) {
       : counts.stale > 0
         ? `${counts.stale} authenticated stale hook command(s); existing hooks preserved; manual refresh required`
         : 'SessionStart hook not written; existing hooks preserved; manual refresh required',
+  };
+}
+
+function cursorHealth(root, commands, ownership) {
+  const workspace = workspacePathDisposition(root, CURSOR_HOOKS_FILE);
+  if (workspace.unknown) return { healthy: false, degraded: true, state: workspace.reason };
+  const settings = readJson(root, CURSOR_HOOKS_FILE);
+  if (!settings.exists) {
+    return workspace.tracked
+      ? { healthy: false, degraded: true, state: 'not wired because the hooks file path is tracked but missing' }
+      : { healthy: false, state: 'hooks file is missing' };
+  }
+  if (settings.invalid) {
+    return {
+      healthy: false,
+      degraded: true,
+      state: `existing hooks preserved; manual refresh required (invalid JSON: ${settings.reason})`,
+    };
+  }
+  const counts = countCursorHooks(settings.value, commands, ownership);
+  const healthy = counts.current >= 1 && counts.stale === 0 && settings.value?.version === 1;
+  return {
+    healthy,
+    degraded: !healthy,
+    // True even when everything is wired correctly, so it is not phrased as a
+    // fault: local sessions are governed by mechanism, cloud ones are not.
+    cloudGap: healthy,
+    state: healthy
+      ? 'wired locally (Cursor cloud agents do not run sessionStart, so a cloud session is governed only by the alwaysApply rule)'
+      : settings.value?.version !== 1
+        ? 'existing hooks preserved; manual refresh required (Cursor requires "version": 1)'
+        : counts.stale > 0
+          ? `${counts.stale} authenticated stale hook command(s); existing hooks preserved; manual refresh required`
+          : 'sessionStart hook not wired locally; existing hooks preserved; manual refresh required',
   };
 }
 

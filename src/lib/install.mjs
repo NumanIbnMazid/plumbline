@@ -4,8 +4,10 @@ import {
   automaticCommands,
   bridgeBlock,
   CODEX_HOOKS_FILE,
+  CURSOR_HOOKS_FILE,
   claudeWiringDisposition,
   codexWiringDisposition,
+  cursorWiringDisposition,
   geminiWiringDisposition,
   upsertBlock,
   wireCursor,
@@ -61,7 +63,7 @@ function preflight(root, config, layout) {
       rootFile(root, '.claude/settings.local.json'),
       rootFile(root, '.claude/settings.json'),
     ] : []),
-    ...(config.tools.cursor ? [rootFile(root, '.cursor/rules/plumbline.mdc')] : []),
+    ...(config.tools.cursor ? [rootFile(root, '.cursor/rules/plumbline.mdc'), rootFile(root, CURSOR_HOOKS_FILE)] : []),
     ...(config.tools.gemini ? [rootFile(root, '.gemini/settings.json')] : []),
     ...(config.tools.codex ? [rootFile(root, CODEX_HOOKS_FILE)] : []),
     ...installOutputPaths(root, config),
@@ -110,11 +112,15 @@ function planAutomaticWiring(root, { config, ownership, commandOptions = {}, lay
     codex: config.tools.codex
       ? codexWiringDisposition(root, { guard: config.guard === 'on', commandOptions, ownership })
       : null,
+    cursor: config.tools.cursor
+      ? cursorWiringDisposition(root, { guard: config.guard === 'on', commandOptions, ownership })
+      : null,
   };
   const excludePaths = [
     ...(wiring.claude?.local.publish ? ['.claude/settings.local.json'] : []),
     ...(wiring.gemini?.publish ? ['.gemini/settings.json'] : []),
     ...(wiring.codex?.publish ? [CODEX_HOOKS_FILE] : []),
+    ...(wiring.cursor?.publish ? [CURSOR_HOOKS_FILE] : []),
     // Persistent agent memory: model-authored notes about this project and the
     // owner, written by roles that declare `memory: project`. It is local
     // evidence, never shared history — committing it would both leak private
@@ -169,6 +175,18 @@ function automaticActionEntries(layout, wiring, excludes) {
         : 'not-applicable (existing Codex hooks preserved)',
     });
     actions.push({ item: CODEX_HOOKS_FILE, action: wiring.codex.action });
+  }
+  if (wiring.cursor) {
+    const exclude = excludes.entries.find((entry) => entry.path === CURSOR_HOOKS_FILE);
+    actions.push({
+      item: layout.excludePath ?? CURSOR_HOOKS_FILE,
+      action: exclude
+        ? `${exclude.action} Cursor local exclude`
+        : wiring.cursor.workspace.tracked
+        ? 'not-applicable (tracked Cursor hooks file)'
+        : 'not-applicable (existing Cursor hooks preserved)',
+    });
+    actions.push({ item: CURSOR_HOOKS_FILE, action: wiring.cursor.action });
   }
   return actions;
 }
@@ -293,6 +311,15 @@ export function applyAutomaticWiring(root, specification, { maxAttempts = 2, bar
           { attempt, barrier },
         );
       }
+      if (planned.wiring.cursor?.publish) {
+        publishSettings(
+          root,
+          planned.wiring.cursor,
+          planned.wiring.cursor.workspace,
+          CURSOR_HOOKS_FILE,
+          { attempt, barrier },
+        );
+      }
       const actualExcludes = { ...planned.excludes, entries: excludeEntries };
       return {
         ...planned,
@@ -328,6 +355,7 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
     claudeContext: commands.claudeContext,
     geminiContext: commands.geminiContext,
     codexContext: commands.codexContext,
+    cursorContext: commands.cursorContext,
     statusLine: commands.statusLine,
     telemetry: commands.telemetry,
     guards: commands.guards,
@@ -379,6 +407,7 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
   if (config.tools.cursor) actions.push({ item: '.cursor/rules/plumbline.mdc', action: 'would write (managed file)' });
   if (config.tools.gemini) actions.push(...automaticActionEntries(layout, { claude: null, gemini: wiring.gemini }, excludes));
   if (config.tools.codex) actions.push(...automaticActionEntries(layout, { claude: null, gemini: null, codex: wiring.codex }, excludes));
+  if (config.tools.cursor) actions.push(...automaticActionEntries(layout, { claude: null, gemini: null, cursor: wiring.cursor }, excludes));
   const commandNamesList = commandNames();
   if (commandNamesList.length > 0) {
     if (config.tools.claude) actions.push({ item: `.claude/commands/ (${commandNamesList.length} files)`, action: 'would write (managed)' });

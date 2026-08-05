@@ -78,6 +78,10 @@ export function plainCommandSet(identity, { win = process.platform === 'win32' }
     // is a one-line change here instead of a manifest migration.
     geminiContext: command(['context', '--format', 'gemini-hook']),
     codexContext: command(['context', '--format', 'codex-hook']),
+    // Cursor's envelope is genuinely different — a top-level `additional_context`
+    // rather than the `hookSpecificOutput` wrapper — so this flag is not a
+    // naming courtesy like the other two.
+    cursorContext: command(['context', '--format', 'cursor-hook']),
     statusLine: command(['status-line']),
     telemetry: {
       claudePostToolUse: command([

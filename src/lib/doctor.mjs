@@ -121,7 +121,7 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
   // now; Cursor is not, and an unwired hook system is a capability gap, which
   // gets named rather than rounded up to parity.
   if (config.tools.cursor) {
-    toolLines.push('cursor: digest arrives by instruction (the alwaysApply rule), not by hook — Cursor ships a hook system Plumbline does not wire yet');
+    toolLines.push('cursor: local sessions get the hook; cloud agents do not run sessionStart, so a cloud session is governed by the alwaysApply rule alone');
   }
   toolLines.push('any other tool: reads AGENTS.md as the portable entry file; no adapter, no enforcement');
   const hooks = wiredHooks(paths.root);
@@ -246,9 +246,10 @@ function toolStatus(root, tool, wiring) {
     return `${bridged ? 'CLAUDE.md bridged' : 'CLAUDE.md missing'}, ${wiring.claude.summary}`;
   }
   if (tool === 'cursor') {
-    return existsSync(join(root, '.cursor', 'rules', 'plumbline.mdc'))
+    const rule = existsSync(join(root, '.cursor', 'rules', 'plumbline.mdc'))
       ? 'alwaysApply rule installed'
       : 'rule missing (run "plumb init")';
+    return `${rule}, ${wiring.cursor.summary}`;
   }
   if (tool === 'gemini') {
     return wiring.gemini.summary;

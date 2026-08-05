@@ -1358,7 +1358,7 @@ describe('private automatic wiring', () => {
         Stop: [{ hooks: [{ type: 'command', command: commands.guards.Stop }] }],
       },
     }, 'exactly the documented Codex shape, nothing invented');
-    assert.match(commands.codexContext, /context' '--format' 'codex-hook'$/);
+    assert.match(commands.codexContext, quotedTail('codex-hook'));
 
     // The command names this machine's node and this checkout, so it must never
     // become shared history.
@@ -1386,6 +1386,65 @@ describe('private automatic wiring', () => {
     );
   });
 
+  it('wires Cursor by mechanism and reports both limits Cursor imposes', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'cursor-hooks', guard: 'on',
+      tools: { claude: false, cursor: true, codex: false, gemini: false },
+    }));
+    const excludeBefore = readFileSync(privateLayout(root).excludePath);
+    const result = install(root);
+
+    const hooks = JSON.parse(readFileSync(join(root, '.cursor', 'hooks.json'), 'utf8'));
+    const commands = automaticCommands(root);
+    assert.deepEqual(hooks, {
+      version: 1,
+      hooks: {
+        sessionStart: [{ command: commands.cursorContext }],
+        stop: [{ command: commands.guards.Stop }],
+      },
+    }, 'Cursor\'s own shape: version 1, camelCase events, flat entries');
+
+    assert.deepEqual(
+      excludeLinesAdded(excludeBefore, readFileSync(privateLayout(root).excludePath)),
+      ['.cursor/hooks.json'],
+    );
+    // The alwaysApply rule is still installed: it is the only thing governing a
+    // cloud agent, which never runs sessionStart.
+    assert.ok(existsSync(join(root, '.cursor', 'rules', 'plumbline.mdc')));
+    assert.match(
+      result.actions.find((entry) => entry.item === '.cursor/hooks.json').action,
+      /stop can only nudge/,
+    );
+
+    const health = automaticWiringHealth(root);
+    assert.equal(health.cursor.healthy, true);
+    assert.equal(health.cursor.cloudGap, true);
+    assert.match(health.cursor.state, /cloud agents do not run sessionStart/);
+
+    const config = readConfig(join(root, 'plumbline.config.json'));
+    const { findings } = checkInstall(projectPaths(root), config);
+    assert.ok(findings.some((f) => /cloud agent does not run sessionStart/.test(f.what)),
+      'the cloud gap is named once, not left in a vendor changelog');
+    assert.ok(findings.some((f) => /can only nudge — a Cursor stop hook cannot block/.test(f.what)),
+      'the guard is reported at the tier Cursor actually supports');
+  });
+
+  it('rejects a Cursor hooks file that would be silently ignored', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'cursor-versionless', tools: { claude: false, cursor: true, codex: false, gemini: false },
+    }));
+    mkdirSync(join(root, '.cursor'), { recursive: true });
+    // An owner file with no `version`: Cursor rejects the whole file, so a
+    // health report of "wired" would be worse than useless.
+    writeFileSync(join(root, '.cursor', 'hooks.json'), JSON.stringify({ hooks: { sessionStart: [] } }));
+    install(root);
+    const health = automaticWiringHealth(root);
+    assert.equal(health.cursor.healthy, false);
+    assert.match(health.cursor.state, /requires "version": 1/);
+  });
+
   it('emits the digest in the envelope Codex reads, and refuses an unknown format', () => {
     const root = scratch();
     install(root);
@@ -1396,9 +1455,13 @@ describe('private automatic wiring', () => {
     // Same envelope as Gemini today, deliberately reached by a separate flag.
     const gemini = JSON.parse(execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'context', '--format', 'gemini-hook'], { cwd: root, encoding: 'utf8' }));
     assert.deepEqual(payload, gemini);
+    // Cursor's is genuinely a different envelope, not a renamed one.
+    const cursor = JSON.parse(execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'context', '--format', 'cursor-hook'], { cwd: root, encoding: 'utf8' }));
+    assert.deepEqual(Object.keys(cursor), ['additional_context']);
+    assert.equal(cursor.additional_context, payload.hookSpecificOutput.additionalContext);
     assert.throws(
       () => execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'context', '--format', 'nope'], { cwd: root, stdio: 'pipe' }),
-      /gemini-hook\|codex-hook/,
+      /gemini-hook\|codex-hook\|cursor-hook/,
     );
   });
 
