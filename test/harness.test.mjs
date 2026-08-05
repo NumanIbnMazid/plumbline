@@ -2857,7 +2857,14 @@ describe('watchdog', () => {
       agent,
       [
         `#!${process.execPath}`,
-        "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
+        // CommonJS deliberately. This fixture has no extension — the warm-resume
+        // rewrite keys on command[0]'s basename being `claude` — and a file with
+        // neither an extension nor a package.json is only read as ESM by a Node
+        // new enough to detect module syntax. On the documented 20.11 floor the
+        // `import` this used to carry was a SyntaxError, so every attempt
+        // "crashed", the supervisor took its full crash backoff three times, and
+        // one broken fixture spent seven and a half minutes proving nothing.
+        "const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');",
         `const counter = ${JSON.stringify(counter)};`,
         "const seen = existsSync(counter) ? readFileSync(counter, 'utf8').trim().split('\\n').length : 0;",
         "appendFileSync(counter, 'attempt\\n');",
