@@ -23,8 +23,10 @@ Plumbline fixes that by never relying on the agent's memory:
 
 - **Rules live in files** and are re-read at the start of every session, every
   resume, and after every compaction.
-- **A session hook injects them** rather than asking politely. A file that says
-  "please read me" is followed unevenly; a hook that prints the rules is not.
+- **A verified session hook injects the digest where the host supports it.**
+  Entrypoint-only tools use `AGENTS.md` and run `plumb context` explicitly.
+  Plumbline reports that difference instead of claiming the two paths are
+  equally enforced.
 - **Long runs checkpoint constantly**, so a crash or a usage limit costs one
   unit of work rather than a night.
 - **You keep authority.** Anything irreversible or outside scope stops and asks
@@ -94,8 +96,9 @@ plumb check     # is this project actually governed?
 plumb doctor    # environment, tool wiring, switches, unfinished runs
 ```
 
-Then start a fresh session in Claude Code (or Cursor, Codex, Gemini) and look
-at the top. You should see the digest:
+On a Claude or Gemini setup where `plumb doctor` confirms a managed
+`SessionStart` hook, start a fresh session and look at the top. You should see
+the digest:
 
 ```
 PLUMBLINE GOVERNANCE — project: acme-api | mode: agentic | watchdog: on
@@ -104,7 +107,14 @@ Agentic mode is ACTIVE and governs this entire session. Read
 .plumbline/WORKFLOW.md now, before non-trivial work.
 ```
 
-If it is not there, `plumb doctor` will tell you the hook is unwired.
+If a confirmed hook surface does not show it, `plumb doctor` will explain the
+wiring state. Cursor uses an `alwaysApply` project rule but does not execute
+`plumb context`. Codex CLI and Kimi use `AGENTS.md` without a session hook. On
+those entrypoint-only paths, run this at the start of the session:
+
+```bash
+plumb context
+```
 
 Claude receives the digest as plain text. Gemini's nested SessionStart hook uses
 `context --format gemini-hook` and writes JSON only, with the same digest in
@@ -218,7 +228,11 @@ active.
 
 ### If you prefer explicit commands
 
-Six slash commands are installed in your tool:
+Six workflow prompts are installed in each enabled tool's supported command
+format. A host with no command system uses the neutral files under
+`.plumbline/commands/`, which `AGENTS.md` tells the agent to read. The leading
+slash works only where the host recognizes native commands; elsewhere, make the
+same request in ordinary language or point the agent at the matching file.
 
 | Command | What it does |
 |---|---|
@@ -543,6 +557,37 @@ what they are for. Second, a delegate loads your project's rules the same way a
 fresh session does — but it does **not** inherit your conversation. Give it the
 specifics, or you get a well-governed agent working on the wrong thing.
 
+### How the agent catalog is meant to grow
+
+The seven worker files above are Plumbline's built-in bench. They do not replace
+agents already available in Claude, Codex, Cursor, Gemini, Kimi, or another
+host. The native-first model in
+[D13](VISION.md#d13-every-agent-joins-one-visible-native-first-lifecycle) has
+four catalog classes:
+
+1. agents the current host already exposes;
+2. Plumbline's built-in worker contracts;
+3. persistent project agents written by the owner;
+4. temporary specialists justified for one run.
+
+The host remains responsible for spawning and running all four. Plumbline
+records who supplied the definition, which host and surface executed it, what
+capabilities the host actually enforced, and what artifact came back. A
+temporary specialist cannot make itself permanent. The owner must explicitly
+promote it into the project catalog.
+
+The main session is still the only orchestrator. It chooses the smallest
+capable worker, shares findings through the run, decides within its authority,
+integrates the results, and keeps the complete assignment moving until it is
+verified or blocked by a recorded boundary.
+
+This normalized catalog and lifecycle are tracked in
+[#116](https://github.com/NumanIbnMazid/plumbline/issues/116). The compact
+`⚖ Plumbline` mark for each host-visible item Plumbline caused or affected is
+tracked in [#117](https://github.com/NumanIbnMazid/plumbline/issues/117). The
+mark is display-only. It never changes the host's prompt, tools, permissions,
+output, or live stream. Project #9 is the source for what has shipped.
+
 ---
 
 ## 12. Working across several projects
@@ -666,7 +711,8 @@ files and the rules are read from disk.
 
 ## 17. The rules you are agreeing to
 
-Installing Plumbline means agents in that repo are told, every session:
+The managed rule surface tells every agent that reads the project entrypoint or
+receives the wired session digest:
 
 1. Rules come from disk, not memory.
 2. The owner holds authority — escalate instead of guessing.
@@ -679,5 +725,7 @@ Installing Plumbline means agents in that repo are told, every session:
 9. Leave evidence, not narrative.
 10. Report honestly, in plain language.
 
-Read them in full in `.plumbline/core/00-golden-rules.md` — or in the
-dashboard's Rules & docs tab, where you can also edit your own layer.
+Read them in full in `.plumbline/core/00-golden-rules.md`. You can also use the
+dashboard's Rules & docs tab, where you can edit your own layer. Use
+`plumb doctor` to see whether the current tool has an executed injection path
+or depends on its entrypoint file.

@@ -5,13 +5,16 @@
 > A plumb line does not remember which way is down. It measures, every time you
 > hang it. Agents should read their rules the same way.
 
-Plumbline installs a two-layer rule surface into any repository, injects it into
-every AI session automatically, and gives long unattended runs the checkpoints,
-budgets, and auto-resume they need to survive a night without you.
+Plumbline installs a two-layer rule surface into any repository and exposes it
+through each tool's project instruction files. A verified session hook injects
+the live digest where the host and local settings allow it. Entrypoint-only
+tools read the same chain from `AGENTS.md` and can run `plumb context`
+explicitly. Long unattended runs get checkpoints, budgets, and auto-resume so
+they can survive a night without you.
 
 It works with the tools you already use — Claude Code, Cursor, Codex CLI, Kimi,
 Gemini CLI — because everything it writes is plain files any of them can read.
-No daemon, no database, no cloud, no runtime dependencies.
+No required daemon, database, cloud, or runtime dependency.
 
 ## Install
 
@@ -291,6 +294,25 @@ copy in `.plumbline/agents/` that `AGENTS.md` names, so a tool without subagents
 can be told to read the role file and adopt it inline. Cursor's copy carries
 `readonly` rather than a tool allowlist, because that is the field Cursor
 actually enforces.
+
+These shipped files are the Plumbline built-in class, not a separate worker
+runtime. The host still spawns the worker, enforces the capabilities it
+supports, and shows the native activity. The product direction in
+[D13](VISION.md#d13-every-agent-joins-one-visible-native-first-lifecycle) adds
+three other catalog classes: agents already available in the host, persistent
+agents written by the project owner, and specialists justified for one run.
+Issue [#116](https://github.com/NumanIbnMazid/plumbline/issues/116) tracks the
+shared contract, discovery, selection, host mapping, retirement, and explicit
+promotion lifecycle. This broader catalog is not implied to be shipped by the
+installer behavior above.
+
+The main session remains the only orchestrator. It owns shared findings,
+decisions within scope, final integration, and continuation of the whole
+assignment until the agreed result is verified or a named boundary blocks safe
+progress. When Plumbline causes or materially changes a host-visible item, the
+target design gives it one display-only `⚖ Plumbline` provenance path. Item
+level delivery is tracked in
+[#117](https://github.com/NumanIbnMazid/plumbline/issues/117).
 
 ## Keeping it up to date
 
