@@ -257,18 +257,18 @@ For any other tool — or for Codex CLI/Kimi if they later grow a hook mechanism
 
 1. Confirm the tool reads `AGENTS.md` (or point it at `CLAUDE.md`, which carries the same bridge content) as project-level instructions.
 2. If the tool supports a session-start, on-open, or pre-prompt hook that can
-   run a shell command and feed its output into context, use the same verified
-   private-runtime command. Run `plumb init --dry-run` on that machine to inspect
-   the safely quoted command, then `plumb init` to materialize its private state. The
-   conceptual POSIX shape is:
+   run a shell command and feed its output into context, use the same plain
+   command Plumbline writes for Claude and Gemini. Run `plumb init --dry-run`
+   on that machine to see the exact quoted string. The POSIX shape is:
 
    ```bash
-   '/ABSOLUTE/PATH/TO/NODE' '-e' '<PINNED-LOADER>' '<ENCODED-BOOTSTRAP>' '<PRIVATE-STORE>' '<PRIVATE-RUNTIME>' '<SHA256>' '<PRIVATE-EXEC>' '<SOURCE-ORIGIN>' 'src/cli/main.mjs' 'context'
+   '/ABSOLUTE/PATH/TO/NODE' '/ABSOLUTE/PATH/TO/plumbline/bin/plumb.mjs' 'context'
    ```
 
-   Do not replace it with a project alias, `npx`, or a PATH fallback: unattended
-   commands need verified authority. Refresh it when Node or the installed
-   Plumbline content identity changes.
+   Do not replace it with a project alias, `npx`, or a PATH fallback — an
+   unattended command must not depend on what happens to be resolvable at
+   invocation time. Re-run `plumb init` (or `plumb wire`) when Node or the
+   Plumbline checkout moves.
 3. If it doesn't support a hook, fall back to running `plumb context` yourself at the start of a session and pasting the digest in, or trust the `AGENTS.md` bridge's own pointer and accept that doing so depends on the model following it.
 
 ## Verifying wiring

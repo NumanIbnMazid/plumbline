@@ -102,8 +102,18 @@ export function completionPromise(dir) {
  * already parses. Only commands whose shape is recognised are rewritten; an
  * unknown agent keeps the owner's exact command and the cold-start prompt.
  */
+/**
+ * A session id is agent-controlled input: it arrives on the child's stdout,
+ * which any prompt-injected or hostile agent can write. It becomes argv, so it
+ * is constrained to the shape a real session id has and can never begin with
+ * `-`. Without this, `{"session_id":"--dangerously-skip-permissions"}` on
+ * stdout puts that flag into the next relaunch.
+ */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
 export function resumeCommand(command, sessionId) {
-  if (!sessionId || !Array.isArray(command) || command.length === 0) return null;
+  if (!sessionId || !SESSION_ID.test(sessionId)) return null;
+  if (!Array.isArray(command) || command.length === 0) return null;
   const program = command[0].split('/').pop();
   if (program === 'claude') {
     if (command.includes('--resume')) return null;
@@ -358,6 +368,10 @@ export async function watch(
       let didSpawn = false;
       const warmCommand = warmFailures < 2 ? resumeCommand(command, sessionId) : null;
       const effectiveCommand = warmCommand ?? command;
+      // The refusal list is a promise about what runs unattended, so it is
+      // checked against the command actually spawned — not only the one the
+      // owner typed. A rewritten command carries agent-supplied bytes.
+      if (warmCommand) assertSafeCommand(effectiveCommand);
       const launchResult = launch(
         effectiveCommand,
         resumePrompt(paths, run, '.plumbline', verdict),

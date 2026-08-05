@@ -105,11 +105,32 @@ export function ruleObligation(dir, name) {
   }
   const match = text.match(/^> \*\*Obligation:\*\*([^]*?)(?:\n\n|\n(?!>))/m);
   if (!match) return null;
-  return match[1]
+  const line = match[1]
     .split('\n')
-    .map((line) => line.replace(/^>\s?/, '').trim())
+    .map((entry) => entry.replace(/^>\s?/, '').trim())
     .join(' ')
     .trim();
+  // This text is injected into every session preamble, in the block the model
+  // is told is governing. A hand-edited rule file must not be able to smuggle
+  // instructions, terminal escapes, or a wall of text through it: bound the
+  // length and strip anything that can reposition or hide rendered output.
+  // `plumb check` still reports the drift; this keeps the automatic path safe
+  // whether or not anyone runs it.
+  return line.replace(OBLIGATION_INERT, '').slice(0, OBLIGATION_MAX).trim();
+}
+
+/** Control and bidirectional characters, as in agent-stream's inertText. */
+const OBLIGATION_INERT = /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu;
+const OBLIGATION_MAX = 200;
+
+/**
+ * The obligation a managed core file is *supposed* to state, read from the
+ * shipped template rather than from the installed copy. This is what the
+ * digest carries, so an edit to `core/` cannot rewrite the sentence every
+ * session is handed — the edit shows up as drift in `plumb check` instead.
+ */
+export function shippedObligation(name) {
+  return ruleObligation(templatePaths.core, name);
 }
 
 /** Detect hand-edits to managed core rules — the most common silent drift. */

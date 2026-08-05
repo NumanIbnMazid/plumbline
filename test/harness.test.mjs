@@ -2621,6 +2621,28 @@ describe('watchdog', () => {
     assert.equal(resumeCommand(['claude'], null), null);
   });
 
+  it('refuses a session id the agent could have forged into a flag', () => {
+    // The id arrives on the child's stdout, so a prompt-injected or hostile
+    // agent controls it. Splicing it into argv unchecked put
+    // `--dangerously-skip-permissions` into the next relaunch, past the
+    // refusal list that only ever saw the owner's own command.
+    for (const hostile of [
+      '--dangerously-skip-permissions',
+      '-csandbox_mode="danger-full-access"',
+      '--yolo',
+      'has space',
+      'semi;colon',
+      '../../etc/passwd',
+      `${'x'.repeat(129)}`,
+      '',
+    ]) {
+      assert.equal(resumeCommand(['claude', '-p'], hostile), null, JSON.stringify(hostile));
+      assert.equal(resumeCommand(['codex', 'exec'], hostile), null, JSON.stringify(hostile));
+    }
+    // A real session id still resumes.
+    assert.deepEqual(resumeCommand(['claude', '-p'], 'a1b2-c3d4.e5'), ['claude', '-p', '--resume', 'a1b2-c3d4.e5']);
+  });
+
   it('mirrors the agent stream to the terminal and resumes a stream-reported session warm', async () => {
     const root = scratch();
     install(root);

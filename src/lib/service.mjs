@@ -73,7 +73,7 @@ ${argv.map((a) => `    <string>${escapeXml(a)}</string>`).join('\n')}
 }
 
 export function renderSystemd({ label, root, runId, command, logDir }) {
-  const argv = [process.execPath, join(PACKAGE_ROOT, 'bin', 'plumb.mjs'), 'watch', runId, '--', ...command]
+  const argv = [process.execPath, join(PACKAGE_ROOT, 'bin', 'plumb.mjs'), 'watch', runId, '--quiet', '--', ...command]
     .map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a))
     .join(' ');
   return `[Unit]

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { listRuns } from './runs.mjs';
 import { cliCommand } from './bridges.mjs';
-import { commandNames, ruleObligation, ruleSurface } from './rules.mjs';
+import { commandNames, ruleObligation, ruleSurface, shippedObligation } from './rules.mjs';
 import { DEFAULT_WIDTH, openRuns, statusLine } from './status-line.mjs';
 
 /**
@@ -61,7 +61,12 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
     lines.push('the turn; never act on a remembered version of it:');
     for (const name of surface.core) {
       if (name === '00-golden-rules.md') continue;
-      const obligation = ruleObligation(paths.core, name);
+      // Managed files: take the obligation from the shipped template, not from
+      // disk. The digest is injected automatically into every session, so a
+      // hand-edited core file must not be able to put its own sentence in the
+      // block the model treats as governing. A file that no longer matches its
+      // template is drift, and `plumb check` reports it as such.
+      const obligation = shippedObligation(name) ?? ruleObligation(paths.core, name);
       lines.push(`  ${home}/core/${name}`);
       if (obligation) lines.push(`      ${obligation}`);
     }
