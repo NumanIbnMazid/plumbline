@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
+import { VIEW_MARKER, createRunAgent, listRunAgents } from '../src/lib/agents.mjs';
 import { SIGNATURE, signOnce, signatureFor } from '../src/lib/provenance.mjs';
 import { doctor } from '../src/lib/doctor.mjs';
 import { stopGuard } from '../src/lib/guard.mjs';
@@ -1337,6 +1338,71 @@ describe('private automatic wiring', () => {
     const result = install(zeroAnswer);
     assert.equal(result.fresh, true);
     assert.ok(existsSync(claudeLocalFile(zeroAnswer)), 'default zero-answer init wires Claude');
+  });
+
+  it('refuses a run specialist that never justified itself', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir, runId } = createRun(paths, { slug: 'unjustified', goal: 'g' });
+    const config = readConfig(paths.config);
+
+    assert.throws(
+      () => createRunAgent(root, dir, runId, { name: 'thing', config }),
+      /needs --why/,
+      'no evidence of a gap means the catalog was never consulted',
+    );
+    assert.throws(
+      () => createRunAgent(root, dir, runId, { name: 'reviewer', why: 'because', config }),
+      /already exists as a built-in or owner role/,
+      'a run specialist never shadows a role that outlives the run',
+    );
+    assert.throws(
+      () => createRunAgent(root, dir, runId, { name: 'Not Kebab', why: 'because', config }),
+      /kebab-case/,
+    );
+    assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
+  });
+
+  it('retires the view it wrote, and keeps the one somebody changed', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir, runId } = createRun(paths, { slug: 'retire', goal: 'g' });
+    const config = readConfig(paths.config);
+
+    for (const name of ['schema-migrator', 'edited-later', 'never-ours']) {
+      createRunAgent(root, dir, runId, { name, why: `no catalog role covers ${name}`, config });
+    }
+    assert.deepEqual(listRunAgents(dir), ['edited-later', 'never-ours', 'schema-migrator']);
+    const view = (name) => join(root, '.claude', 'agents', `${name}.md`);
+    assert.ok(readFileSync(view('schema-migrator'), 'utf8').startsWith(VIEW_MARKER),
+      'the generated view carries its provenance');
+
+    // Somebody edits one of them, and somebody else replaces one wholesale.
+    appendFileSync(view('edited-later'), '\nAlso: always run the rollback first.\n');
+    writeFileSync(view('never-ours'), 'my own agent, nothing to do with Plumbline\n');
+
+    writeFileSync(join(dir, 'checkpoint.md'), ['## Done', '- everything', '## In flight', '- None.', '## Not started', '- None.'].join('\n'));
+    const result = await closeRun(paths, config, runId, { recorded: true, reason: 'test' });
+    const outcome = (name) => result.retiredAgents.find((entry) => entry.name === name && entry.path.startsWith('.claude'));
+
+    assert.equal(outcome('schema-migrator').outcome, 'retired');
+    assert.equal(existsSync(view('schema-migrator')), false, 'ours, unchanged, so ours to remove');
+
+    assert.equal(outcome('edited-later').outcome, 'kept');
+    assert.match(outcome('edited-later').why, /changed since Plumbline wrote it/);
+    assert.ok(existsSync(view('edited-later')), 'an edit makes it their file, not ours');
+    assert.match(readFileSync(view('edited-later'), 'utf8'), /rollback first/, 'and their words survive');
+
+    assert.equal(outcome('never-ours').outcome, 'kept');
+    assert.match(outcome('never-ours').why, /not ours/);
+    assert.equal(readFileSync(view('never-ours'), 'utf8'), 'my own agent, nothing to do with Plumbline\n');
+
+    // The canonical definitions stay in the run: they are its evidence, and
+    // retiring a view is not the same as erasing what the run did.
+    assert.deepEqual(listRunAgents(dir), ['edited-later', 'never-ours', 'schema-migrator']);
+    assert.match(readFileSync(join(dir, 'journal.md'), 'utf8'), /run agent view kept: \.claude\/agents\/edited-later\.md/);
   });
 
   it('signs what Plumbline caused, and nothing else', () => {

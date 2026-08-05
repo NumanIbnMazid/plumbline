@@ -1,3 +1,4 @@
+import { retireRunAgents } from './agents.mjs';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseStamp, stamp } from './time.mjs';
@@ -138,6 +139,15 @@ export async function closeRun(paths, config, runId, options = {}) {
   appendJournal(run.dir, `run closed (${record.state}): ${record.reason}`);
   appendEvent(run.dir, { verb: 'done', object: runId, detail: record.state });
 
+  // A run-scoped specialist dies with the run — but only the copy Plumbline
+  // wrote and nobody touched. A view somebody edited is their work now, and
+  // deleting it on the strength of a filename is exactly the kind of automated
+  // damage this project refuses. Those are kept and reported instead.
+  const retired = retireRunAgents(paths.root, run.dir, runId, config);
+  for (const entry of retired.filter((item) => item.outcome === 'kept')) {
+    appendJournal(run.dir, `run agent view kept: ${entry.path} (${entry.why})`);
+  }
+
   // The supervisor is not coming back, so neither the heartbeat nor the lock
   // should suggest otherwise.
   rmSync(join(run.dir, 'heartbeat.json'), { force: true });
@@ -147,6 +157,7 @@ export async function closeRun(paths, config, runId, options = {}) {
   return {
     closed: true,
     record,
+    retiredAgents: retired,
     run: closed,
     budget,
     summary: await buildSessionSummary(paths, runId),
