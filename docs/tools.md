@@ -270,7 +270,7 @@ Codex CLI gets **no hook**. Nothing runs `plumb context` for it automatically.
 
 ## Kimi
 
-Kimi also reads `AGENTS.md` natively, and there is no `tools.kimi` field at all — it isn't part of the config schema, so it can't be toggled, and `plumb doctor`'s per-tool wiring status never mentions it individually. It appears only in a fixed trailer line: `codex / kimi: read AGENTS.md natively, no extra wiring needed`.
+Kimi also reads `AGENTS.md` natively, and there is no `tools.kimi` field at all — it isn't part of the config schema, so it can't be toggled, and `plumb doctor`'s per-tool wiring status never mentions it individually. It is covered by the trailer line `any other tool: reads AGENTS.md as the portable entry file; no adapter, no enforcement`.
 
 Kimi gets **no hook** either.
 

@@ -10,8 +10,8 @@ import { stopGuard } from './guard.mjs';
 /**
  * The enforcement hooks beyond `Stop`.
  *
- * `VISION.md` §1 names enforcement as one of the four things Plumbline supplies
- * that no tool will build for you, and two hooks were wired: `SessionStart`
+ * `VISION.md` names mechanism as the layer that prevents or records failures
+ * where guidance alone cannot, and two hooks were wired for it: `SessionStart`
  * injects the digest, `Stop` runs the completion guard.
  *
  * The tools expose more, and the gaps sit exactly where the promises are

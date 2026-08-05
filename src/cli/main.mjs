@@ -12,7 +12,6 @@ import { agentNames, commandNames } from '../lib/rules.mjs';
 import {
   appendDecision,
   appendEvent,
-  appendJournal,
   appendLesson,
   appendSpend,
   appendVerification,
@@ -22,6 +21,7 @@ import {
   liveAgents,
   readLedger,
   runStats,
+  setRunMode,
   writeAttention,
   writeFinding,
 } from '../lib/runs.mjs';
@@ -76,6 +76,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb doctor               diagnose the environment and tool wiring
   plumb status               show runs, budgets, and anything awaiting the owner
   plumb run new <slug> --goal "..." [--ticket ID] [--mode M0|M1|M2]
+                             default M0 (attended); "plumb watch" promotes to M2
   plumb run show <runId>
   plumb run close <runId> [--incomplete --reason "..."] [--recorded]
                              prove the backlog is empty and the gates pass, then close
@@ -609,14 +610,11 @@ function cmdRun(paths, config, rest) {
       out(`${run.runId} is already ${next}.`);
       return 0;
     }
-    const manifestFile = join(run.dir, 'manifest.json');
-    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
-    manifest.mode = next;
-    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
     // A run genuinely changes mode when the owner goes to bed, and the change
     // is worth as much as the modes themselves: it says when the run started
-    // being judged by the stricter table.
-    appendJournal(run.dir, `mode ${run.mode} -> ${next}`);
+    // being judged by the stricter table. `setRunMode` writes the manifest and
+    // the journal; the boundary event belongs to whoever caused it.
+    setRunMode(run.dir, next);
     appendEvent(run.dir, { verb: 'handoff', object: `mode ${next}`, detail: `was ${run.mode}` });
     out(`${run.runId}: ${run.mode} -> ${next}`);
     out(describeMode(next));

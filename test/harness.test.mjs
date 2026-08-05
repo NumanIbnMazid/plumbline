@@ -38,6 +38,7 @@ import {
   readLedger,
   readLessons,
   runStats,
+  setRunMode,
   stamp,
   writeAttention,
   writeFinding,
@@ -5819,6 +5820,34 @@ describe('operating modes', () => {
       null,
       'a live heartbeat is supervision',
     );
+  });
+
+  it('creates an attended run by default, so an unsupervised warning means something', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const config = readConfig(paths.config);
+    createRun(paths, { slug: 'from-a-sentence', goal: 'g' });
+    const [run] = listRuns(paths);
+    assert.equal(run.mode, 'M0', 'a run started by talking to an agent is attended');
+    assert.equal(supervisionGap(run, config), null, 'and so is not reported as missing a supervisor');
+    assert.equal(run.checkpoint, null, 'no unattended cadence to be late for');
+  });
+
+  it('promotes an attended run to M2 when a supervisor takes the lock, and leaves a declared mode alone', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'promoted', goal: 'g' });
+    assert.equal(setRunMode(dir, 'M2'), 'M0', 'the previous mode comes back');
+    assert.equal(listRuns(paths)[0].mode, 'M2');
+    assert.match(readFileSync(join(dir, 'journal.md'), 'utf8'), /mode M0 -> M2/, 'the boundary is recorded');
+    assert.equal(setRunMode(dir, 'M2'), null, 'a no-op says so instead of writing a second journal line');
+    assert.equal(
+      (readFileSync(join(dir, 'journal.md'), 'utf8').match(/mode M0 -> M2/g) ?? []).length,
+      1,
+    );
+    assert.throws(() => setRunMode(dir, 'M9'), /M0, M1, or M2/);
   });
 
   it('changes mode in place, and the change reaches every reader', () => {

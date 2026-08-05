@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendBudget, appendJournal, findRun, stamp, writeAttention } from './runs.mjs';
+import { appendBudget, appendJournal, findRun, setRunMode, stamp, writeAttention } from './runs.mjs';
 import { classifyTree, recordTree, resumeAdvice } from './reconcile.mjs';
 import { releaseLock, takeLock, touchLock } from './lock.mjs';
 import { describeStop, madeProgress } from './stopreason.mjs';
@@ -207,6 +207,14 @@ export async function watch(
   // Take the lock before anything else: a second supervisor that gets as far as
   // launching has already done damage the lock exists to prevent.
   takeLock(first.dir, { command, takeover: takeoverLock });
+  // Supervision is what makes a run unattended, so this is where M2 becomes
+  // true rather than at `run new`, where it was only ever a guess. A run the
+  // owner already declared M1 or M2 keeps what they chose; only the attended
+  // default is promoted.
+  if (first.mode === 'M0') {
+    const previous = setRunMode(first.dir, 'M2');
+    if (previous) log(`run mode ${previous} -> M2 (supervised by this watchdog)`);
+  }
   const signalHandlers = new Map();
   let released = false;
   const release = () => {
