@@ -2643,6 +2643,21 @@ describe('runs', () => {
     assert.deepEqual(progress, { done: 2, inflight: 1, notStarted: 3 });
   });
 
+  it('reads an emptied section as empty, however the person wrote it', () => {
+    for (const empty of ['- None.', '- none', '- (nothing)', '* N/A', '1. nothing yet', '- (fill in during planning)']) {
+      assert.deepEqual(
+        parseCheckpoint(['## Done', '- a', '## In flight', empty, '## Not started', empty].join('\n')),
+        { done: 1, inflight: 0, notStarted: 0 },
+        empty,
+      );
+    }
+    assert.deepEqual(
+      parseCheckpoint(['## Not started', '- none of the exporters handle labels yet'].join('\n')).notStarted,
+      1,
+      'a real unit that merely starts with the word is still a unit',
+    );
+  });
+
   it('counts only top-level checkpoint progress through the run reader', () => {
     const root = scratch();
     install(root);

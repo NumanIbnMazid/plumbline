@@ -419,7 +419,11 @@ export function parseCheckpoint(text) {
       continue;
     }
     if (current && current in sections && /^(?:[-*]|\d+\.)\s+\S/.test(line)) {
-      if (/\(fill in during planning\)|\(nothing yet\)/.test(line)) continue;
+      // "- None." is how a person writes an empty section, and counting it as
+      // one open unit made `plumb run close` refuse a finished run and tell it
+      // to finish the nothing it had left. The placeholders the templates ship
+      // and the ones people actually type are both silence, not work.
+      if (/^(?:[-*]|\d+\.)\s+(?:\(?(?:fill in during planning|nothing yet|nothing|none|n\/a)\)?\.?)\s*$/i.test(line)) continue;
       sections[current] += 1;
     }
   }
