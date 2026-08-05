@@ -122,7 +122,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              what another agent says was approved
   plumb hud [--line|--watch] what the agents on this run are doing right now
   plumb status-line          one line for your tool's status bar (reads its JSON on stdin)
-  plumb watch <runId> [--takeover] -- <agent command...>
+  plumb watch <runId> [--takeover] [--quiet] -- <agent command...>
                              keep working while scope remains: waits out usage
                              limits, retries crashes, and stops when the work is
                              done, the owner is needed, or a ceiling is reached
@@ -1624,6 +1624,9 @@ async function cmdWatch(paths, config, rest) {
   if (!runId) throw new Error('name the run to resume: plumb watch <runId> -- <agent command...>');
   return watch(paths, config, runId, rest.slice(separator + 1), {
     takeoverLock: rest.slice(0, separator).includes('--takeover'),
+    // The agent's stream mirrors to this terminal by default; --quiet keeps
+    // only the supervisor lines (a service unit logs to a file anyway).
+    mirror: !rest.slice(0, separator).includes('--quiet'),
   });
 }
 

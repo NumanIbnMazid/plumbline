@@ -42,7 +42,7 @@ import {
   writeAttention,
   writeFinding,
 } from '../src/lib/runs.mjs';
-import { assertSafeCommand, parseResetAt, watch } from '../src/lib/watchdog.mjs';
+import { assertSafeCommand, parseResetAt, resumeCommand, watch } from '../src/lib/watchdog.mjs';
 import {
   automaticWiringHealth,
   carriesLegacyBootstrap,
@@ -2606,9 +2606,75 @@ describe('watchdog', () => {
 
   it('refuses bypass flags and shell wrappers', () => {
     assert.throws(() => assertSafeCommand(['claude', '--dangerously-skip-permissions']), /permission bypass/);
+    assert.throws(() => assertSafeCommand(['codex', '--dangerously-bypass-hook-trust']), /permission bypass/);
     assert.throws(() => assertSafeCommand(['bash', '-c', 'x']), /pass the agent program/);
     assert.throws(() => assertSafeCommand([]), /explicit agent command/);
     assert.doesNotThrow(() => assertSafeCommand(['codex', 'exec']));
+  });
+
+  it('rewrites known agents for a warm resume, and only them', () => {
+    assert.deepEqual(resumeCommand(['claude', '-p'], 'sess-1'), ['claude', '-p', '--resume', 'sess-1']);
+    assert.deepEqual(resumeCommand(['codex', 'exec', '--json'], 'thr-1'), ['codex', 'exec', 'resume', 'thr-1', '--json']);
+    assert.equal(resumeCommand(['claude', '--resume', 'x'], 'sess-1'), null, 'never doubles a resume flag');
+    assert.equal(resumeCommand(['codex', 'exec', 'resume', 'x'], 'thr-1'), null);
+    assert.equal(resumeCommand(['some-agent'], 'sess-1'), null, 'unknown agents keep the owner command');
+    assert.equal(resumeCommand(['claude'], null), null);
+  });
+
+  it('mirrors the agent stream to the terminal and resumes a stream-reported session warm', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId, dir } = createRun(paths, { slug: 'warm', goal: 'Resume warm' });
+    const counter = join(dir, 'attempts.txt');
+    const argvLog = join(dir, 'argv.txt');
+    const completion = join(dir, 'completion.json');
+    // Shaped like `claude -p --output-format stream-json`: init carries the
+    // session id, the first attempt ends in a limit, the second completes.
+    const agent = join(root, 'claude');
+    writeFileSync(
+      agent,
+      [
+        `#!${process.execPath}`,
+        "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
+        `const counter = ${JSON.stringify(counter)};`,
+        "const seen = existsSync(counter) ? readFileSync(counter, 'utf8').trim().split('\\n').length : 0;",
+        "appendFileSync(counter, 'attempt\\n');",
+        `appendFileSync(${JSON.stringify(argvLog)}, process.argv.slice(2).join(' ') + '\\n');`,
+        'process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "sess-42" }) + "\\n");',
+        'if (seen === 0) {',
+        // No reset time on purpose: the projector reads the wall clock, so a
+        // clock-shaped reset would schedule a real multi-hour wait in a test.
+        '  process.stdout.write(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: "usage limit reached" }) + "\\n");',
+        '  process.exit(1);',
+        '}',
+        `writeFileSync(${JSON.stringify(completion)}, JSON.stringify({ completedAt: 'now', gates: 'passed' }));`,
+        'process.stdout.write(JSON.stringify({ type: "result", subtype: "success", result: "finished" }) + "\\n");',
+        'process.exit(0);',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    let mirrored = '';
+    // Invoked via its shebang so command[0]'s basename is `claude` — the shape
+    // the warm-resume rewrite keys on.
+    const code = await watch(paths, readConfig(paths.config), runId, [agent, '-p'], {
+      resetMarginMs: 0,
+      jitterMaxMs: 0,
+      minWaitMs: 5,
+      defaultBackoffMs: 5,
+      now: () => new Date('2026-07-30T14:59:59'),
+      random: () => 0,
+      log: () => {},
+      mirrorStream: { write: (text) => { mirrored += text; } },
+    });
+
+    assert.equal(code, 0);
+    const argvLines = readFileSync(argvLog, 'utf8').trim().split('\n');
+    assert.equal(argvLines.length, 2, 'agent ran twice');
+    assert.doesNotMatch(argvLines[0], /--resume/, 'first attempt is the owner command');
+    assert.match(argvLines[1], /--resume sess-42$/, 'second attempt resumed the reported session');
+    assert.match(mirrored, /usage limit reached/, 'agent output reached the terminal, not only the log');
   });
 
   it('resumes after a usage limit and succeeds on the retry', async () => {
@@ -7534,6 +7600,31 @@ describe('the supervised agent stops being a black box', () => {
     const clock = parseStreamReset('resets 3pm', new Date('2026-08-05T09:00:00'));
     assert.equal(new Date(clock).getHours(), 15);
     assert.equal(parseStreamReset('nothing here'), null);
+  });
+
+  it('carries the native session id so the supervisor can resume warm', () => {
+    const claude = feed([
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-42' }),
+      JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' }),
+    ].join('\n'), 64).summary();
+    assert.equal(claude.sessionId, 'sess-42');
+    assert.equal(feed(CODEX, 64).summary().sessionId, 'th1');
+    const anonymous = feed(JSON.stringify({ type: 'system', subtype: 'init' }), 64).summary();
+    assert.equal(anonymous.sessionId, null);
+  });
+
+  it('treats any non-zero codex exit code as a failed tool, not only exit 1', () => {
+    const failed = feed([
+      JSON.stringify({ type: 'thread.started', thread_id: 'th2' }),
+      JSON.stringify({ type: 'item.completed', item: { id: 'i9', item_type: 'command_execution', status: 'completed', exit_code: 2, aggregated_output: 'boom' } }),
+    ].join('\n'), 64).frames();
+    const end = failed.find((frame) => frame.kind === 'tool-end');
+    assert.equal(end.ok, false, 'exit 2 was previously reported as success');
+    const clean = feed([
+      JSON.stringify({ type: 'thread.started', thread_id: 'th3' }),
+      JSON.stringify({ type: 'item.completed', item: { id: 'i10', item_type: 'command_execution', status: 'completed', exit_code: 0 } }),
+    ].join('\n'), 64).frames();
+    assert.equal(clean.find((frame) => frame.kind === 'tool-end').ok, true);
   });
 
   it('survives chunk boundaries that split a line and a multibyte character', () => {

@@ -39,6 +39,7 @@ const FORBIDDEN_ARGS = [
   '--dangerously-skip-permissions',
   '--dangerously-bypass-approvals-and-sandbox',
   '--allow-dangerously-skip-permissions',
+  '--dangerously-bypass-hook-trust',
   'bypassPermissions',
   '--allow-all',
   '--yolo',
@@ -91,6 +92,28 @@ export function assertSafeCommand(command) {
 
 export function completionPromise(dir) {
   return `${dir}/completion.json`;
+}
+
+/**
+ * Rewrite the owner's command for a warm resume of a known session.
+ *
+ * Cold starts throw away everything the tool kept for free — Claude and Codex
+ * both resume a session by id, and the id arrives in the stream the supervisor
+ * already parses. Only commands whose shape is recognised are rewritten; an
+ * unknown agent keeps the owner's exact command and the cold-start prompt.
+ */
+export function resumeCommand(command, sessionId) {
+  if (!sessionId || !Array.isArray(command) || command.length === 0) return null;
+  const program = command[0].split('/').pop();
+  if (program === 'claude') {
+    if (command.includes('--resume')) return null;
+    return [...command, '--resume', sessionId];
+  }
+  if (program === 'codex' && command[1] === 'exec') {
+    if (command.includes('resume')) return null;
+    return [command[0], 'exec', 'resume', sessionId, ...command.slice(2)];
+  }
+  return null;
 }
 
 export function resumePrompt(paths, run, home = '.plumbline', verdict = null) {
@@ -148,6 +171,12 @@ export async function watch(
     maxConsecutiveFailures = config.autonomy?.maxConsecutiveFailures ?? 5,
     takeoverLock = false,
     log = (line) => process.stdout.write(`${line}\n`),
+    // The agent's own output is the owner's window into an attended watch.
+    // Swallowing it into agent-output.log alone was the single biggest break
+    // with the native experience: the terminal showed supervisor lines and
+    // nothing of the agent's thinking, tools, or text.
+    mirror = true,
+    mirrorStream = process.stdout,
     now = () => new Date(),
     random = Math.random,
   } = {},
@@ -208,6 +237,11 @@ export async function watch(
     let consecutiveFailures = 0;
     let resumes = 0;
     let pauseRecorded = false;
+    // Warm resume: the native session id the stream reported, and how many
+    // consecutive warm relaunches failed. Two failed warm resumes fall back to
+    // a cold start — a poisoned session must not be resumed forever.
+    let sessionId = null;
+    let warmFailures = 0;
 
     const stopAtBoundary = (run, atMs, { afterAttempt = false, controlFence = null } = {}) => {
       if (run.state === 'complete') {
@@ -322,8 +356,10 @@ export async function watch(
       let prelaunchContended = false;
       let controlFenceHeld = null;
       let didSpawn = false;
+      const warmCommand = warmFailures < 2 ? resumeCommand(command, sessionId) : null;
+      const effectiveCommand = warmCommand ?? command;
       const launchResult = launch(
-        command,
+        effectiveCommand,
         resumePrompt(paths, run, '.plumbline', verdict),
         // The repository root, never the run directory. Spawning inside
         // `.plumbline/runs/<id>/` gave every supervised agent a working directory
@@ -334,6 +370,7 @@ export async function watch(
         outFile,
         {
           silenceMs: (config.autonomy?.silenceMinutes ?? 30) * 60_000,
+          mirror: mirror ? mirrorStream : null,
           beforeSpawn: () => {
             // `now()` may itself yield to an injected test or host callback, so
             // read the durable control state after sampling the clock and in the
@@ -366,7 +403,7 @@ export async function watch(
         },
       );
       if (didSpawn) {
-        record(`attempt ${attempt}: ${command.join(' ')}`);
+        record(`attempt ${attempt}${warmCommand ? ' (warm resume)' : ''}: ${effectiveCommand.join(' ')}`);
         // The supervisor recorded no events at all, so an unattended run
         // produced a heartbeat file and a log and nothing else — `plumb hud`
         // and the observatory were blank for precisely the runs nobody is
@@ -396,6 +433,13 @@ export async function watch(
         continue;
       }
       const attemptMs = now().getTime() - attemptStarted;
+      // The stream is the only place the native session id appears; keep the
+      // latest one so the next relaunch can resume warm. A fresh id also
+      // clears the warm-failure count — it names a different session.
+      if (result.stream?.sessionId && result.stream.sessionId !== sessionId) {
+        sessionId = result.stream.sessionId;
+        warmFailures = 0;
+      }
       // What this attempt is leaving behind, so the next cold start has a fact
       // instead of a guess.
       recordTree(paths.root, run.dir);
@@ -450,6 +494,7 @@ export async function watch(
       if (result.hung) {
         // Killed for silence, not for failing: it counts toward the breaker
         // because a run that keeps hanging is not going to finish.
+        if (warmCommand) warmFailures += 1;
         consecutiveFailures += 1;
         record(describeStop('hung', `no output for ${config.autonomy?.silenceMinutes ?? 30}m`));
         appendJournal(after.dir, `watchdog: ${describeStop('hung')}`);
@@ -462,6 +507,7 @@ export async function watch(
         await sleep(crashBackoffMs);
       } else if (result.code === 0) {
         consecutiveFailures = 0;
+        warmFailures = 0;
         if (singleShot) {
           record('agent exited cleanly');
           appendJournal(after.dir, 'watchdog: agent exited cleanly');
@@ -518,6 +564,8 @@ export async function watch(
           return 2;
         }
         consecutiveFailures = 0;
+        // A limit is the quota's fault, not the session's: resume it warm.
+        warmFailures = 0;
         resumes += 1;
         // An ISO-8601 reset is what a structured stream carries, and
         // parseResetAt understands only a wall clock, so it returned null for
@@ -539,6 +587,7 @@ export async function watch(
         });
         await sleep(waitMs);
       } else {
+        if (warmCommand) warmFailures += 1;
         consecutiveFailures += 1;
         if (singleShot) {
           record(`agent exited ${result.code} and the watchdog is off; stopping`);
@@ -626,7 +675,7 @@ function launch(
   prompt,
   cwd,
   outFile,
-  { silenceMs = 0, beforeSpawn = null, afterSpawn = null, onSpawn = null } = {},
+  { silenceMs = 0, mirror = null, beforeSpawn = null, afterSpawn = null, onSpawn = null } = {},
 ) {
   return new Promise((resolve) => {
     let maySpawn = true;
@@ -676,6 +725,15 @@ function launch(
     const capture = (chunk) => {
       const text = chunk.toString();
       appendFileSync(outFile, text);
+      // Tee, don't swallow: the terminal keeps the agent's live stream at the
+      // tool's own fidelity while the log keeps the durable copy.
+      if (mirror) {
+        try {
+          mirror.write(text);
+        } catch {
+          // A closed mirror must never end a run.
+        }
+      }
       tailBuffer = `${tailBuffer}${text}`.slice(-8000);
       resetSilence();
     };

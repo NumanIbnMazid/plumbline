@@ -113,6 +113,9 @@ function sniff(value) {
 function claudeFrames(value, push, state) {
   const type = value.type;
   if (type === 'system') {
+    // The native session id is what turns the next relaunch into a warm
+    // `claude -p --resume <id>` instead of a cold start.
+    if (typeof value.session_id === 'string' && value.session_id) state.sessionId = inertText(value.session_id, 128);
     push({ kind: 'start', detail: inertText(value.subtype ?? 'init', 64) });
     return;
   }
@@ -179,6 +182,9 @@ function readClaudeUsage(usage, state) {
 function codexFrames(value, push, state) {
   const type = value.type;
   if (type === 'thread.started' || type === 'turn.started') {
+    // Thread id enables `codex exec resume <id>` on the next relaunch.
+    const threadId = value.thread_id ?? value.thread?.id;
+    if (typeof threadId === 'string' && threadId) state.sessionId = inertText(threadId, 128);
     push({ kind: 'start', detail: inertText(type, 64) });
     return;
   }
@@ -222,7 +228,9 @@ function codexFrames(value, push, state) {
     push({
       kind: 'tool-end',
       id: inertText(item.id, 64),
-      ok: item.status !== 'failed' && item.exit_code !== 1,
+      // exit_code may be absent for non-command items; any non-zero exit is a
+      // failure — the previous `!== 1` reported exit 2+ as success.
+      ok: item.status !== 'failed' && (item.exit_code === undefined || item.exit_code === null || item.exit_code === 0),
       text: inertText(item.aggregated_output ?? item.output ?? ''),
     });
     return;
@@ -254,7 +262,7 @@ function noteLimit(text, state, push) {
  */
 export function createStreamProjector({ now = () => new Date(), maxFrames = MAX_FRAMES } = {}) {
   const decoder = new StringDecoder('utf8');
-  const state = { tokens: 0, costUsd: null, limitHit: false, resetAtMs: null, now };
+  const state = { tokens: 0, costUsd: null, limitHit: false, resetAtMs: null, sessionId: null, now };
   const frames = [];
   let residual = '';
   let format = null;
@@ -315,6 +323,7 @@ export function createStreamProjector({ now = () => new Date(), maxFrames = MAX_
         format,
         frames: frames.length,
         dropped,
+        sessionId: state.sessionId,
         usage: { tokens: state.tokens > 0 ? state.tokens : null, costUsd: state.costUsd },
         limit: { hit: state.limitHit, resetAtMs: state.resetAtMs },
       };
