@@ -255,6 +255,18 @@ function excludeLinesAdded(before, after) {
   return after.toString('utf8').split(/\r?\n/).filter((line) => line && !previous.has(line));
 }
 
+/**
+ * The last argument of a command, however this platform quotes it.
+ *
+ * `quoteCommand` uses single quotes on POSIX and double quotes for cmd.exe, so
+ * a regex written for one of them fails on the other. These assertions are
+ * about the argv being one readable line an owner can audit, not about which
+ * quote character the platform happens to use.
+ */
+function quotedTail(argument) {
+  return process.platform === 'win32' ? new RegExp(`"${argument}"$`) : new RegExp(`'${argument}'$`);
+}
+
 function privateManifest(root) {
   const state = readOwnershipState(root);
   assert.equal(state.status, 'valid', state.reason);
@@ -434,7 +446,7 @@ describe('install', () => {
       command.includes(realpathSync(join(PKG, 'bin', 'plumb.mjs'))),
       'the plain command names the executing checkout directly — no snapshot, no bootstrap',
     );
-    assert.match(command, /'context'$/, 'one readable argv an owner can audit in a diff');
+    assert.match(command, quotedTail('context'), 'one readable argv an owner can audit in a diff');
     assert.doesNotMatch(command, new RegExp(LEGACY_BOOTSTRAP_MARKER), 'nothing new carries the retired bootstrap');
     assert.doesNotMatch(command, /\|\||\bnpx\b/, 'unattended execution never falls back to PATH or the registry');
 
@@ -463,7 +475,7 @@ describe('install', () => {
     const command = groups[0].hooks[0].command;
     assert.equal(command, privateManifest(root).automaticCommands.telemetry.claudePostToolUse);
     assert.ok(command.includes(realpathSync(join(PKG, 'bin', 'plumb.mjs'))));
-    assert.match(command, /'--best-effort'$/, 'a hook that fires on every tool call must never surface its own errors');
+    assert.match(command, quotedTail('--best-effort'), 'a hook that fires on every tool call must never surface its own errors');
 
     execSync(command, {
       cwd: root,
@@ -2842,7 +2854,15 @@ describe('watchdog', () => {
     assert.deepEqual(resumeCommand(['claude', '-p'], 'a1b2-c3d4.e5'), ['claude', '-p', '--resume', 'a1b2-c3d4.e5']);
   });
 
-  it('mirrors the agent stream to the terminal and resumes a stream-reported session warm', async () => {
+  // Skipped on Windows, not conditionally weakened: this test's agent is an
+  // extensionless file executed through a `#!` line, which is a POSIX loader
+  // mechanism with no Windows equivalent. Rewriting it as a `.cmd` would change
+  // `command[0]`'s basename and so stop exercising the thing under test. The
+  // warm-resume decision itself is platform-independent and is covered by
+  // "rewrites known agents for a warm resume, and only them".
+  it('mirrors the agent stream to the terminal and resumes a stream-reported session warm', {
+    skip: process.platform === 'win32' ? 'shebang execution is POSIX-only' : false,
+  }, async () => {
     const root = scratch();
     install(root);
     const paths = projectPaths(root);
