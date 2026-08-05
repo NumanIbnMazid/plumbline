@@ -3,6 +3,9 @@ import {
   BEGIN,
   END,
   CLAUDE_SETTINGS_FILES,
+  CODEX_HOOKS_FILE,
+  CODEX_SESSION_MATCHER,
+  CODEX_SETTINGS_FILES,
   GEMINI_SETTINGS_FILES,
   GUARD_HOOKS,
   LEGACY_BOOTSTRAP_MARKER,
@@ -81,6 +84,20 @@ function setManagedHook(hooks, event, entry, managed) {
   const existing = Array.isArray(hooks[event]) ? hooks[event] : [];
   const preserved = existing.filter((candidate) => !isPlumblineEntry(candidate, managed));
   hooks[event] = [...preserved, entry];
+}
+
+function codexNext(current, commands, { guard, managed }) {
+  const next = JSON.parse(JSON.stringify(current));
+  const hooks = (next.hooks && typeof next.hooks === 'object' && !Array.isArray(next.hooks)) ? next.hooks : {};
+  next.hooks = hooks;
+  setManagedHook(hooks, 'SessionStart', {
+    matcher: CODEX_SESSION_MATCHER,
+    hooks: [{ type: 'command', command: commands.codexContext }],
+  }, managed);
+  if (guard) {
+    setManagedHook(hooks, 'Stop', { hooks: [{ type: 'command', command: commands.guards.Stop }] }, managed);
+  }
+  return next;
 }
 
 function claudeNext(current, commands, { guard, telemetry, managed }) {
@@ -285,15 +302,34 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
         build: (value) => geminiNext(value, commands, { managed }),
         managed,
       }));
+    } else if (name === 'codex') {
+      // Two surfaces, both real. AGENTS.md is what Codex reads natively and is
+      // what governs a session before the owner has trusted anything; the hook
+      // is the mechanism that stops governance depending on the model choosing
+      // to read it. Wiring one and calling Codex done would leave whichever
+      // half is missing invisible.
+      plans.push({
+        tool: name,
+        relativePath: 'AGENTS.md',
+        block: true,
+        changed: blockChanged(root, name, 'AGENTS.md'),
+      });
+      plans.push(settingsPlan(root, {
+        tool: name,
+        relativePath: CODEX_HOOKS_FILE,
+        files: CODEX_SETTINGS_FILES,
+        build: (value) => codexNext(value, commands, { guard: config.guard === 'on', managed }),
+        managed,
+      }));
     } else {
-      // Cursor and Codex are governed through a managed block in a text file,
+      // Cursor is governed through a managed block in a text file,
       // and `upsertBlock` already merges without disturbing the owner's own
       // content. There is nothing here that init refuses to do, so wiring them
       // is a refresh rather than a repair.
       // Whether the managed block actually differs, rather than assuming it
       // does: claiming a change for a current file made "Nothing to wire."
       // unreachable and asked the owner to approve no-ops.
-      const relativePath = name === 'cursor' ? '.cursor/rules/plumbline.mdc' : 'AGENTS.md';
+      const relativePath = '.cursor/rules/plumbline.mdc';
       plans.push({
         tool: name,
         relativePath,

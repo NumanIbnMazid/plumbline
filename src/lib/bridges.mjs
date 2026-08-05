@@ -299,6 +299,11 @@ function digestInjection(root, files, currentCommand) {
 
 export const CLAUDE_SETTINGS_FILES = ['.claude/settings.local.json', '.claude/settings.json'];
 export const GEMINI_SETTINGS_FILES = ['.gemini/settings.json'];
+export const CODEX_HOOKS_FILE = '.codex/hooks.json';
+// Codex merges hooks from several places; this is the one Plumbline writes and
+// the only one it reads to decide whether the digest reaches a repository
+// session. A hook in `~/.codex/` is the owner's machine, not this project.
+export const CODEX_SETTINGS_FILES = [CODEX_HOOKS_FILE];
 
 /**
  * The repair that actually fixes an unwired tool.
@@ -389,6 +394,104 @@ function countGeminiHooks(settings, commands, ownership) {
     } else if (command !== null && command === previousCommand(ownership, 'geminiContext')) authenticated += 1;
   }
   return { authenticated, current, stale: authenticated - current, removed: 0 };
+}
+
+/**
+ * A Codex hook entry, in exactly the shape Plumbline writes.
+ *
+ * Codex nests the same way Claude does — event → matcher group → handlers —
+ * and adds `statusMessage` and `additionalContextLimit`. Recognising only the
+ * exact shape keeps "ours" from creeping to cover a hook somebody else wrote
+ * that happens to run the same binary.
+ */
+function codexHookCommand(entry, { event }) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const keys = Object.keys(entry).sort().join(',');
+  const expectedKeys = event === 'SessionStart' ? 'hooks,matcher' : 'hooks';
+  if (keys !== expectedKeys) return null;
+  if (event === 'SessionStart' && entry.matcher !== CODEX_SESSION_MATCHER) return null;
+  if (!Array.isArray(entry.hooks) || entry.hooks.length !== 1) return null;
+  const hook = entry.hooks[0];
+  if (!hook || typeof hook !== 'object' || Array.isArray(hook)) return null;
+  if (Object.keys(hook).sort().join(',') !== 'command,type' || hook.type !== 'command') return null;
+  return typeof hook.command === 'string' ? hook.command : null;
+}
+
+/**
+ * `startup|resume|clear|compact` — every way a session can begin.
+ *
+ * The digest has to arrive after a compaction and after a resume, not only on
+ * a cold start; that is the whole point of reading rules from disk rather than
+ * from memory. Claude's matcher-less hook covers the same ground implicitly.
+ */
+export const CODEX_SESSION_MATCHER = 'startup|resume|clear|compact';
+
+
+function countCodexHooks(settings, commands, ownership) {
+  let authenticated = 0;
+  let current = 0;
+  const wanted = { SessionStart: commands.codexContext, Stop: commands.guards.Stop };
+  for (const [event, expected] of Object.entries(wanted)) {
+    for (const entry of eventEntries(settings, event)) {
+      const command = codexHookCommand(entry, { event });
+      if (command === expected) {
+        current += 1;
+        authenticated += 1;
+      } else if (
+        command !== null
+        && command === previousCommand(ownership, event === 'Stop' ? 'guard' : 'codexContext', event)
+      ) authenticated += 1;
+    }
+  }
+  return { authenticated, current, stale: authenticated - current, removed: 0 };
+}
+
+function newCodexSettings(commands, guard) {
+  const hooks = {
+    SessionStart: [{
+      matcher: CODEX_SESSION_MATCHER,
+      hooks: [{ type: 'command', command: commands.codexContext }],
+    }],
+  };
+  if (guard) hooks.Stop = [{ hooks: [{ type: 'command', command: commands.guards.Stop }] }];
+  return { hooks };
+}
+
+/**
+ * Codex's hook wiring, on the same terms as every other settings file: created
+ * when absent, never rewritten when present, refused on a tracked path.
+ *
+ * One thing is different and has to be said out loud rather than assumed.
+ * Codex does not run a repository hook it has not been told to trust: it lists
+ * configured hooks at startup, skips the non-managed ones, and records trust
+ * against the hook's hash when the owner approves it through `/hooks`. So
+ * writing this file does not make the digest arrive. Reporting it as wired
+ * would be exactly the class of claim this project exists to refuse.
+ */
+export function codexWiringDisposition(root, { guard = false, commandOptions = {}, ownership } = {}) {
+  const workspace = workspacePathDisposition(root, CODEX_HOOKS_FILE);
+  const current = readJson(root, CODEX_HOOKS_FILE);
+  const commands = automaticCommands(root, commandOptions);
+  if (!current.exists && workspace.unknown) throw new Error(workspace.reason);
+  const publish = !current.exists && !workspace.tracked;
+  const counts = countCodexHooks(current.value, commands, ownership);
+  return {
+    workspace,
+    file: current.file,
+    snapshot: current.snapshot,
+    next: publish ? newCodexSettings(commands, guard) : current.value,
+    publish,
+    changed: publish,
+    counts,
+    // Written is not live. Codex requires explicit trust for a repository hook,
+    // so the action says what actually happened and what the owner must still do.
+    trustRequired: publish,
+    action: publish
+      ? 'create (not live until you trust it in Codex: /hooks)'
+      : !current.exists && workspace.tracked
+        ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
+        : preservedAction(counts.stale, 'hook command'),
+  };
 }
 
 function newClaudeSettings(commands, guard, telemetry) {
@@ -560,6 +663,12 @@ export function automaticWiringHealth(root, options = {}) {
       'gemini',
       ownership,
     ),
+    codex: decorate(
+      managed.codex,
+      digestInjection(root, CODEX_SETTINGS_FILES, trusted('codexContext')),
+      'codex',
+      ownership,
+    ),
   };
 }
 
@@ -613,6 +722,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       manifest: 'unknown',
       claude: { healthy: false, degraded: true, state: error.message },
       gemini: { healthy: false, degraded: true, state: error.message },
+      codex: { healthy: false, degraded: true, state: error.message },
       ownership: { status: 'unknown', reason: error.message },
     };
   }
@@ -621,6 +731,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       manifest: ownership.status,
       claude: { healthy: false, state: `invalid private installation state (${ownership.status})` },
       gemini: { healthy: false, state: `invalid private installation state (${ownership.status})` },
+      codex: { healthy: false, state: `invalid private installation state (${ownership.status})` },
       ownership,
     };
   }
@@ -631,6 +742,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       manifest: 'valid', ownership,
       claude: { healthy: false, degraded: true, state: claudeWorkspace.reason },
       gemini: geminiHealth(root, commands, ownership),
+      codex: codexHealth(root, commands, ownership),
     };
   }
   if (claudeWorkspace.tracked) {
@@ -638,6 +750,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       manifest: 'valid', ownership,
       claude: { healthy: false, degraded: true, state: 'not wired because local settings are tracked' },
       gemini: geminiHealth(root, commands, ownership),
+      codex: codexHealth(root, commands, ownership),
     };
   }
   const localClaude = readJson(root, '.claude/settings.local.json');
@@ -650,6 +763,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
       manifest: 'valid', ownership,
       claude: { healthy: false, degraded: localClaude.invalid, state },
       gemini: geminiHealth(root, commands, ownership),
+      codex: codexHealth(root, commands, ownership),
     };
   }
   if (sharedClaude.invalid) {
@@ -661,6 +775,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
         state: `existing shared settings preserved; manual refresh required (invalid JSON: ${sharedClaude.reason})`,
       },
       gemini: geminiHealth(root, commands, ownership),
+      codex: codexHealth(root, commands, ownership),
     };
   }
   const localCounts = countClaudeHooks(localClaude.value, commands, ownership);
@@ -681,6 +796,7 @@ function managedWiringHealth(root, { ownershipState } = {}) {
           : 'SessionStart hook not wired locally; existing settings preserved; manual refresh required',
     },
     gemini: geminiHealth(root, commands, ownership),
+    codex: codexHealth(root, commands, ownership),
   };
 }
 
@@ -740,6 +856,45 @@ export function claudeTelemetryHealth(root, { ownershipState, enabled = false } 
         degraded: true,
         state: 'PostToolUse hook not wired locally; existing settings preserved; manual refresh required',
       };
+}
+
+/**
+ * Codex's hook health, with one honest asymmetry.
+ *
+ * Every other tool runs what it finds in its settings. Codex will not run a
+ * repository hook until the owner trusts it by hash through `/hooks`, and
+ * nothing on disk records that they did — the trust store is Codex's, not
+ * ours. So the best this can ever report is "written and correct", never
+ * "running". Saying "wired" would be the claim this project exists to refuse.
+ */
+function codexHealth(root, commands, ownership) {
+  const workspace = workspacePathDisposition(root, CODEX_HOOKS_FILE);
+  if (workspace.unknown) return { healthy: false, degraded: true, state: workspace.reason };
+  const settings = readJson(root, CODEX_HOOKS_FILE);
+  if (!settings.exists) {
+    return workspace.tracked
+      ? { healthy: false, degraded: true, state: 'not wired because the hooks file path is tracked but missing' }
+      : { healthy: false, state: 'hooks file is missing' };
+  }
+  if (settings.invalid) {
+    return {
+      healthy: false,
+      degraded: true,
+      state: `existing hooks preserved; manual refresh required (invalid JSON: ${settings.reason})`,
+    };
+  }
+  const counts = countCodexHooks(settings.value, commands, ownership);
+  const healthy = counts.current >= 1 && counts.stale === 0;
+  return {
+    healthy,
+    degraded: !healthy,
+    trustPending: healthy,
+    state: healthy
+      ? 'hooks file written and current (Codex runs it only once you trust it: /hooks)'
+      : counts.stale > 0
+        ? `${counts.stale} authenticated stale hook command(s); existing hooks preserved; manual refresh required`
+        : 'SessionStart hook not written; existing hooks preserved; manual refresh required',
+  };
 }
 
 function geminiHealth(root, commands, ownership) {

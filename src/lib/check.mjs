@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { BEGIN, CLAUDE_SETTINGS_FILES, automaticWiringHealth } from './bridges.mjs';
+import { BEGIN, CLAUDE_SETTINGS_FILES, CODEX_HOOKS_FILE, automaticWiringHealth } from './bridges.mjs';
 import { agentCollisions, coreDrift, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
@@ -102,13 +102,13 @@ export function checkInstall(paths, config) {
     }
   }
 
-  if (config.tools.claude || config.tools.gemini) {
+  if (config.tools.claude || config.tools.gemini || config.tools.codex) {
     const health = automaticWiringHealth(paths.root);
     // A hook Plumbline did not write, in any settings file the tool loads,
     // executes on every session whether or not our own wiring is healthy.
     // Naming it is the point: a command in committed settings is repository
     // content, and repository content is not authority.
-    for (const [tool, state] of [['Claude Code', health.claude], ['Gemini', health.gemini]]) {
+    for (const [tool, state] of [['Claude Code', health.claude], ['Gemini', health.gemini], ['Codex', health.codex]]) {
       for (const entry of state.foreignElsewhere ?? []) {
         if (state.injected && state.file === entry.file && !state.ours) continue;
         findings.push({
@@ -129,6 +129,22 @@ export function checkInstall(paths, config) {
         unwiredLabel: 'Gemini automatic injection is unavailable —',
         oursLabel: 'Gemini',
       }));
+    }
+    if (config.tools.codex && !health.codex.healthy) {
+      findings.push(wiringFinding('Codex:', health.codex, {
+        unwiredLabel: 'Codex automatic injection is unavailable —',
+        oursLabel: 'Codex',
+        ungoverned: `Nothing in ${CODEX_HOOKS_FILE} injects it, so a session obeys the rules only if it chooses to read AGENTS.md`,
+      }));
+    } else if (config.tools.codex && health.codex.trustPending) {
+      // Healthy here means "written and current", which for Codex is not the
+      // same as running. Trust lives in Codex's own store, so the only honest
+      // thing to do is say the file is right and name the step we cannot take.
+      findings.push({
+        level: 'warn',
+        what: `Codex: ${CODEX_HOOKS_FILE} is current, but Codex runs a repository hook only after you trust it`,
+        fix: 'open Codex in this repository and run "/hooks" to review and trust it — until then the digest arrives only through AGENTS.md',
+      });
     }
   }
 

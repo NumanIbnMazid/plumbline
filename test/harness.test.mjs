@@ -1338,6 +1338,70 @@ describe('private automatic wiring', () => {
     assert.ok(existsSync(claudeLocalFile(zeroAnswer)), 'default zero-answer init wires Claude');
   });
 
+  it('wires Codex by mechanism, excludes the machine-local command, and never calls it live', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'codex-hooks', guard: 'on',
+      tools: { claude: false, cursor: false, codex: true, gemini: false },
+    }));
+    const excludeBefore = readFileSync(privateLayout(root).excludePath);
+    const result = install(root);
+
+    const hooks = JSON.parse(readFileSync(join(root, '.codex', 'hooks.json'), 'utf8'));
+    const commands = automaticCommands(root);
+    assert.deepEqual(hooks, {
+      hooks: {
+        SessionStart: [{
+          matcher: 'startup|resume|clear|compact',
+          hooks: [{ type: 'command', command: commands.codexContext }],
+        }],
+        Stop: [{ hooks: [{ type: 'command', command: commands.guards.Stop }] }],
+      },
+    }, 'exactly the documented Codex shape, nothing invented');
+    assert.match(commands.codexContext, /context' '--format' 'codex-hook'$/);
+
+    // The command names this machine's node and this checkout, so it must never
+    // become shared history.
+    assert.deepEqual(
+      excludeLinesAdded(excludeBefore, readFileSync(privateLayout(root).excludePath)),
+      ['.codex/hooks.json'],
+    );
+    const excludeIndex = result.actions.findIndex((entry) => /Codex local exclude/.test(entry.action));
+    const settingsIndex = result.actions.findIndex((entry) => entry.item === '.codex/hooks.json');
+    assert.ok(excludeIndex >= 0 && excludeIndex < settingsIndex, 'exclude is established before the file exists');
+
+    // Written is not running: Codex refuses an untrusted repository hook, and
+    // nothing on disk records that the owner trusted it.
+    assert.match(result.actions[settingsIndex].action, /not live until you trust it in Codex/);
+    const health = automaticWiringHealth(root);
+    assert.equal(health.codex.healthy, true, 'the file is correct');
+    assert.equal(health.codex.trustPending, true, 'and is still not running');
+    assert.match(health.codex.summary, /trust it/);
+
+    const config = readConfig(join(root, 'plumbline.config.json'));
+    const { findings } = checkInstall(projectPaths(root), config);
+    assert.ok(
+      findings.some((f) => f.level === 'warn' && /runs a repository hook only after you trust it/.test(f.what)),
+      'check tells the owner the one step Plumbline cannot take for them',
+    );
+  });
+
+  it('emits the digest in the envelope Codex reads, and refuses an unknown format', () => {
+    const root = scratch();
+    install(root);
+    const out = execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'context', '--format', 'codex-hook'], { cwd: root, encoding: 'utf8' });
+    const payload = JSON.parse(out);
+    assert.equal(payload.hookSpecificOutput.hookEventName, 'SessionStart');
+    assert.match(payload.hookSpecificOutput.additionalContext, /golden-rules/);
+    // Same envelope as Gemini today, deliberately reached by a separate flag.
+    const gemini = JSON.parse(execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'context', '--format', 'gemini-hook'], { cwd: root, encoding: 'utf8' }));
+    assert.deepEqual(payload, gemini);
+    assert.throws(
+      () => execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'context', '--format', 'nope'], { cwd: root, stdio: 'pipe' }),
+      /gemini-hook\|codex-hook/,
+    );
+  });
+
   it('replans once when an owner file appears at exclusive publication for either tool', () => {
     for (const tool of ['claude', 'gemini']) {
       const root = gitScratch();

@@ -116,16 +116,12 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
     );
   }
   // This line used to say Codex and Kimi "read AGENTS.md natively, no extra
-  // wiring needed". The second half stopped being true: Codex ships 11 hook
-  // events and Cursor's hooks are GA, so both could carry the digest by
-  // mechanism and today carry it only by instruction. That is a capability
-  // gap, and a gap gets named rather than rounded up to parity.
-  const instructionOnly = ['codex', 'cursor'].filter((tool) => config.tools[tool]);
-  if (instructionOnly.length > 0) {
-    toolLines.push(
-      `${instructionOnly.join(' / ')}: digest arrives by instruction (AGENTS.md), not by hook`
-      + ' — each ships a hook system Plumbline does not wire yet',
-    );
+  // wiring needed". The second half stopped being true: both Codex and Cursor
+  // ship hook systems that can carry the digest by mechanism. Codex is wired
+  // now; Cursor is not, and an unwired hook system is a capability gap, which
+  // gets named rather than rounded up to parity.
+  if (config.tools.cursor) {
+    toolLines.push('cursor: digest arrives by instruction (the alwaysApply rule), not by hook — Cursor ships a hook system Plumbline does not wire yet');
   }
   toolLines.push('any other tool: reads AGENTS.md as the portable entry file; no adapter, no enforcement');
   const hooks = wiredHooks(paths.root);
@@ -256,6 +252,13 @@ function toolStatus(root, tool, wiring) {
   }
   if (tool === 'gemini') {
     return wiring.gemini.summary;
+  }
+  if (tool === 'codex') {
+    // Two facts, not one. AGENTS.md is what governs a Codex session today; the
+    // hook is what will govern it once the owner trusts it. Collapsing them
+    // would hide whichever one is currently doing the work.
+    const entry = existsSync(join(root, 'AGENTS.md')) ? 'AGENTS.md present' : 'AGENTS.md missing';
+    return `${entry}, ${wiring.codex.summary}`;
   }
   return existsSync(join(root, 'AGENTS.md')) ? 'AGENTS.md present' : 'AGENTS.md missing';
 }

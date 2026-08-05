@@ -71,7 +71,13 @@ export function plainCommandSet(identity, { win = process.platform === 'win32' }
   const command = (args) => quoteCommand([identity.nodePath, identity.sourceScript, ...args], win);
   return {
     claudeContext: command(['context']),
+    // Gemini and Codex both want the digest wrapped in a hook-output envelope,
+    // and today the two envelopes are byte-identical. They still get separate
+    // flags, because the flag names the tool's contract rather than the shape
+    // that currently satisfies it: if either vendor changes its envelope, that
+    // is a one-line change here instead of a manifest migration.
     geminiContext: command(['context', '--format', 'gemini-hook']),
+    codexContext: command(['context', '--format', 'codex-hook']),
     statusLine: command(['status-line']),
     telemetry: {
       claudePostToolUse: command([

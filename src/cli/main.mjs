@@ -413,7 +413,12 @@ function cmdContext(paths, config, rest = []) {
     process.stdout.write(digest);
     return 0;
   }
-  if (rest.length === 2 && rest[0] === '--format' && rest[1] === 'gemini-hook') {
+  // Gemini and Codex both read a SessionStart hook's stdout as JSON and take
+  // the digest from `hookSpecificOutput.additionalContext`. The two envelopes
+  // are identical today and still have separate flag values, because the flag
+  // names which tool's contract is being satisfied — a vendor that changes its
+  // envelope then costs one branch here, not a manifest migration.
+  if (rest.length === 2 && rest[0] === '--format' && ['gemini-hook', 'codex-hook'].includes(rest[1])) {
     process.stdout.write(`${JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'SessionStart',
@@ -422,7 +427,7 @@ function cmdContext(paths, config, rest = []) {
     })}\n`);
     return 0;
   }
-  throw new Error('usage: plumb context [--format gemini-hook]');
+  throw new Error('usage: plumb context [--format gemini-hook|codex-hook]');
 }
 
 /**
