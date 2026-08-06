@@ -101,7 +101,7 @@ import { ledgerReport } from '../src/lib/budget.mjs';
 import { orchestrationCheck } from '../src/lib/hierarchy.mjs';
 import { STOP_REASONS, describeStop, madeProgress } from '../src/lib/stopreason.mjs';
 import { recordRotation, rotationAudit, unitInFlight } from '../src/lib/rotation.mjs';
-import { answerAttention, authorityCheck } from '../src/lib/authority.mjs';
+import { answerAttention, authorityCheck, entryVersion } from '../src/lib/authority.mjs';
 import { guardedWrite } from '../src/lib/protected.mjs';
 import { taskCompletedGuard, teammateIdleGuard, wiredHooks } from '../src/lib/hooks.mjs';
 import { applyWirePlan, describeCommand, describePlan, planWire as productionPlanWire } from '../src/lib/wire.mjs';
@@ -1363,6 +1363,48 @@ describe('private automatic wiring', () => {
       /kebab-case/,
     );
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
+  });
+
+  it('consumes an attention answer once, against the state the owner actually saw', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'transitions', goal: 'g' });
+    const raise = (question) => writeAttention(dir, { level: 'A1', question, why: 'w', needed: 'n' });
+    raise('Ship the exporter now?');
+    raise('Ship the exporter later?');
+    const [first] = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'));
+
+    // Loose matching may find an entry; it may not choose between two. Picking
+    // the first is how an answer lands on a question the owner never read.
+    assert.throws(
+      () => answerAttention(dir, { question: 'Ship the exporter', answer: 'yes' }),
+      /2 open entries match .*with different wording; answer by identity instead/,
+    );
+
+    // A submission holding a stale view is refused rather than consumed.
+    assert.throws(
+      () => answerAttention(dir, { entryId: first.entryId, question: first.question, answer: 'yes', expect: 'deadbeef1234' }),
+      /changed since you read it.*Nothing was changed/s,
+    );
+    assert.equal(parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'))[0].answered, false);
+
+    const accepted = answerAttention(dir, {
+      entryId: first.entryId, question: first.question, answer: 'yes', expect: entryVersion(first),
+    });
+    assert.equal(accepted.answer, 'yes');
+    assert.equal(accepted.version, entryVersion(first));
+
+    // Answering it again is refused by saying so. This used to fall through
+    // the "no open entry" path, which reported a question that plainly exists
+    // as missing.
+    assert.throws(
+      () => answerAttention(dir, { entryId: first.entryId, question: first.question, answer: 'yes again' }),
+      /was already answered by owner.*consumed once/s,
+    );
+    const settled = parseAttention(readFileSync(join(dir, 'ATTENTION.md'), 'utf8'));
+    assert.equal(settled.filter((entry) => entry.answered).length, 1, 'and the second answer changed nothing');
+    assert.equal(settled[0].answer, 'yes');
   });
 
   it('gives every event a stable identity a replayed projection can trust', () => {
@@ -4575,7 +4617,11 @@ describe('dashboard control', () => {
           answer: 'Yes.',
         }),
       ),
-      /no open entry matches/,
+      // Still refused, and now refused by naming the reason. "No open entry
+      // matches" described a question that plainly exists as missing, which
+      // sent the reader looking for a typo instead of at the answer already
+      // recorded above it.
+      /was already answered by.*consumed once/s,
       'an answered stale form cannot authorize a later similar question',
     );
     assert.equal(listRuns(paths)[0].attention.at(-1).answered, false);
