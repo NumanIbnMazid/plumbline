@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, statSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
 import { VIEW_MARKER, agentRenderGaps, createRunAgent, listRunAgents } from '../src/lib/agents.mjs';
+import { overPermissiveOwnedFiles } from '../src/lib/private-state.mjs';
 import { SIGNATURE, signOnce, signatureFor } from '../src/lib/provenance.mjs';
 import { doctor } from '../src/lib/doctor.mjs';
 import { stopGuard } from '../src/lib/guard.mjs';
@@ -1362,6 +1363,37 @@ describe('private automatic wiring', () => {
       /kebab-case/,
     );
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
+  });
+
+  it('tightens a settings file an older Plumbline created too openly', { skip: process.platform === 'win32' ? 'chmod is a no-op on Windows' : false }, () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const config = readConfig(paths.config);
+    const settings = claudeLocalFile(root);
+    assert.equal(statSync(settings).mode & 0o777, 0o600, 'a fresh install is already tight');
+    assert.deepEqual(overPermissiveOwnedFiles(root), [], 'and reports nothing');
+
+    // Exactly what an install predating the fix left behind: world-writable,
+    // holding a hook the agent executes on every session.
+    const before = readFileSync(settings, 'utf8');
+    chmodSync(settings, 0o666);
+    const [risky] = overPermissiveOwnedFiles(root);
+    assert.equal(risky.path, '.claude/settings.local.json');
+    assert.equal(risky.writableByOthers, true);
+    const finding = checkInstall(paths, config).findings.find((f) => /settings\.local\.json is mode 666/.test(f.what));
+    assert.equal(finding.level, 'error', 'another local user rewriting an executed hook is not a warning');
+    assert.match(finding.what, /runs in your next session/);
+
+    const result = install(root);
+    assert.equal(statSync(settings).mode & 0o777, 0o600);
+    assert.equal(readFileSync(settings, 'utf8'), before, 'permissions only — contents untouched');
+    assert.deepEqual(result.tightened.map((entry) => entry.path), ['.claude/settings.local.json']);
+    assert.deepEqual(overPermissiveOwnedFiles(root), []);
+
+    // A mode the owner made stricter than intended is their choice, not a finding.
+    chmodSync(settings, 0o400);
+    assert.deepEqual(overPermissiveOwnedFiles(root), []);
   });
 
   it('names the fields a host cannot enforce, for the roles that actually declare them', () => {
