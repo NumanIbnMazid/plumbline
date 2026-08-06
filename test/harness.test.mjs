@@ -1365,6 +1365,48 @@ describe('private automatic wiring', () => {
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
   });
 
+  it('pushes the state in the frame instead of asking the page to fetch it back', async () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'stream', goal: 'Push, do not ping' });
+    const server = await startDashboard(paths, readConfig(paths.config), { port: 7414 });
+    try {
+      const stream = await fetch(new URL('api/stream', server.url));
+      const reader = stream.body.getReader();
+      const decoder = new TextDecoder();
+      let buffered = '';
+      const nextFrame = async () => {
+        const deadline = Date.now() + 20000;
+        while (Date.now() < deadline) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffered += decoder.decode(value, { stream: true });
+          // Wait for the blank line that terminates the frame. A real state is
+          // tens of kilobytes and arrives across several reads, so matching the
+          // `data:` line as soon as it appears parses a truncated payload —
+          // which is exactly what it did the first time this ran against a
+          // repository with more than one run in it.
+          const complete = /data: (.+)\n\n/.exec(buffered);
+          if (complete) return JSON.parse(complete[1]);
+        }
+        throw new Error(`no data frame arrived; buffered=${buffered}`);
+      };
+
+      appendEvent(dir, { verb: 'spawn', actor: 'implementer', object: 'unit-a' });
+      const frame = await nextFrame();
+
+      assert.equal(frame.type, 'state');
+      assert.ok(frame.state, 'the frame carries the state — the page has nothing left to fetch');
+      // The same shape /api/state serves, so the page can use it directly.
+      const fetched = await (await fetch(new URL('api/state', server.url))).json();
+      assert.deepEqual(Object.keys(frame.state).sort(), Object.keys(fetched).sort());
+      await reader.cancel();
+    } finally {
+      await server.close();
+    }
+  });
+
   it('refuses a claim whose grammar was misunderstood, instead of claiming the wrong unit', () => {
     const root = scratch();
     install(root);

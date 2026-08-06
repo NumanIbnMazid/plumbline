@@ -90,7 +90,25 @@ export function useServerState() {
     const stream = new EventSource('/api/stream');
     stream.onopen = () => setLive(true);
     stream.onerror = () => setLive(false);
-    stream.onmessage = load;
+    // Use the state the frame carried; fall back to fetching only when the
+    // server could not build one. The refetch path stays, because it is also
+    // the poll and the reconnect path — this only removes the redundant fetch
+    // that followed every push.
+    stream.onmessage = (event) => {
+      try {
+        const frame = JSON.parse(event.data);
+        if (frame && frame.state) {
+          if (!cancelled) {
+            setState(frame.state);
+            setError(null);
+          }
+          return;
+        }
+      } catch {
+        // A frame we cannot read is not a reason to stop updating.
+      }
+      load();
+    };
 
     return () => {
       cancelled = true;
