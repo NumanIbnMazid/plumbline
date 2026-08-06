@@ -21,6 +21,8 @@ import {
   planLocalExcludes,
   privateLayout,
   readOwnershipState,
+  overPermissiveOwnedFiles,
+  tightenOwnedFiles,
   writePrivateManifest,
 } from './private-state.mjs';
 import { recordProject } from './registry.mjs';
@@ -363,6 +365,10 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
   const installedAt = ownership.status === 'valid' && ownership.source === 'private'
     ? ownership.manifest.installedAt
     : new Date().toISOString();
+  // What `apply` will tighten. Planning must stay side-effect-free — this is
+  // what `--dry-run` prints, and a dry run that quietly changed permissions
+  // would be the opposite of a preview.
+  const tightenable = overPermissiveOwnedFiles(canonicalRoot, { ownership });
   const manifest = buildPrivateManifest(canonicalRoot, {
     config,
     surface: prospectiveSurface(paths),
@@ -417,7 +423,7 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
     paths, config, actions, fresh,
     hookCommand: commands.claudeContext,
     commands: commandNamesList,
-    layout, ownership, identity: commands.identity,
+    layout, ownership, identity: commands.identity, tightenable,
     wiring, excludes, manifest, manifestAction,
   };
 }
@@ -426,6 +432,10 @@ function apply(root, { force = false, sourceRoot, barrier, maxAttempts } = {}) {
   const plan = planInstall(root, { force, sourceRoot });
   const { paths, fresh, config, layout } = plan;
   const actions = [];
+  // Repair the permissions of files an earlier Plumbline created too openly.
+  // Only the mode changes; contents are never touched, and only files this
+  // installation can authenticate as its own are considered.
+  const tightened = tightenOwnedFiles(root, { ownership: plan.ownership });
   safeEnsureDirectory(root, paths.home);
   safeEnsureDirectory(root, paths.runs);
   if (fresh || force) {
@@ -466,7 +476,7 @@ function apply(root, { force = false, sourceRoot, barrier, maxAttempts } = {}) {
   }
   actions.push({ item: layout.manifestPath, action: manifestWrite });
   recordProject(root, { name: currentConfig.projectName, version: packageVersion() });
-  return { plan, paths, config: currentConfig, actions, fresh, drift: coreDrift(paths), surface, manifest, automatic };
+  return { plan, paths, config: currentConfig, actions, fresh, drift: coreDrift(paths), surface, manifest, automatic, tightened };
 }
 
 export function install(root, options = {}) {

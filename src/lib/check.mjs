@@ -6,6 +6,7 @@ import { BEGIN, CLAUDE_SETTINGS_FILES, CODEX_HOOKS_FILE, CURSOR_HOOKS_FILE, auto
 import { agentCollisions, coreDrift, danglingRuleReferences, ruleSurface } from './rules.mjs';
 import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
+import { overPermissiveOwnedFiles } from './private-state.mjs';
 import { OWNED, looksManaged } from './protected.mjs';
 import { stashRisk } from './worktree.mjs';
 import { HOME_DIR } from './paths.mjs';
@@ -59,6 +60,19 @@ export function checkInstall(paths, config) {
       level: 'warn',
       what: `${reference.file} points at ${reference.target}, which does not exist here`,
       fix: 'fix the reference, or restore the file it names — an agent that follows it learns the rules are approximate',
+    });
+  }
+
+  // A file created before the mode was tightened keeps its old permissions
+  // forever, and nothing looked. Upgrading Plumbline did not repair an install
+  // that predates the fix — the worst property a security fix can have.
+  for (const entry of overPermissiveOwnedFiles(paths.root)) {
+    findings.push({
+      level: entry.writableByOthers ? 'error' : 'warn',
+      what: entry.writableByOthers
+        ? `${entry.path} is mode ${entry.actual.toString(8)} — another local user can rewrite it, and its hook runs in your next session`
+        : `${entry.path} is mode ${entry.actual.toString(8)}; Plumbline creates it ${entry.intended.toString(8)} because it holds machine-local paths and executed commands`,
+      fix: 'run "plumb init" to tighten the files Plumbline owns (it changes permissions only, never contents)',
     });
   }
 

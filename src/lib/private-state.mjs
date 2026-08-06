@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
+import { chmodSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packageVersion } from './paths.mjs';
 import { manualCliCommand, plainCommandSet } from './commands.mjs';
@@ -354,4 +354,80 @@ export function workspacePathDisposition(root, relativePath) {
     reason: tracking.reason,
     layout,
   };
+}
+
+/**
+ * Files Plumbline creates with an intended mode, and what that mode is.
+ *
+ * These hold machine-local absolute paths and the commands a coding agent
+ * executes on every session. `.claude/settings.local.json` in particular is
+ * arbitrary command execution in the owner's next session, so it is created
+ * 0600 rather than left to whatever umask happens to be set.
+ */
+export const OWNED_FILE_MODES = [
+  { path: '.claude/settings.local.json', mode: 0o600 },
+  { path: '.gemini/settings.json', mode: 0o600 },
+  { path: '.codex/hooks.json', mode: 0o600 },
+  { path: '.cursor/hooks.json', mode: 0o600 },
+];
+
+/**
+ * A file created before the mode was tightened keeps its old permissions
+ * forever.
+ *
+ * The original defect — settings written 0666, world-writable, bypassing
+ * umask — is fixed for anything created since. It was never fixed for anything
+ * created before, because nothing looks. An install that predates the fix is
+ * still carrying a settings file any local user can rewrite, and the file's
+ * SessionStart hook runs automatically. Upgrading Plumbline did not help,
+ * which is the worst property a security fix can have.
+ *
+ * Reported for a file Plumbline can authenticate as its own. Someone else's
+ * file is their business, and silently tightening it would be Plumbline
+ * deciding permissions it was never given.
+ */
+export function overPermissiveOwnedFiles(root, { ownership } = {}) {
+  if (process.platform === 'win32') return [];
+  const state = ownership ?? readOwnershipState(root);
+  if (state.status !== 'valid' || state.source !== 'private') return [];
+  const layout = state.layout ?? privateLayout(root);
+  const risky = [];
+  for (const { path, mode } of OWNED_FILE_MODES) {
+    const file = join(layout.projectRoot, ...path.split('/'));
+    let actual;
+    try {
+      const stat = lstatSync(file);
+      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      actual = stat.mode & 0o777;
+    } catch {
+      continue;
+    }
+    // Only report a mode that grants access the intended one withholds. A file
+    // the owner deliberately made stricter is not a finding.
+    if ((actual & ~mode) === 0) continue;
+    risky.push({
+      path,
+      file,
+      actual,
+      intended: mode,
+      writableByOthers: Boolean(actual & 0o022),
+    });
+  }
+  return risky;
+}
+
+/**
+ * Tighten the files above to their intended mode.
+ *
+ * Separate from the report on purpose: `plumb check` is read-only, and a
+ * permission change on the owner's machine is a write that should happen where
+ * the owner asked for one.
+ */
+export function tightenOwnedFiles(root, { ownership } = {}) {
+  const changed = [];
+  for (const entry of overPermissiveOwnedFiles(root, { ownership })) {
+    chmodSync(entry.file, entry.intended);
+    changed.push(entry);
+  }
+  return changed;
 }

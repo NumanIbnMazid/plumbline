@@ -384,6 +384,9 @@ function cmdInit(root, rest) {
     out('');
     for (const entry of plan.actions) out(`  ${entry.action.padEnd(42)} ${entry.item}`);
     out('');
+    for (const entry of plan.tightenable ?? []) {
+      out(`  would tighten ${entry.path} from ${entry.actual.toString(8)} to ${entry.intended.toString(8)} (permissions only)`);
+    }
     out(`Session hook it would write: ${plan.hookCommand}`);
     if (plan.commands.length > 0) out(`Slash commands it would install: ${plan.commands.join(' ')}`);
     out('Nothing was written. Run "plumb init" to apply.');
@@ -395,6 +398,9 @@ function cmdInit(root, rest) {
   for (const entry of result.actions) {
     if (entry.action === 'unchanged') continue;
     out(`  ${entry.action.padEnd(16)} ${entry.item}`);
+  }
+  for (const entry of result.tightened ?? []) {
+    out(`  tightened ${entry.path} from ${entry.actual.toString(8)} to ${entry.intended.toString(8)} (permissions only)`);
   }
   out('');
   out(`Rules: ${result.surface.coreCount} managed, ${result.surface.projectCount} project-owned.`);
