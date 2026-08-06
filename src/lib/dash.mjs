@@ -130,10 +130,30 @@ export function startDashboard(paths, config, { port = config.dashboard.port, ho
     return send(res, 404, { error: 'not found' });
   });
 
+  // The frame carries the state rather than announcing that one exists.
+  //
+  // A bare ping made every change cost two trips: the push, then the page
+  // fetching the whole of `/api/state` back. The server had to build that state
+  // anyway to answer the fetch, so it now builds it once and sends it. One
+  // round-trip instead of two, and the same bytes either way.
+  //
+  // Built once for every client, not once per client — a run writing events
+  // with three browser tabs open should not cost three full state builds.
+  //
+  // A failure here must not take the server down: a state that cannot be built
+  // is reported to the page as a ping, which makes it refetch and surface the
+  // real error through the path that already handles one.
   const notify = debounce(() => {
+    if (clients.size === 0) return;
+    let frame = 'data: {"type":"state"}\n\n';
+    try {
+      frame = `data: ${JSON.stringify({ type: 'state', state: buildState(paths, config, { scope }) })}\n\n`;
+    } catch {
+      // Keep the ping. The page refetches and learns what went wrong there.
+    }
     for (const client of clients) {
       try {
-        client.write('data: {"type":"state"}\n\n');
+        client.write(frame);
       } catch {
         clients.delete(client);
       }
