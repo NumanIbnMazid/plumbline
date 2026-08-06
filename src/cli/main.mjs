@@ -105,6 +105,7 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb plan [add <unit> --files "a,b" [--role R] [--needs U] [--class C]]
   plumb plan [check|sync]    who owns which files, and what may run at once
   plumb claim <unit> [--files "a,b"] [--agent ID] | release <unit> | list
+                             the unit follows "claim" directly; there is no "take" verb
                              refuse two agents editing the same file
   plumb resume check [--run ID]
                              whose uncommitted changes are these, before you write
@@ -848,6 +849,29 @@ function cmdClaim(paths, rest) {
       out(`  ${claim.unit.padEnd(24)} ${claim.agent.padEnd(12)} expires in ${claim.expiresIn}m  ${claim.files.join(' ')}`);
     }
     return 0;
+  }
+
+  // `plumb claim <unit>` is the take form, and it has no verb — which reads as
+  // an omission to anyone who has just typed `plumb claim release <unit>` or
+  // `plumb plan add <unit>`. Dogfooding produced exactly that: `plumb claim
+  // take my-unit --files ...` created a live claim called `take` and silently
+  // dropped `my-unit`, so the overlap evidence named a unit that did not exist
+  // while the real one was unprotected.
+  //
+  // A second bare word is the tell. There is no valid take form with two, so
+  // rather than guessing which one was meant, both are shown back.
+  // A flag's value is not a positional. Counting `--files src/x.mjs` as one
+  // rejected every valid claim, which is a worse failure than the one being
+  // guarded against.
+  const positional = rest.filter((arg, index) => !arg.startsWith('--') && !String(rest[index - 1] ?? '').startsWith('--'));
+  if (positional.length > 1) {
+    throw new Error(
+      `plumb claim takes one unit: "${positional[0]}" and "${positional[1]}" cannot both be it.\n`
+      + `  to claim:   plumb claim ${positional[1]} --files "a,b"\n`
+      + `  to release: plumb claim release ${positional[1]}\n`
+      + '  to inspect: plumb claim list\n'
+      + 'There is no "claim take" verb — the unit follows the command directly.',
+    );
   }
 
   const unit = sub;

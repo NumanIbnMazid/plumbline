@@ -1365,6 +1365,40 @@ describe('private automatic wiring', () => {
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
   });
 
+  it('refuses a claim whose grammar was misunderstood, instead of claiming the wrong unit', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { runId } = createRun(paths, { slug: 'grammar', goal: 'g' });
+    const cli = (args) => {
+      try {
+        return {
+          code: 0,
+          out: execFileSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), ...args], { cwd: root, encoding: 'utf8', stdio: 'pipe' }),
+        };
+      } catch (error) {
+        return { code: error.status, out: `${error.stdout ?? ''}${error.stderr ?? ''}` };
+      }
+    };
+
+    // The exact invocation that produced a live claim named `take` while the
+    // unit the caller meant went unprotected.
+    const wrong = cli(['claim', 'take', 'my-unit', '--run', runId, '--files', 'src/x.mjs']);
+    assert.equal(wrong.code, 1);
+    assert.match(wrong.out, /"take" and "my-unit" cannot both be it/);
+    assert.match(wrong.out, /plumb claim my-unit --files/, 'it shows the invocation the caller meant');
+    assert.match(wrong.out, /no "claim take" verb/);
+    assert.doesNotMatch(cli(['claim', 'list', '--run', runId]).out, /take/, 'and nothing was claimed');
+
+    // A flag's value is not a second unit — guarding the above must not reject
+    // every valid claim, which is the worse failure.
+    assert.match(cli(['claim', 'my-unit', '--run', runId, '--files', 'src/x.mjs,src/y.mjs']).out, /my-unit claims/);
+    assert.match(cli(['claim', 'my-unit', '--run', runId, '--files', 'src/x.mjs,src/y.mjs']).out, /my-unit claims/,
+      're-claiming the same unit stays idempotent');
+    assert.match(cli(['claim', 'list', '--run', runId]).out, /my-unit/);
+    assert.match(cli(['claim', 'release', 'my-unit', '--run', runId]).out, /Released my-unit/);
+  });
+
   it('tightens a settings file an older Plumbline created too openly', { skip: process.platform === 'win32' ? 'chmod is a no-op on Windows' : false }, () => {
     const root = scratch();
     install(root);
@@ -5460,8 +5494,16 @@ describe('cli', () => {
     child.stdout.on('data', (chunk) => { printed += chunk; });
     child.stderr.on('data', (chunk) => { errors += chunk; });
 
+    // Thirty seconds, not three. This waits on a filesystem watcher redrawing
+    // in a child process, and three seconds was a bet on CI scheduling rather
+    // than a statement about the product: it passed locally every time and
+    // lost the bet on a loaded macOS runner. A deadline that fires on load
+    // reports a product failure that is not one, and the habit it teaches —
+    // re-run CI until it goes green — is the opposite of what a gate is for.
+    // Nothing is slower when the watcher works; only the failure takes longer
+    // to arrive, and a real hang is still caught well inside the job timeout.
     const waitFor = (pattern) => new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => reject(new Error(`timed out waiting for ${pattern}; stdout=${printed}; stderr=${errors}`)), 3000);
+      const deadline = setTimeout(() => reject(new Error(`timed out waiting for ${pattern}; stdout=${printed}; stderr=${errors}`)), 30000);
       const inspect = () => {
         if (!pattern.test(printed)) return;
         clearTimeout(deadline);
