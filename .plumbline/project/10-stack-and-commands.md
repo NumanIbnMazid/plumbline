@@ -11,9 +11,23 @@ limit or a crash without losing work, and no claim of completion outlives the
 evidence for it.
 
 The owner's canonical direction is `VISION.md` at the repository root. Every
-non-trivial change cites a decision (`D1` through `D17`) or a vision item (`V1`
-through `V28`)
-from that file. A change that cannot name one is scope creep.
+non-trivial change names what in that document it serves. A change that cannot
+name anything is scope creep.
+
+Three things count, because `VISION.md` itself uses all three:
+
+- a decision, `D1` through `D17`, or a vision commitment, `V1` through `V28`;
+- one of the named non-commitment sources its second table already cites —
+  **Product model** and **Product boundary** — for work that is broader than
+  any single `V` row;
+- **correctness**, for a defect that restores behaviour the document already
+  claims. A world-writable settings file is not a vision item; it is a bug in
+  something `VISION.md` already promises, and inventing a commitment to hang it
+  on would make the traceability table assert a relationship nobody chose.
+
+The last one is the exception that keeps the first two honest. A scheme with no
+room for "this was simply broken" gets one of two things instead: defects filed
+under a commitment they do not really serve, or defects not filed at all.
 
 ## Layout
 
@@ -90,8 +104,25 @@ executing package root for exactly this reason.
 ## Gates
 
 `npm test` and `node bin/plumb.mjs check`, both configured in
-`plumbline.config.json`. Together they run in about eleven seconds, which is the
-point: a gate too slow to run often stops being run at all.
+`plumbline.config.json`.
+
+**Budget: under three minutes for both, together.** Measured 2026-08-06 —
+`npm test` 133–142s across 380 tests, `check` under half a second. The eleven
+seconds this file used to claim was true before the private-runtime, symlink,
+concurrent-edit, tracking-transition, and cleanup-authentication coverage
+existed, and a stale number is worse than a slow gate: it teaches the next
+agent to read an honest run as a regression and go looking for a weaker test
+seam.
+
+One budget, not a fast tier and a full tier. A tiered contract is more
+convenient and has a failure mode this project cannot afford — the fast tier
+becomes the only one anybody runs, and then "the gates pass" means something
+different depending on who said it. One gate that everyone runs is the smallest
+machinery that keeps the claim meaning one thing.
+
+If the budget is exceeded, the fix is to find the redundant cost, not to delete
+the coverage. Adversarial security tests are the reason the number moved and
+are not what should give.
 
 Every behavioural claim in `VISION.md` or the documentation needs a test in
 `test/harness.test.mjs`. A test that asserts a shape nothing in production
