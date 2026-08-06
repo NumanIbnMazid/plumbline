@@ -1366,6 +1366,29 @@ describe('private automatic wiring', () => {
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
   });
 
+  it('blames the tracked settings file, not the owner, when the guard cannot be wired', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'guard-blocked', guard: 'on',
+      tools: { claude: true, cursor: false, codex: false, gemini: false },
+    }));
+    // The owner's own settings, committed so a team shares the allowlist —
+    // which is the shape this repository actually has, and the reason install
+    // preserves the file and skips the hook.
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'settings.local.json'), '{"permissions":{"allow":["Bash(npm test)"]}}\n');
+    execFileSync('git', ['add', '-f', '.claude/settings.local.json', 'plumbline.config.json'], { cwd: root });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'share permissions'], { cwd: root });
+    install(root);
+    const config = readConfig(join(root, 'plumbline.config.json'));
+    const blocked = doctor(projectPaths(root), config, { readUpdate: () => ({ kind: 'other' }) })
+      .findings.find((entry) => /completion guard is on but the Stop hook is not wired/.test(entry.what));
+    assert.ok(blocked, 'still reported — a tracked file does not make the gap go away');
+    assert.match(blocked.fix, /tracked in git, so the hook cannot be written there/);
+    assert.match(blocked.fix, /git rm --cached \.claude\/settings\.local\.json/);
+    assert.doesNotMatch(blocked.fix, /add it by hand/, 'never advise committing a machine-local path');
+  });
+
   it('lets one engine drive a run, and makes the second one say so', () => {
     const root = scratch();
     install(root);

@@ -5,7 +5,7 @@ import { describeDriver } from './driver.mjs';
 import { orchestrationCheck } from './hierarchy.mjs';
 import { wiredHooks } from './hooks.mjs';
 import { tierStatus } from './routing.mjs';
-import { automaticWiringHealth, claudeTelemetryHealth } from './bridges.mjs';
+import { CLAUDE_SETTINGS_FILES, automaticWiringHealth, claudeTelemetryHealth } from './bridges.mjs';
 import { agentRenderGaps } from './agents.mjs';
 import { join } from 'node:path';
 import { checkInstall } from './check.mjs';
@@ -15,6 +15,7 @@ import { listRuns } from './runs.mjs';
 import { agentNames, commandNames } from './rules.mjs';
 import { updateStatus } from './selfupdate.mjs';
 import { listProjects } from './registry.mjs';
+import { gitTrackingState } from './private-state.mjs';
 
 /**
  * Answer the question an owner actually asks at 2am: is this thing set up
@@ -198,7 +199,13 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
     findings.push({
       level: 'warn',
       what: 'the completion guard is on but the Stop hook is not wired, so nothing enforces it',
-      fix: 'run "plumb init" — if it reports .claude settings as degraded it preserved yours and skipped the hook, so add it by hand',
+      // The advice used to be "run plumb init, and if it says degraded, add the
+      // hook by hand". That is wrong for the case that actually happens here:
+      // wiring is refused because the settings file is tracked in git and the
+      // hook command carries this machine's absolute paths. Telling someone to
+      // add it by hand there is telling them to commit their own node path.
+      fix: guardBlocker(paths.root)
+        ?? 'run "plumb wire --tool claude" to merge the Stop hook into the settings you already have (it shows the change and asks first)',
     });
   }
   if (config.guard !== 'on' && config.mode === 'agentic') {
@@ -304,4 +311,25 @@ function toolStatus(root, tool, wiring) {
     return `${entry}, ${wiring.codex.summary}`;
   }
   return existsSync(join(root, 'AGENTS.md')) ? 'AGENTS.md present' : 'AGENTS.md missing';
+}
+
+/**
+ * Why the guard hook cannot simply be wired, when that is the real answer.
+ *
+ * A tracked settings file is the common case in a repository that shares its
+ * permission allowlist with a team, and it is a deliberate choice rather than a
+ * mistake. Wiring refuses there because the hook command names this machine's
+ * node binary and this checkout's path, which is not something to commit. The
+ * finding should say that, because "add it by hand" would mean exactly the
+ * thing the refusal exists to prevent.
+ */
+function guardBlocker(root) {
+  for (const relative of CLAUDE_SETTINGS_FILES) {
+    const file = join(root, ...relative.split('/'));
+    if (!existsSync(file)) continue;
+    if (gitTrackingState(root, file).state !== 'tracked') continue;
+    return `${relative} is tracked in git, so the hook cannot be written there — its command names this machine's node binary and this checkout. `
+      + `Either untrack it (git rm --cached ${relative}) so it stays machine-local, or keep it tracked and accept that the guard is not enforced in this clone.`;
+  }
+  return null;
 }
