@@ -119,7 +119,7 @@ import {
   syncCheckpoint,
   waves,
 } from '../src/lib/plan.mjs';
-import { forgetProject, listProjects, readRegistry } from '../src/lib/registry.mjs';
+import { forgetProject, listProjects, pruneProjects, readRegistry, recordProject } from '../src/lib/registry.mjs';
 import { main, runHudDraw, watchRunFiles } from '../src/cli/main.mjs';
 import { HEALTH_ICON, activitySummary } from '../src/lib/events.mjs';
 import {
@@ -1363,6 +1363,34 @@ describe('private automatic wiring', () => {
       /kebab-case/,
     );
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
+  });
+
+  it('reports a project registry that has gone stale, and prunes only what is really gone', () => {
+    const home = scratch();
+    const live = scratch();
+    const dead = join(scratch(), 'removed');
+    mkdirSync(dead, { recursive: true });
+    install(live);
+    const previous = process.env.PLUMBLINE_HOME;
+    process.env.PLUMBLINE_HOME = home;
+    try {
+      recordProject(live, { name: 'live', version: '0.0.0' });
+      recordProject(dead, { name: 'dead', version: '0.0.0' });
+      rmSync(dead, { recursive: true, force: true });
+
+      const before = listProjects();
+      assert.equal(before.projects.length, 2);
+      assert.equal(before.projects.filter((entry) => entry.missing).length, 1);
+
+      const dropped = pruneProjects();
+      assert.deepEqual(dropped.map((entry) => entry.name), ['dead']);
+      const after = listProjects();
+      assert.deepEqual(after.projects.map((entry) => entry.name), ['live'],
+        'only the entry whose directory is gone was dropped');
+    } finally {
+      if (previous === undefined) delete process.env.PLUMBLINE_HOME;
+      else process.env.PLUMBLINE_HOME = previous;
+    }
   });
 
   it('pushes the state in the frame instead of asking the page to fetch it back', async () => {
