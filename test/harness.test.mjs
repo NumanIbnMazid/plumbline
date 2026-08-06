@@ -1366,6 +1366,38 @@ describe('private automatic wiring', () => {
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
   });
 
+  it('reports one owner-written hook once, not once per angle', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'one-hook-one-warning',
+      tools: { claude: true, cursor: false, codex: false, gemini: false },
+    }));
+    // The owner wired the digest themselves, in shared settings — the exact
+    // shape this repository has.
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/plumb context' }] }] },
+    }));
+    install(root);
+
+    const findings = checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json'))).findings
+      .filter((entry) => /\.claude\/settings\.json/.test(entry.what));
+    assert.equal(findings.length, 1,
+      'one hook, one finding — "a hook we did not write runs" and "your own hook injects the digest" are the same fact');
+    // Which of the two messages it is depends on whether Plumbline's own
+    // wiring is healthy here; what must never happen is both at once.
+    assert.match(findings[0].what, /Plumbline did not write/);
+
+    // A foreign hook in a file that is *not* the one injecting the digest is a
+    // second situation and still gets its own finding.
+    writeFileSync(claudeLocalFile(root), JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/something-else' }] }] },
+    }));
+    const both = checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json'))).findings
+      .filter((entry) => /a SessionStart hook Plumbline did not write/.test(entry.what));
+    assert.ok(both.length >= 1, 'a genuinely separate foreign hook is still named');
+  });
+
   it('blames the tracked settings file, not the owner, when the guard cannot be wired', () => {
     const root = gitScratch();
     writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
