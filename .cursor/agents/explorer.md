@@ -1,6 +1,7 @@
 ---
 name: explorer
 description: Answers "how does this work" and "where is this" by reading the codebase, returning findings with citations. Use before planning or changing unfamiliar code. Read-only.
+model: claude-haiku-4-5-20251001
 tools: Read, Grep, Glob, WebFetch, WebSearch
 readonly: true
 ---

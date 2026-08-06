@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: Builds one unit of work — code plus its tests — and proves it against that unit's gate. Use for a scoped unit inside a larger plan. Writes code, and is never the one who reviews it.
-model: sonnet
+model: claude-sonnet-5
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
 
