@@ -26,8 +26,14 @@ non-trivial:
 2. Body covers: problem and user impact, scope and explicit out-of-scope,
    acceptance criteria, verification plan.
 3. Apply exactly one priority label, one area label, and one type label.
-4. Add it to the project board and populate every field — a new item left with
-   blank fields is invisible on the board that exists to make work visible.
+4. Add it to the project board and set **Status** — the only custom field
+   Project #9 has. Priority, area, and type live as labels, not as board
+   fields; there is no Phase field. An item left without a status is invisible
+   on the board that exists to make work visible.
+
+   Epics are the one exception to "exactly one area label": a cross-cutting
+   epic has no single area, and inventing a catch-all label to satisfy the rule
+   would make the label mean nothing everywhere else.
 
 ```bash
 gh issue create --title "<outcome>" --body-file <file> \
