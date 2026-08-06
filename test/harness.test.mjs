@@ -1365,6 +1365,50 @@ describe('private automatic wiring', () => {
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
   });
 
+  it('gives every event a stable identity a replayed projection can trust', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const { dir } = createRun(paths, { slug: 'identity', goal: 'g' });
+
+    // A line written before identity existed, exactly as the old writer left it.
+    appendFileSync(join(dir, 'events.jsonl'),
+      `${JSON.stringify({ ts: '2026-01-01 00:00:00', verb: 'spawn', actor: 'old', agentId: 'main', object: 'legacy' })}\n`);
+
+    const first = appendEvent(dir, { verb: 'spawn', object: 'unit-a' });
+    const second = appendEvent(dir, { verb: 'finding', object: 'unit-a', causedBy: first.id });
+
+    assert.equal(first.v, 1, 'the schema is written, never inferred from which fields are present');
+    assert.ok(first.seq < second.seq, 'the sequence is monotonic');
+    assert.equal(second.causedBy, first.id, 'a causal link points at a real event');
+    assert.match(first.id, /^[\w-]+:\d+:[0-9a-f]{12}$/);
+
+    // The property the whole ticket rests on: re-reading the log answers the
+    // same way. A random id would be unique and useless — a consumer holding
+    // "already sent" state by id would resend everything after any restart.
+    const once = readEvents(dir);
+    const twice = readEvents(dir);
+    assert.deepEqual(once.map((event) => event.id), twice.map((event) => event.id));
+    const identified = once.map((event) => event.id).filter(Boolean);
+    assert.equal(new Set(identified).size, identified.length, 'and no two events share one');
+    assert.ok(identified.length >= 3, 'the run\'s own creation event is identified too');
+
+    // The legacy line is readable and reported as having no identity. Inventing
+    // one would let a projection silently merge or split events it cannot tell
+    // apart.
+    const legacy = once.find((event) => event.object === 'legacy');
+    assert.equal(legacy.id, null);
+    assert.equal(legacy.seq, null);
+    assert.equal(legacy.v, 0);
+
+    // A sequence never reuses a position, even across the process boundary a
+    // resumed run actually crosses.
+    const third = appendEvent(dir, { verb: 'done', object: 'unit-a' });
+    assert.ok(third.seq > second.seq);
+    const sequences = readEvents(dir).map((event) => event.seq).filter((seq) => seq !== null);
+    assert.equal(new Set(sequences).size, sequences.length, 'no position is ever reused');
+  });
+
   it('reports a project registry that has gone stale, and prunes only what is really gone', () => {
     const home = scratch();
     const live = scratch();

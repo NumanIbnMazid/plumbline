@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { basename, join } from 'node:path';
 import { parseStamp, stamp } from './time.mjs';
 import { safeAppendFile } from './safe-fs.mjs';
 import { readToolTelemetry } from './tool-telemetry.mjs';
@@ -88,12 +89,68 @@ export function eventsFile(dir) {
  * against `"12"` and `NaN` at every use site will eventually forget one, and a
  * cost that silently reads as `NaN` poisons a total without failing anything.
  */
+/**
+ * The event schema this writer produces.
+ *
+ * Written on every line so a reader never has to infer the shape from which
+ * fields happen to be present. A line without it predates identity and is
+ * handled as exactly that, rather than guessed at.
+ */
+export const EVENT_SCHEMA = 1;
+
+/**
+ * The next position in this run's log, counted from what is already there.
+ *
+ * A monotonic sequence is what lets a rebuilt projection tell replay from new
+ * activity: a consumer that has processed up to `seq` knows everything at or
+ * below it has been seen, whatever the wall clock says. Timestamps cannot do
+ * this — two events inside the same second are indistinguishable, and a clock
+ * that steps backwards makes them wrong rather than merely ambiguous.
+ *
+ * Counted rather than cached, because a run is resumed by processes that never
+ * meet: the only shared state is the file itself.
+ */
+function nextSequence(dir) {
+  const file = eventsFile(dir);
+  if (!existsSync(file)) return 1;
+  let highest = 0;
+  let lines = 0;
+  for (const raw of readFileSync(file, 'utf8').split('\n')) {
+    if (!raw.trim()) continue;
+    lines += 1;
+    try {
+      const seq = JSON.parse(raw)?.seq;
+      if (Number.isInteger(seq) && seq > highest) highest = seq;
+    } catch {
+      // A torn line still occupies a position. Falling back to the line count
+      // keeps the sequence ahead of anything already written.
+    }
+  }
+  return Math.max(highest, lines) + 1;
+}
+
+/**
+ * Stable identity, derived rather than random.
+ *
+ * A random id would be unique but useless for the job: re-reading the same log
+ * must produce the same ids, or a consumer that persists "already sent" state
+ * by id would resend everything after any restart. Derived from the run, the
+ * position, and the content, so the same line always answers the same way and
+ * two genuinely different events never collide.
+ */
+function eventId(dir, seq, line) {
+  const runId = basename(dir);
+  const material = [runId, seq, line.ts, line.verb, line.actor, line.agentId, line.object, line.detail].join('\u0000');
+  return `${runId}:${seq}:${createHash('sha256').update(material).digest('hex').slice(0, 12)}`;
+}
+
 export function appendEvent(dir, entry = {}) {
   const verb = String(entry.verb ?? '').trim();
   if (!VERBS.includes(verb)) {
     throw new Error(`unknown event verb ${JSON.stringify(verb)}; use one of: ${VERBS.join(' ')}`);
   }
   const line = {
+    v: EVENT_SCHEMA,
     ts: entry.ts ?? stamp(),
     verb,
     actor: text(entry.actor) || 'orchestrator',
@@ -118,6 +175,15 @@ export function appendEvent(dir, entry = {}) {
     const value = text(entry[key]);
     if (value) line[key] = value;
   }
+  // Causal link, when the caller knows one: the event this one answers or was
+  // triggered by. Optional because most call sites genuinely do not know, and
+  // an invented link is worse than an absent one.
+  const causedBy = text(entry.causedBy);
+  if (causedBy) line.causedBy = causedBy;
+
+  line.seq = Number.isInteger(entry.seq) ? entry.seq : nextSequence(dir);
+  line.id = eventId(dir, line.seq, line);
+
   safeAppendFile(dir, eventsFile(dir), `${JSON.stringify(line)}\n`);
   return line;
 }
@@ -137,7 +203,17 @@ export function readEvents(dir) {
     if (!line.trim()) continue;
     try {
       const parsed = JSON.parse(line);
-      if (VERBS.includes(parsed?.verb)) events.push(parsed);
+      if (!VERBS.includes(parsed?.verb)) continue;
+      // A line written before identity existed is readable and is reported as
+      // having none. Inventing an id here would be worse than the gap: a
+      // consumer deduplicating by id would treat two different legacy events
+      // as the same one, or the same one as two, depending on how the id was
+      // guessed. Unknown is a fact; a fabricated identity is a lie a projection
+      // cannot detect.
+      if (parsed.id === undefined) parsed.id = null;
+      if (!Number.isInteger(parsed.seq)) parsed.seq = null;
+      if (!Number.isInteger(parsed.v)) parsed.v = 0;
+      events.push(parsed);
     } catch {
       // torn or hand-edited line; skip it
     }
