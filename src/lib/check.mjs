@@ -136,7 +136,13 @@ export function checkInstall(paths, config) {
     // content, and repository content is not authority.
     for (const [tool, state] of [['Claude Code', health.claude], ['Gemini', health.gemini], ['Codex', health.codex], ['Cursor', health.cursor]]) {
       for (const entry of state.foreignElsewhere ?? []) {
-        if (state.injected && state.file === entry.file && !state.ours) continue;
+        // `injectedFile`, not `file`. The field was misnamed here, so this
+        // suppression never fired and one owner-written hook produced two
+        // warnings every run: "a hook Plumbline did not write also runs" and
+        // "your own hook injects the digest" are the same fact from two
+        // angles. Reporting one situation twice is how a findings list stops
+        // being read.
+        if (state.injected && state.injectedFile === entry.file && !state.ours) continue;
         findings.push({
           level: 'warn',
           what: `${tool}: a SessionStart hook Plumbline did not write also runs every session, from ${entry.file}`,
