@@ -266,10 +266,18 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
           ],
   });
 
+  // Notes sort last and carry no "fix:", because there is nothing to fix. A
+  // reader scanning this section for work to do should reach the end of the
+  // actionable findings before the unactionable facts begin.
+  const actionable = findings.filter((finding) => finding.level !== 'note');
+  const notes = findings.filter((finding) => finding.level === 'note');
   if (findings.length > 0) {
     sections.push({
       title: 'Findings',
-      lines: findings.map((finding) => `${finding.level === 'error' ? 'FAIL' : 'warn'} ${finding.what} — fix: ${finding.fix}`),
+      lines: [
+        ...actionable.map((finding) => `${finding.level === 'error' ? 'FAIL' : 'warn'} ${finding.what} — fix: ${finding.fix}`),
+        ...notes.map((finding) => `note ${finding.what} — ${finding.fix}`),
+      ],
     });
   }
 

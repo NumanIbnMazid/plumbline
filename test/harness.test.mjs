@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
+import { latestUnitCheckpoint, publishUnitCheckpoint, readUnitCheckpoints, replayUnitCheckpoint } from '../src/lib/unit-checkpoint.mjs';
 import { claimDriver, driverLiveness, readDriver, releaseDriver, unknownDriverState } from '../src/lib/driver.mjs';
 import { VIEW_MARKER, agentRenderGaps, createRunAgent, listRunAgents } from '../src/lib/agents.mjs';
 import { overPermissiveOwnedFiles } from '../src/lib/private-state.mjs';
@@ -1421,6 +1422,46 @@ describe('private automatic wiring', () => {
     assert.doesNotMatch(blocked.fix, /add it by hand/, 'never advise committing a machine-local path');
   });
 
+  it('keeps unit checkpoints immutable, and replays without rewriting what happened', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'units', goal: 'g' });
+    const publish = (options) => publishUnitCheckpoint(dir, { unit: 'export', claim: 'c1', ...options });
+
+    const first = publish({ seq: 1, inputs: { files: 2 }, outputs: { rows: 10 }, sideEffects: ['posted the release note'] });
+    const second = publish({ seq: 2, outputs: { rows: 20 } });
+    assert.equal(first.parent, null);
+    assert.equal(second.parent, first.id, 'each checkpoint names the one it continued');
+    assert.equal(first.v, 1);
+
+    // Stale: a worker resuming from an old view, or a second worker on the
+    // same unit. Accepting it lets the older picture overwrite the newer one
+    // in every reader that takes the last record.
+    assert.throws(() => publish({ seq: 1 }), /already at sequence 2; 1 is stale/);
+
+    // Ambiguous: a different claim means a different worker holds this unit.
+    assert.throws(() => publish({ seq: 3, claim: 'c2' }), /Two workers on one unit produce two histories/);
+
+    // Oversized: a checkpoint records what happened; it is not somewhere to
+    // park a payload a supervisor must re-read on every relaunch.
+    assert.throws(() => publish({ seq: 3, outputs: { blob: 'x'.repeat(70_000) } }), /over the 65536 limit/);
+
+    // Replay appends; it never edits the attempt it resumed from.
+    const replay = replayUnitCheckpoint(dir, 'export', 1, { claim: 'c1', producer: 'retry' });
+    assert.equal(replay.seq, 3);
+    assert.equal(replay.replayedFrom.seq, 1);
+    assert.deepEqual(replay.notReplayed, ['posted the release note'],
+      'an outward action is named, never repeated — deciding to re-send is a judgement about the outside world');
+
+    const history = readUnitCheckpoints(dir, 'export');
+    assert.deepEqual(history.map((record) => record.seq), [1, 2, 3]);
+    assert.deepEqual(history[0].outputs, { rows: 10 }, 'the replayed-from record is untouched');
+    assert.equal(history[0].replayedFrom, null);
+    assert.equal(latestUnitCheckpoint(dir, 'export').seq, 3);
+
+    assert.throws(() => replayUnitCheckpoint(dir, 'export', 9), /no checkpoint at sequence 9 \(have 1, 2, 3\)/);
+  });
+
   it('lets one engine drive a run, and makes the second one say so', () => {
     const root = scratch();
     install(root);
@@ -2008,6 +2049,44 @@ describe('private automatic wiring', () => {
       'the cloud gap is named once, not left in a vendor changelog');
     assert.ok(findings.some((f) => /can only nudge — a Cursor stop hook cannot block/.test(f.what)),
       'the guard is reported at the tier Cursor actually supports');
+  });
+
+  /**
+   * Observed in a real project: a correct, healthy install reported nine
+   * warnings on every single run, and five of them could never go away no
+   * matter what anyone did — two were Cursor's own boundary, three were the
+   * owner's deliberately customised agent roles. Two of the five ended their
+   * own fix line with the words "nothing to repair". A count that never
+   * reaches zero is a count nobody reads, and the warning that mattered
+   * (a stale checkpoint) was sitting in the same list.
+   */
+  it('does not count a fact nobody can act on as a warning', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'unactionable', guard: 'on',
+      tools: { claude: false, cursor: true, codex: false, gemini: false },
+    }));
+    install(root);
+
+    // The owner writes their own version of a shipped role. This is supported —
+    // nothing is overwritten — so it is a fact to know, not work to do.
+    const shadowed = `${agentCatalog()[0].name}.md`;
+    writeFileSync(join(root, '.plumbline', 'agents', shadowed), '# mine\n\nMy own version of this role.\n');
+
+    const { findings } = checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json')));
+    const level = (pattern) => findings.find((f) => pattern.test(f.what))?.level;
+
+    assert.equal(level(/cloud agent does not run sessionStart/), 'note');
+    assert.equal(level(/can only nudge — a Cursor stop hook cannot block/), 'note');
+    assert.equal(level(new RegExp(`${shadowed} is yours and shadows`)), 'note');
+
+    // The whole point: they are still reported, and they are not warnings.
+    assert.equal(findings.filter((f) => f.level === 'note').length, 3);
+    assert.equal(
+      findings.filter((f) => f.level === 'warn' && /nothing to repair/.test(f.fix)).length,
+      0,
+      'no warning may tell the owner there is nothing to repair — that is a note',
+    );
   });
 
   it('rejects a Cursor hooks file that would be silently ignored', () => {
