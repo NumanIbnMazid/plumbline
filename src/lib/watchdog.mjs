@@ -3,6 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendBudget, appendJournal, findRun, setRunMode, stamp, writeAttention } from './runs.mjs';
+import { claimDriver, releaseDriver, touchDriver } from './driver.mjs';
 import { classifyTree, recordTree, resumeAdvice } from './reconcile.mjs';
 import { releaseLock, takeLock, touchLock } from './lock.mjs';
 import { describeStop, madeProgress } from './stopreason.mjs';
@@ -207,6 +208,16 @@ export async function watch(
   // Take the lock before anything else: a second supervisor that gets as far as
   // launching has already done damage the lock exists to prevent.
   takeLock(first.dir, { command, takeover: takeoverLock });
+  // The lock stops a second `plumb watch`. The lease stops a second *engine* —
+  // a native goal runner or persistence mode that cannot see our lock any more
+  // than we can see its own. Claimed after the lock so the local contention is
+  // resolved first, and released on the same path.
+  try {
+    claimDriver(first.dir, { engine: 'plumb-watch', session: String(process.pid), takeover: takeoverLock });
+  } catch (error) {
+    releaseLock(first.dir);
+    throw error;
+  }
   // Supervision is what makes a run unattended, so this is where M2 becomes
   // true rather than at `run new`, where it was only ever a guess. A run the
   // owner already declared M1 or M2 keeps what they chose; only the attended
@@ -222,6 +233,7 @@ export async function watch(
     released = true;
     process.off('exit', release);
     for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+    releaseDriver(first.dir, { engine: 'plumb-watch' });
     releaseLock(first.dir);
   };
   process.once('exit', release);
@@ -332,6 +344,9 @@ export async function watch(
       const boundaryAt = now().getTime();
       const run = findRun(paths, runId);
       touchLock(run.dir);
+      // The lease expires on its own if this stops, which is how another engine
+      // learns the driver is gone without needing to inspect our process.
+      touchDriver(run.dir);
       const boundaryCode = stopAtBoundary(run, boundaryAt);
       if (boundaryCode !== null) return boundaryCode;
       if (run.paused) {

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describeMode } from './modes.mjs';
 import { describeLock } from './lock.mjs';
+import { describeDriver } from './driver.mjs';
 import { orchestrationCheck } from './hierarchy.mjs';
 import { wiredHooks } from './hooks.mjs';
 import { tierStatus } from './routing.mjs';
@@ -27,6 +28,12 @@ import { listProjects } from './registry.mjs';
 function supervisionLine(run) {
   const outstanding = (run.progress?.notStarted ?? 0) + (run.progress?.inflight ?? 0);
   const lock = describeLock(run.dir);
+  const driver = describeDriver(run.dir);
+  if (driver && driver.engine !== 'plumb-watch') {
+    // A non-Plumbline engine holding the lease is the case worth surfacing:
+    // it means something else is deciding what this run does next.
+    return [`  driven by ${driver.engine}${driver.live ? '' : ' (STALE)'} — ${driver.why}`];
+  }
   if (lock?.live) {
     const quiet = run.checkpoint?.stale;
     return quiet ? ['  supervised but quiet: the supervisor is live and the checkpoint has not moved'] : [];
