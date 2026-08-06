@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
 import { checkInstall } from '../src/lib/check.mjs';
+import { claimDriver, driverLiveness, readDriver, releaseDriver, unknownDriverState } from '../src/lib/driver.mjs';
 import { VIEW_MARKER, agentRenderGaps, createRunAgent, listRunAgents } from '../src/lib/agents.mjs';
 import { overPermissiveOwnedFiles } from '../src/lib/private-state.mjs';
 import { SIGNATURE, signOnce, signatureFor } from '../src/lib/provenance.mjs';
@@ -1363,6 +1364,52 @@ describe('private automatic wiring', () => {
       /kebab-case/,
     );
     assert.deepEqual(listRunAgents(dir), [], 'nothing was written by any of those');
+  });
+
+  it('lets one engine drive a run, and makes the second one say so', () => {
+    const root = scratch();
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'driver', goal: 'g' });
+
+    const first = claimDriver(dir, { engine: 'plumb-watch', session: 'pid-1' });
+    assert.equal(first.driving, true);
+
+    // The failure this exists to stop: a native goal runner resuming the same
+    // backlog because it cannot see Plumbline's lock, and Plumbline cannot see
+    // its own.
+    assert.throws(
+      () => claimDriver(dir, { engine: 'codex-goal-runner', session: 'pid-2' }),
+      /plumb-watch is already driving this run.*duplicate workers and outward actions/s,
+    );
+
+    // Observing is not driving, so it never contends — any number may watch.
+    const observer = claimDriver(dir, { engine: 'codex-goal-runner', role: 'observer' });
+    assert.equal(observer.driving, false);
+    assert.equal(observer.heldBy.engine, 'plumb-watch');
+    assert.equal(readDriver(dir).engine, 'plumb-watch', 'and observing never rewrites the lease');
+
+    // The same holder re-claiming is a heartbeat, not contention.
+    assert.equal(claimDriver(dir, { engine: 'plumb-watch', session: 'pid-1' }).driving, true);
+
+    // A driver whose heartbeat stopped can be recovered, and the handover is
+    // recorded — that lineage is what tells a later reader a duplicated action
+    // was possible during the gap.
+    const later = Date.now() + 31 * 60_000;
+    assert.equal(driverLiveness(readDriver(dir), { now: later }).live, false);
+    const recovered = claimDriver(dir, { engine: 'codex-goal-runner', session: 'pid-2', now: later });
+    assert.equal(recovered.driving, true);
+    assert.deepEqual(readDriver(dir).lineage.map((entry) => entry.engine), ['plumb-watch']);
+
+    // An engine that exits cannot clear the lease that replaced it.
+    assert.equal(releaseDriver(dir, { engine: 'plumb-watch' }), false);
+    assert.equal(readDriver(dir).engine, 'codex-goal-runner');
+    assert.equal(releaseDriver(dir, { engine: 'codex-goal-runner' }), true);
+
+    // An adapter that cannot answer takes the safer role rather than assuming.
+    const unknown = unknownDriverState('kimi');
+    assert.equal(unknown.driving, false);
+    assert.equal(unknown.role, 'observer');
+    assert.match(unknown.why, /does not expose whether it is driving/);
   });
 
   it('consumes an attention answer once, against the state the owner actually saw', () => {
