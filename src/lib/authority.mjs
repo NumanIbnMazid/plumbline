@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { stamp } from './time.mjs';
 import { appendEvent } from './events.mjs';
@@ -34,6 +35,7 @@ export function answerAttention(
     by = 'owner',
     via = 'cli',
     now = Date.now(),
+    expect: expected = '',
     beforeCommit,
     controlFence = null,
     fenceWaitMs = 1_000,
@@ -55,15 +57,63 @@ export function answerAttention(
       const snapshot = readFileSnapshot(dir, file, { encoding: 'utf8' });
       const text = snapshot.text;
       const entries = parseAttention(text);
-      const target = exactId
-        ? entries.find(
-            (entry) => !entry.answered && entry.entryId === exactId && entry.question === questionText,
-          )
-        : entries.find((entry) => !entry.answered && matches(entry.question, questionText));
+      // Answering something already answered is refused, and refused by
+      // saying so. It used to fall through the "no open entry" path, which
+      // reported a question that plainly exists as missing — sending whoever
+      // submitted it looking for a typo instead of at the answer already
+      // recorded above.
+      const settled = exactId
+        ? entries.find((entry) => entry.answered && entry.entryId === exactId)
+        : entries.find((entry) => entry.answered && matches(entry.question, questionText));
+
+      const open = entries.filter((entry) => !entry.answered);
+      const candidates = exactId
+        ? open.filter((entry) => entry.entryId === exactId && entry.question === questionText)
+        : open.filter((entry) => matches(entry.question, questionText));
+
+      // Loose matching may find the entry; it may not choose between two
+      // *different* ones. An answer landing on the wrong similarly worded
+      // question grants authority the owner never gave, and picking the first
+      // is how that happens quietly.
+      //
+      // Two entries with byte-identical questions are not that case. They are
+      // the same question asked twice, nothing distinguishes them, and
+      // answering the earliest open one is both deterministic and what the
+      // submitter meant. Refusing there would break the ordinary duplicate,
+      // which is the one people actually hit.
+      const distinct = new Set(candidates.map((entry) => entry.question));
+      if (!exactId && distinct.size > 1) {
+        throw new Error(
+          `${candidates.length} open entries match ${JSON.stringify(questionText)} with different wording; `
+          + 'answer by identity instead. '
+          + candidates.map((entry) => `${entry.entryId} (${entry.question})`).join(' | '),
+        );
+      }
+
+      const target = candidates[0];
       if (!target) {
+        if (settled) {
+          throw new Error(
+            `${JSON.stringify(settled.question)} was already answered by ${settled.answeredBy ?? 'someone'}`
+            + `${settled.answeredAt ? ` at ${settled.answeredAt}` : ''}. Nothing was changed. `
+            + 'A decision is consumed once — raise a new entry if it needs revisiting.',
+          );
+        }
         throw new Error(
           `no open entry matches ${JSON.stringify(questionText)}${exactId ? ` with identity ${JSON.stringify(exactId)}` : ''}. Open questions: ` +
-            (entries.filter((entry) => !entry.answered).map((entry) => entry.question).join(' | ') || '(none)'),
+            (open.map((entry) => entry.question).join(' | ') || '(none)'),
+        );
+      }
+
+      // Compare-and-set. `expect` is the state the submitter saw; if the entry
+      // has moved since, the answer is to a question that no longer reads the
+      // way they read it. A dashboard tab left open for an hour is the ordinary
+      // case, and consuming its answer against a changed entry is exactly the
+      // failure this refuses.
+      if (expected && expected !== entryVersion(target)) {
+        throw new Error(
+          `${JSON.stringify(target.question)} changed since you read it (expected version ${JSON.stringify(expected)}, `
+          + `now ${JSON.stringify(entryVersion(target))}). Nothing was changed. Re-read the entry and answer again.`,
         );
       }
 
@@ -79,6 +129,7 @@ export function answerAttention(
       safeAppendFile(dir, file, block);
       return {
         entryId: target.entryId,
+        version: entryVersion(target),
         question: target.question,
         answer: answerText,
         by: answeredBy,
@@ -167,4 +218,19 @@ function matches(a, b) {
   let shared = 0;
   for (const word of smaller) if (larger.has(word)) shared += 1;
   return shared / smaller.size >= 0.6;
+}
+
+/**
+ * The version of an attention entry: what it said when it was read.
+ *
+ * Deliberately covers only the fields a submitter actually saw and reasoned
+ * about. Including the whole record would make every unrelated rewrite of the
+ * file look like a change to this question, and a compare-and-set that cries
+ * wolf gets passed `--force` within a week.
+ */
+export function entryVersion(entry) {
+  return createHash('sha256')
+    .update(JSON.stringify([entry.entryId, entry.level, entry.question, Boolean(entry.answered)]))
+    .digest('hex')
+    .slice(0, 12);
 }
