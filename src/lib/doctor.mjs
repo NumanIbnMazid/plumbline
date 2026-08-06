@@ -13,6 +13,7 @@ import { readInstallDisposition, readInstalledManifest } from './install.mjs';
 import { listRuns } from './runs.mjs';
 import { agentNames, commandNames } from './rules.mjs';
 import { updateStatus } from './selfupdate.mjs';
+import { listProjects } from './registry.mjs';
 
 /**
  * Answer the question an owner actually asks at 2am: is this thing set up
@@ -148,6 +149,21 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
         'configuration is enforcement — so do not route a sensitive unit to a host that',
         'drops the boundary the unit depends on.',
       ],
+    });
+  }
+
+  // The registry only grows. Every `plumb init` records a project and nothing
+  // ever notices when that directory goes away, so a machine that has run the
+  // suite, a review, or a scratch install collects entries pointing at nothing.
+  // Found by dogfooding: 71 of 103 registered projects here were gone, which
+  // makes `plumb projects` and every cross-project view mostly fiction.
+  const registry = listProjects();
+  const stale = registry.projects.filter((entry) => entry.missing || !entry.installed);
+  if (stale.length > 0) {
+    findings.push({
+      level: 'warn',
+      what: `${stale.length} of ${registry.projects.length} registered project(s) no longer exist or are no longer installed`,
+      fix: 'run "plumb projects prune" — it drops only entries whose directory is gone or which have no install left',
     });
   }
 
