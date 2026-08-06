@@ -5494,8 +5494,16 @@ describe('cli', () => {
     child.stdout.on('data', (chunk) => { printed += chunk; });
     child.stderr.on('data', (chunk) => { errors += chunk; });
 
+    // Thirty seconds, not three. This waits on a filesystem watcher redrawing
+    // in a child process, and three seconds was a bet on CI scheduling rather
+    // than a statement about the product: it passed locally every time and
+    // lost the bet on a loaded macOS runner. A deadline that fires on load
+    // reports a product failure that is not one, and the habit it teaches —
+    // re-run CI until it goes green — is the opposite of what a gate is for.
+    // Nothing is slower when the watcher works; only the failure takes longer
+    // to arrive, and a real hang is still caught well inside the job timeout.
     const waitFor = (pattern) => new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => reject(new Error(`timed out waiting for ${pattern}; stdout=${printed}; stderr=${errors}`)), 3000);
+      const deadline = setTimeout(() => reject(new Error(`timed out waiting for ${pattern}; stdout=${printed}; stderr=${errors}`)), 30000);
       const inspect = () => {
         if (!pattern.test(printed)) return;
         clearTimeout(deadline);
