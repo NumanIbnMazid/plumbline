@@ -19,6 +19,21 @@ const run = promisify(execFile);
  * `plumb check` answers one question: if an agent opened this repository right
  * now, would it be governed? Every finding names the exact repair, because a
  * failing check that does not say what to do just gets ignored.
+ *
+ * Three levels, and the distinction is load-bearing:
+ *
+ * - `error` — governance is not in force. Fix it before working.
+ * - `warn`  — someone can repair this, and should.
+ * - `note`  — true, worth knowing, and **nothing anyone can do about it**: a
+ *             vendor's boundary, or a configuration the owner deliberately
+ *             chose and Plumbline explicitly supports.
+ *
+ * `note` exists because the alternative was worse. Findings that ended their
+ * own fix line with "nothing to repair" were still counted as warnings, so a
+ * correctly installed project reported the same handful of unfixable warnings
+ * on every single run, for ever. A number that never reaches zero stops being
+ * read, and then the one warning that *did* mean something goes unread with
+ * it. Notes are listed, and excluded from the warning count.
  */
 export function checkInstall(paths, config) {
   const findings = [];
@@ -76,11 +91,14 @@ export function checkInstall(paths, config) {
     });
   }
 
+  // A note, not a warning: writing your own version of a shipped role is a
+  // supported thing to do, and nothing is lost when you do it. Reported so the
+  // shadowing is never a surprise, but it is not a defect to be repaired.
   for (const name of agentCollisions(paths.root)) {
     findings.push({
-      level: 'warn',
+      level: 'note',
       what: `${HOME_DIR}/agents/${name} is yours and shadows a shipped role of the same name, so the shipped one is not installed`,
-      fix: `keep it (nothing is overwritten), or rename yours to stop shadowing "${name.replace(/\.md$/, '')}"`,
+      fix: `nothing is overwritten — rename yours if you would rather have the shipped "${name.replace(/\.md$/, '')}"`,
     });
   }
 
@@ -187,16 +205,18 @@ export function checkInstall(paths, config) {
     } else if (config.tools.cursor && health.cursor.cloudGap) {
       // Two Cursor limits that survive a correct install, both reported once
       // rather than left for the owner to discover from a vendor changelog.
+      // Notes, not warnings: they are Cursor's boundary, and no install, flag
+      // or repair on this side can move them.
       findings.push({
-        level: 'warn',
+        level: 'note',
         what: 'Cursor: a cloud agent does not run sessionStart, so a cloud session gets the digest only from the alwaysApply rule',
-        fix: 'nothing to repair — this is Cursor\'s boundary; treat cloud sessions as instruction-governed, not mechanism-governed',
+        fix: 'this is Cursor\'s boundary; treat cloud sessions as instruction-governed, not mechanism-governed',
       });
       if (config.guard === 'on') {
         findings.push({
-          level: 'warn',
+          level: 'note',
           what: 'Cursor: the completion guard is wired but can only nudge — a Cursor stop hook cannot block',
-          fix: 'nothing to repair — on Cursor the guard auto-submits a follow-up instead of refusing the stop; rely on Claude or Codex where a hard block matters',
+          fix: 'on Cursor the guard auto-submits a follow-up instead of refusing the stop; rely on Claude or Codex where a hard block matters',
         });
       }
     }

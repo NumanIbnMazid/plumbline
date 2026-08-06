@@ -485,16 +485,29 @@ async function cmdCheck(paths, config, rest) {
   const { findings, surface } = checkInstall(paths, config);
   const errors = findings.filter((f) => f.level === 'error');
   const warnings = findings.filter((f) => f.level === 'warn');
+  const notes = findings.filter((f) => f.level === 'note');
 
-  if (findings.length === 0) {
+  // A project with nothing to repair reads "OK" even when notes exist. Notes
+  // are things nobody can act on, so letting them suppress the one line that
+  // says the install is healthy would be the same mistake as counting them.
+  if (errors.length === 0 && warnings.length === 0) {
     out(`OK — governance is in force (${surface.coreCount} managed rules, ${surface.projectCount} project rules).`);
-  } else {
-    for (const finding of [...errors, ...warnings]) {
-      out(`${finding.level === 'error' ? 'FAIL' : 'warn'}  ${finding.what}`);
-      out(`      fix: ${finding.fix}`);
-    }
+  }
+  for (const finding of [...errors, ...warnings]) {
+    out(`${finding.level === 'error' ? 'FAIL' : 'warn'}  ${finding.what}`);
+    out(`      fix: ${finding.fix}`);
+  }
+  if (errors.length > 0 || warnings.length > 0) {
     out('');
     out(`${errors.length} error(s), ${warnings.length} warning(s).`);
+  }
+  if (notes.length > 0) {
+    out('');
+    out(`${notes.length} note(s) — true, and nothing to repair:`);
+    for (const finding of notes) {
+      out(`note  ${finding.what}`);
+      out(`      ${finding.fix}`);
+    }
   }
 
   if (rest.includes('--gates')) {
