@@ -34,5 +34,11 @@
   },
   "dashboard": {
     "port": 7317
+  },
+  "guard": "on",
+  "models": {
+    "cheap": "claude-haiku-4-5-20251001",
+    "standard": "claude-sonnet-5",
+    "strong": "claude-opus-5"
   }
 }

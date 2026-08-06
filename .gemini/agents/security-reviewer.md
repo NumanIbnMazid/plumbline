@@ -1,6 +1,7 @@
 ---
 name: security-reviewer
 description: Reviews a change for secrets, injection, unsafe defaults, and dependency risk. Use on anything touching auth, input handling, config, or dependencies. Read-only.
+model: claude-opus-5
 tools: Read, Grep, Glob, Bash
 ---
 
