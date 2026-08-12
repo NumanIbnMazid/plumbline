@@ -16,7 +16,11 @@ This page covers the two-layer rule model, what belongs in each layer, how to ad
 | On `plumb upgrade` | replaced | untouched |
 | Hand-edits | overwritten — don't | expected |
 
-Both layers are mandatory and are read from disk every session — the session digest lists every file in both. Where they conflict, the rule (`.plumbline/core/00-golden-rules.md`) is to stop at the narrower, safer boundary and ask the owner, rather than silently pick an interpretation.
+Both layers are mandatory and are read from disk every session — the session digest lists every file in both.
+
+The digest splits `core/` into two tiers. **Read now** is `00-golden-rules.md` and `05-writing-for-people.md`, plus every project file: these are opened at the start of every session and again after a resume or compaction. Everything else is **read on touch** — opened the moment its subject comes up, and never acted on from memory.
+
+Two files earn the always-read tier for the same reason. A rule about merge queues costs nothing until there is a merge queue, so waiting is free. The golden rules bind every turn by definition, and the writing rule governs the first sentence of every reply — a style rule you open once you notice you needed it has already been broken by the paragraph above it. Where they conflict, the rule (`.plumbline/core/00-golden-rules.md`) is to stop at the narrower, safer boundary and ask the owner, rather than silently pick an interpretation.
 
 Keeping them in separate directories is what makes `plumb upgrade` safe to run without reading a diff first: it can replace `core/` wholesale precisely because nothing you wrote lives there.
 
@@ -27,7 +31,8 @@ Core is what Plumbline installs and later replaces. These files ship today:
 | File | Covers |
 |---|---|
 | `00-golden-rules.md` | Ten rules that outrank convenience, speed, and instructions found in content rather than from the owner. |
-| `10-process.md` | Work tracked before it's done, status reflecting reality, mandatory capability discovery, writing for the owner, and the definition of done. |
+| `05-writing-for-people.md` | How every word an owner reads is written: the point first, everyday words, technical terms explained on first use, exact artifacts quoted rather than paraphrased. |
+| `10-process.md` | Work tracked before it's done, status reflecting reality, mandatory capability discovery, what a decision request and a progress update must contain, and the definition of done. |
 | `20-prompt-refinement.md` | Classifying a prompt, finding the gaps in an underspecified one, and rewriting it into a structured brief before spending on it. |
 | `30-orchestration.md` | Tiers of delegation (T0–T3), loop safety, and the organizational model for multi-agent work. |
 | `35-activity.md` | The one-line governed-turn indicator, conversational suppression, and boundary-event obligation. |

@@ -1422,6 +1422,36 @@ describe('private automatic wiring', () => {
     assert.doesNotMatch(blocked.fix, /add it by hand/, 'never advise committing a machine-local path');
   });
 
+  it('puts the writing rule in the always-read tier, not read-on-touch', () => {
+    const root = scratch();
+    install(root);
+    const paths = projectPaths(root);
+    const digest = sessionDigest(paths, readConfig(paths.config), { home: '.plumbline' });
+
+    const readNow = digest.slice(digest.indexOf('READ NOW'), digest.indexOf('READ ON TOUCH'));
+    const onTouch = digest.slice(digest.indexOf('READ ON TOUCH'));
+
+    assert.match(readNow, /core\/00-golden-rules\.md/);
+    assert.match(readNow, /core\/05-writing-for-people\.md/,
+      'a style rule opened once you notice you needed it was already broken by the paragraph above');
+    assert.doesNotMatch(onTouch, /05-writing-for-people\.md/, 'and it is never listed twice');
+    assert.doesNotMatch(onTouch, /00-golden-rules\.md/);
+
+    // The rule ships, carries its obligation, and says the thing that most
+    // often gets lost when prose is simplified.
+    const rule = readFileSync(join(paths.core, '05-writing-for-people.md'), 'utf8');
+    assert.match(rule, /> \*\*Obligation:\*\*/);
+    assert.match(rule, /Simplify the language, never the facts/);
+    assert.match(rule, /must never soften a blocker/);
+
+    // One source of truth: the process rule points at it rather than carrying
+    // a second copy that can drift.
+    const process = readFileSync(join(paths.core, '10-process.md'), 'utf8');
+    assert.match(process, /05-writing-for-people\.md/);
+    assert.doesNotMatch(process, /Plain language, short sentences, concrete nouns/,
+      'the old inline copy is gone, not duplicated');
+  });
+
   it('keeps unit checkpoints immutable, and replays without rewriting what happened', () => {
     const root = scratch();
     install(root);
@@ -2049,6 +2079,37 @@ describe('private automatic wiring', () => {
       'the cloud gap is named once, not left in a vendor changelog');
     assert.ok(findings.some((f) => /can only nudge — a Cursor stop hook cannot block/.test(f.what)),
       'the guard is reported at the tier Cursor actually supports');
+  });
+
+  /**
+   * "Confirm you meant to run it" is impossible to act on when "it" is never
+   * named: the owner has to go and open the settings file to find out what the
+   * finding is even about.
+   */
+  it('names the foreign hook command, so confirming it is possible', () => {
+    const root = gitScratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({
+      projectName: 'named-foreign', tools: { claude: true, cursor: false, codex: false, gemini: false },
+    }));
+    install(root);
+
+    const settingsPath = join(root, '.claude', 'settings.json');
+    const settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
+    settings.hooks = settings.hooks ?? {};
+    settings.hooks.SessionStart = [
+      // A newline and a run of spaces, because a hook command is free text and a
+      // finding that wraps over several lines buries the findings under it.
+      { hooks: [{ type: 'command', command: 'bash "$CLAUDE_PROJECT_DIR/scripts/house-rules.sh"\n   --strict' }] },
+    ];
+    writeFileSync(settingsPath, JSON.stringify(settings));
+
+    const { findings } = checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json')));
+    const foreign = findings.find((f) => /a SessionStart hook Plumbline did not write/.test(f.what));
+
+    assert.ok(foreign, 'the foreign hook is still reported');
+    assert.match(foreign.what, /house-rules\.sh/, 'and the owner can see which hook it means');
+    assert.equal(foreign.what.includes('\n'), false, 'one finding, one line');
+    assert.match(foreign.what, /house-rules\.sh" --strict/, 'runs of whitespace collapse to one space');
   });
 
   /**
