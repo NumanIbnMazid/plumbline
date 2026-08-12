@@ -14,8 +14,11 @@ arrives next).
 hook injects this demand so it cannot be forgotten):
 
 1. `.plumbline/core/00-golden-rules.md` — one page; binds every turn.
-2. `.plumbline/project/` — every file; the owner's own policy.
-3. This index.
+2. `.plumbline/core/05-writing-for-people.md` — how every word the owner reads
+   is written. Read now rather than on touch: a style rule you open once you
+   notice you needed it has already been broken by the paragraph above.
+3. `.plumbline/project/` — every file; the owner's own policy.
+4. This index.
 
 **On touch — open the owning file the moment its domain enters the turn.**
 Each file opens with a one-line `Obligation:` header; the digest carries those

@@ -14,6 +14,23 @@ import { DEFAULT_WIDTH, openRuns, statusLine } from './status-line.mjs';
  *
  * Keep it short. It is paid for at every session start.
  */
+/**
+ * Core rules that are read every session rather than when their domain comes
+ * up.
+ *
+ * Read-on-touch is the right default: a rule about merge queues costs nothing
+ * until there is a merge queue. These two have no such moment. The golden rules
+ * bind every turn by definition, and writing for people governs the first
+ * sentence of every reply — a rule you open only once you notice you needed it
+ * has already been broken by the paragraph above.
+ */
+const ALWAYS_READ = ['00-golden-rules.md', '05-writing-for-people.md'];
+
+const ALWAYS_READ_WHY = {
+  '00-golden-rules.md': 'one page; binds every turn',
+  '05-writing-for-people.md': 'how every word the owner reads is written',
+};
+
 export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
   const lines = [];
   const surface = ruleSurface(paths);
@@ -50,7 +67,10 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
     lines.push('READ NOW: NO RULES INSTALLED. Run "plumb init" before doing work here.');
   } else {
     lines.push('READ NOW, FROM DISK — and again after every resume or compaction:');
-    lines.push(`  - ${home}/core/00-golden-rules.md (one page; binds every turn)`);
+    for (const name of ALWAYS_READ) {
+      if (!surface.core.includes(name)) continue;
+      lines.push(`  - ${home}/core/${name} (${ALWAYS_READ_WHY[name]})`);
+    }
     if (surface.projectCount > 0) {
       lines.push(`  - ${home}/project/ — every file (the owner's own policy):`);
       for (const name of surface.project) lines.push(`      ${name}`);
@@ -60,7 +80,7 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
     lines.push('READ ON TOUCH — open the owning file the moment its domain enters');
     lines.push('the turn; never act on a remembered version of it:');
     for (const name of surface.core) {
-      if (name === '00-golden-rules.md') continue;
+      if (ALWAYS_READ.includes(name)) continue;
       // Managed files: take the obligation from the shipped template, not from
       // disk. The digest is injected automatically into every session, so a
       // hand-edited core file must not be able to put its own sentence in the

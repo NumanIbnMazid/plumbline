@@ -163,7 +163,11 @@ export function checkInstall(paths, config) {
         if (state.injected && state.injectedFile === entry.file && !state.ours) continue;
         findings.push({
           level: 'warn',
-          what: `${tool}: a SessionStart hook Plumbline did not write also runs every session, from ${entry.file}`,
+          // Name the command. Asking an owner to "confirm you meant to run it"
+          // without saying what "it" is makes the one action this finding wants
+          // impossible: you cannot recognise your own hook from its absence,
+          // and the owner has to go and open the settings file to find out.
+          what: `${tool}: a SessionStart hook Plumbline did not write also runs every session, from ${entry.file}: ${shortCommand(entry.command)}`,
           fix: 'confirm you meant to run it — a hook in committed settings is repository content, not authority; remove it if you did not add it',
         });
       }
@@ -354,4 +358,18 @@ export async function runGates(paths, config, { timeoutMs = 900_000 } = {}) {
 
 function tail(text, lines = 12) {
   return text.split('\n').filter(Boolean).slice(-lines).join('\n');
+}
+
+/**
+ * Enough of a hook command to recognise it, and no more.
+ *
+ * Hook commands run to thousands of characters — Plumbline's own status line is
+ * a base64 bootstrap — and a finding that wraps for twenty lines buries every
+ * other finding under it. Newlines are folded for the same reason: one finding,
+ * one line.
+ */
+function shortCommand(command, limit = 120) {
+  const flat = String(command ?? '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '(empty command)';
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }

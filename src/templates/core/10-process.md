@@ -63,21 +63,19 @@ could do in place is a cost with no product.
 
 ## 4. Write for the owner, not for the system
 
-Everything an owner reads — updates, handoffs, reviews, decisions — follows
-this standard:
+How to write anything an owner reads lives in `05-writing-for-people.md`, which
+is read every session rather than when its domain comes up. It is not repeated
+here: two copies of a style rule drift, and the one you happen to read is then a
+coin toss.
 
-- Lead with the outcome, decision, or user impact. Do not make the reader
-  decode a command log to learn what happened.
-- Plain language, short sentences, concrete nouns. Explain a term the first
-  time it matters, then give the exact detail.
-- For a decision you need: state what must be decided, why it matters, your
-  recommendation, the real alternatives, and the exact next action.
-- For progress: what changed, what it means, what remains, who acts next.
-- Keep machine-readable values exact, but pair unfamiliar ones with a
-  human-readable explanation.
+Two process-shaped things it does not cover, because they are about what a
+message must contain rather than how it reads:
 
-Reread it as the owner before sending. Accuracy comes first: friendly wording
-must never soften a blocker, risk, or failure.
+- **A decision you need from the owner** states what must be decided, why it
+  matters, your recommendation, the real alternatives, and the exact next
+  action.
+- **A progress update** states what changed, what it means, what remains, and
+  who acts next.
 
 ## 5. Definition of done
 
