@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join, sep } from 'node:path';
 import { PACKAGE_ROOT } from './paths.mjs';
 
 /**
@@ -32,6 +32,30 @@ export function quoteCommand(values, win = process.platform === 'win32') {
 }
 
 /**
+ * The path to this Node that survives a package upgrade.
+ *
+ * Homebrew runs Node from `Cellar/<formula>/<version>/bin/node` and deletes
+ * that directory on the next upgrade, so a hook naming it dies silently a few
+ * weeks after install and every governed project loses its digest at once.
+ * Homebrew also keeps `opt/<formula>` pointing at the current version. Use it
+ * when it is the same binary right now.
+ *
+ * Derived from the canonical path alone, never from PATH: the result has to be
+ * the same bytes from every shell, editor, and hook, because command health is
+ * byte equality.
+ */
+export function stableNodePath(canonicalNode) {
+  const match = /^(.*)[\\/]Cellar[\\/]([^\\/]+)[\\/][^\\/]+[\\/](.+)$/.exec(canonicalNode);
+  if (!match) return canonicalNode;
+  const candidate = join(match[1], 'opt', match[2], ...match[3].split(/[\\/]/));
+  try {
+    return realpathSync(candidate) === canonicalNode ? candidate : canonicalNode;
+  } catch {
+    return canonicalNode;
+  }
+}
+
+/**
  * The identity a command set is built from: which node, which checkout.
  * Canonicalised so the same installation always produces the same bytes —
  * command health is byte equality against the recorded manifest.
@@ -44,7 +68,7 @@ export function sourceIdentity(options = {}) {
   let nodePath;
   let sourceRoot;
   try {
-    nodePath = realpathSync(nodeCandidate);
+    nodePath = stableNodePath(realpathSync(nodeCandidate));
     sourceRoot = realpathSync(options.sourceRoot ?? PACKAGE_ROOT);
   } catch {
     throw new Error('Trusted Plumbline executable is missing or is not a file; refusing executable commands.');
@@ -66,6 +90,65 @@ export function manualCliCommand(identity, { win = process.platform === 'win32' 
   return quoteCommand([identity.nodePath, identity.sourceScript], win);
 }
 
+/** The quoted words of a command Plumbline wrote, or null for any other shape. */
+function commandWords(command) {
+  const text = String(command ?? '');
+  const posix = /^'(?:[^']|'"'"')*'(?: '(?:[^']|'"'"')*')+$/;
+  if (posix.test(text)) {
+    return [...text.matchAll(/'((?:[^']|'"'"')*)'(?= |$)/g)].map((match) => match[1].replaceAll(`'"'"'`, "'"));
+  }
+  if (/^"[^"]*"(?: "[^"]*")+$/.test(text)) return [...text.matchAll(/"([^"]*)"/g)].map((match) => match[1]);
+  return null;
+}
+
+function exists(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this a command an earlier Plumbline installation wrote?
+ *
+ * The manifest remembers only the latest command set, so after `init` records
+ * a new Node, the hooks naming the old one looked like somebody else's, and
+ * `plumb wire` added a second hook beside each dead one. This recognises them
+ * by exact shape: node, `bin/plumb.mjs`, and an argument list Plumbline itself
+ * writes. The script must be this checkout, or one that no longer exists.
+ *
+ * It licenses *replacing* a leftover in a change the owner is shown, never
+ * trusting or running one.
+ */
+export function isLeftoverCommand(command, identity) {
+  const words = commandWords(command);
+  if (!words || words.length < 3) return false;
+  const [node, script, ...args] = words;
+  if (!isAbsolute(node) || !/^node(?:\.exe)?$/i.test(basename(node))) return false;
+  if (!isAbsolute(script) || !script.endsWith(`${sep}bin${sep}plumb.mjs`)) return false;
+  if (script !== identity?.sourceScript && exists(script)) return false;
+  return knownArguments().has(args.join('\0'));
+}
+
+/** The first file a recorded hook command needs that is no longer there. */
+export function missingCommandFile(command) {
+  const words = commandWords(command);
+  if (!words) return null;
+  return words.slice(0, 2).find((path) => isAbsolute(path) && !exists(path)) ?? null;
+}
+
+let argumentsWritten = null;
+function knownArguments() {
+  if (argumentsWritten) return argumentsWritten;
+  const set = plainCommandSet({ nodePath: '/n', sourceRoot: '/s', sourceScript: '/s/bin/plumb.mjs' }, { win: false });
+  const flat = [];
+  const walk = (value) => (typeof value === 'string' ? flat.push(value) : Object.values(value).forEach(walk));
+  walk(set);
+  argumentsWritten = new Set(flat.map((command) => commandWords(command).slice(2).join('\0')));
+  return argumentsWritten;
+}
+
 /** Every automatic command Plumbline wires, in one authoritative set. */
 export function plainCommandSet(identity, { win = process.platform === 'win32' } = {}) {
   const command = (args) => quoteCommand([identity.nodePath, identity.sourceScript, ...args], win);
@@ -82,6 +165,9 @@ export function plainCommandSet(identity, { win = process.platform === 'win32' }
     // rather than the `hookSpecificOutput` wrapper — so this flag is not a
     // naming courtesy like the other two.
     cursorContext: command(['context', '--format', 'cursor-hook']),
+    // Cursor cannot block a stop with an exit code. It reads JSON, and its one
+    // lever is a follow-up message it submits as the next turn.
+    cursorStop: command(['guard', 'stop', '--format', 'cursor-hook']),
     statusLine: command(['status-line']),
     telemetry: {
       claudePostToolUse: command([

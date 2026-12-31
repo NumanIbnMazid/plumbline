@@ -13,7 +13,19 @@ finished. This command records evidence, it does not manufacture it.
    Written on a branch is not done. If integration is still pending, say so and
    keep the honest pre-merge status.
 
-3. **Use the canonical close command.** It runs the configured gates, refuses
+3. **Hand over what only I can do.** If something still needs me, such as a
+   sign-in or a test on my device, ask for each one now, before closing, and
+   name this run. Once it is closed, an ask without a name goes to whichever
+   other run is open:
+
+   ```bash
+   plumb ask "<the step, as a question>" --run <runId> --why "..." --needed "..."
+   ```
+
+   List them at the end of your reply under "Waiting on you". A note in the
+   checkpoint does not count.
+
+4. **Use the canonical close command.** It runs the configured gates, refuses
    a failure, writes the completion signal, clears the heartbeat and lock, and
    prints the same evidence-derived one-page summary used by `plumb summary`:
 
@@ -21,7 +33,7 @@ finished. This command records evidence, it does not manufacture it.
    plumb run close <runId>
    ```
 
-4. **Update the tracked item** to its final state. Read it back before calling
+5. **Update the tracked item** to its final state. Read it back before calling
    the run Done.
 
 The supervisor stops relaunching once this file exists, so do not write it to

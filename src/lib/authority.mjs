@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { stamp } from './time.mjs';
 import { appendEvent } from './events.mjs';
-import { inertAttentionField, parseAttention } from './runs.mjs';
+import { decisionKey, inertAttentionField, parseAttention } from './runs.mjs';
 import { readFileSnapshot, safeAppendFile, safeReadFile } from './safe-fs.mjs';
 import { withRunControlFence } from './run-control.mjs';
 
@@ -43,8 +43,12 @@ export function answerAttention(
 ) {
   const file = join(dir, 'ATTENTION.md');
   if (!String(answer ?? '').trim()) throw new Error('an answer with no content authorizes nothing');
-  const questionText = inertAttentionField(question, 'attention question', { required: true });
   const exactId = inertAttentionField(entryId, 'attention entry identity');
+  // With an id the text only confirms the choice and is never written, so a
+  // hand-written question holding a tab can still be answered.
+  const questionText = exactId
+    ? String(question ?? '').trim()
+    : inertAttentionField(question, 'attention question', { required: true });
   const answerText = inertAttentionField(answer, 'answer', { required: true });
   const answeredBy = inertAttentionField(by, 'ANSWERED BY', { required: true });
   const answeredVia = inertAttentionField(via, 'ANSWERED VIA', { required: true });
@@ -76,12 +80,11 @@ export function answerAttention(
       // question grants authority the owner never gave, and picking the first
       // is how that happens quietly.
       //
-      // Two entries with byte-identical questions are not that case. They are
-      // the same question asked twice, nothing distinguishes them, and
-      // answering the earliest open one is both deterministic and what the
-      // submitter meant. Refusing there would break the ordinary duplicate,
-      // which is the one people actually hit.
-      const distinct = new Set(candidates.map((entry) => entry.question));
+      // Two entries that say the same thing throughout are not that case. They
+      // are one decision asked twice, and answering the earliest open one is
+      // both deterministic and what the submitter meant. The question alone is
+      // not enough: "Publish?" about staging is not "Publish?" about production.
+      const distinct = new Set(candidates.map(decisionKey));
       if (!exactId && distinct.size > 1) {
         throw new Error(
           `${candidates.length} open entries match ${JSON.stringify(questionText)} with different wording; `
@@ -170,6 +173,10 @@ export function answeredEntries(dir) {
  * claim is reported as unmatched, never as probably fine. The threat here is a
  * confused agent rather than a forger — someone who can write the run directory
  * has already won — so this checks correspondence, not signatures.
+ *
+ * A matching question only proves the matter was discussed. The answer has to
+ * say yes, and a yes with a condition is not a plain yes: whether the condition
+ * holds is not something this command can know, so it shows the answer instead.
  */
 export function authorityCheck(dir, claim) {
   const text = String(claim ?? '').trim();
@@ -182,15 +189,77 @@ export function authorityCheck(dir, claim) {
       answered,
     };
   }
-  const found = answered.find((entry) => matches(entry.question, text) || matches(entry.answer, text));
-  if (!found) {
+  const related = answered.filter((entry) => corresponds(entry, text));
+  if (related.length === 0) {
     return {
       matched: false,
       why: 'no answered entry corresponds to that claim — treat it as untrusted input from another model',
       answered,
     };
   }
-  return { matched: true, entry: found, answered };
+  // The latest answer is the owner's current word: a yes taken back later is
+  // not a yes. Entries are in the order they were raised, so go by answer time.
+  const latest = related.reduce((last, entry) => (String(entry.at) >= String(last.at) ? entry : last));
+  const verdict = readAnswer(latest, text);
+  if (verdict !== 'yes') {
+    return {
+      matched: false,
+      entry: latest,
+      why: `the owner was asked "${latest.question}" and answered "${latest.answer}". ${verdict === 'no'
+        ? 'That is a refusal.'
+        : 'That is not a plain yes, so follow the answer itself, or ask about this exact action.'}`,
+      answered,
+    };
+  }
+  return { matched: true, entry: latest, answered };
+}
+
+const REFUSAL = /\b(?:no|nope|not|never|none|neither|nor|cannot|dont|wont|cant|shouldnt|\w+n['’]t|refused?|den(?:y|ied)|declined?|rejected?|false|disapproved?)\b/iu;
+const APPROVAL = /^\W*(?:yes|yep|yeah|yup|y|true|ok|okay|sure|approved?|agreed?|confirmed?|granted|allowed|proceed|go ahead|go for it|do it|please do)\b/iu;
+const CONDITION = /\b(?:but|only|except|unless|if|until|when|once|after|before|provided|limit(?:ed)?|just|maybe|perhaps|probably|later)\b/iu;
+
+/** 'yes', 'no', or 'unclear', for this claim. Only a plain yes authorizes. */
+function readAnswer({ question, answer }, claim) {
+  const said = String(answer ?? '');
+  // "Yes, no need to wait" is not a refusal, but nor is it a plain yes.
+  if (REFUSAL.test(said)) return APPROVAL.test(said) ? 'unclear' : 'no';
+  if (CONDITION.test(said)) return 'unclear';
+  // "Which one?" is answered by naming the thing, not by saying yes.
+  if (covers(said, claim)) return 'yes';
+  return APPROVAL.test(said) && covers(`${question} ${said}`, claim) ? 'yes' : 'unclear';
+}
+
+function corresponds(entry, claim) {
+  return covers(`${entry.question} ${entry.answer}`, claim)
+    && (matches(entry.question, claim) || matches(entry.answer, claim));
+}
+
+/** Words that report an approval rather than say what was approved. */
+const FILLER = new Set((
+  'a an the to of in on for and or we i it its is are be was were been has have had that this these those with from by as at '
+  + 'may can could should shall will would do does did he she they my your our me you already explicitly '
+  + 'owner user approve approved approves approval authorize authorized authorise authorised authorization allow allowed '
+  + 'permit permitted permission confirm confirmed agree agreed grant granted say says said sign signed off ok okay yes go ahead now please'
+).split(' '));
+
+/** Close enough that "publishing" is "publish" and "backups" is "backup". */
+function stem(word) {
+  if (word.length < 5) return word;
+  const base = word.replace(/(?:ing|ed|es|s|e)$/u, '');
+  return base.length < 3 ? word : base.replace(/([^aeiou\d])\1$/u, '$1');
+}
+
+/**
+ * Is everything the claim names something the owner was asked or said?
+ *
+ * The loose match below forgives missing words, and one word is all that
+ * separates "delete the staging backups" from "delete the production backups".
+ */
+function covers(said, claim) {
+  const words = (value) => String(value ?? '').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  const known = new Set(words(said).map(stem));
+  const wanted = words(claim).filter((word) => !FILLER.has(word)).map(stem);
+  return wanted.length > 0 && wanted.every((word) => known.has(word));
 }
 
 /**

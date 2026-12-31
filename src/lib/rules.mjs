@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { HOME_DIR, templatePaths } from './paths.mjs';
 import { guardedWrite } from './protected.mjs';
 import { safeEnsureDirectory } from './safe-fs.mjs';
+import { SHIPPED_COMMANDS, SHIPPED_ROLES } from './shipped-history.mjs';
 
 /**
  * Read a template with normalised line endings.
@@ -154,83 +155,180 @@ export function coreDrift(paths) {
 }
 
 /**
- * Slash commands, so the workflow is reachable from inside the agent tool.
+ * The workflow, as skills.
  *
- * Governance that requires remembering CLI syntax gets used less than
- * governance that is one keystroke away. These are managed files: `upgrade`
- * replaces them, and they live in each tool's own command directory rather
- * than a shared one, because each tool only reads its own.
+ * Every supported tool now loads `<skills dir>/<name>/SKILL.md`, and gives it
+ * a slash command or a mention of the same name. `.agents/skills/` is the
+ * shared directory: Codex, Cursor, Gemini, and Antigravity read it, and any
+ * other agent can be pointed at it. Claude Code reads its own, so it gets a
+ * copy. That replaces one command directory per tool, one of which (Codex's)
+ * was never read at all.
+ *
+ * These are managed files: `upgrade` replaces them.
  */
-export function installCommands(root, config) {
-  const shipped = new Map();
-  for (const name of listMarkdown(templatePaths.commands)) {
-    shipped.set(name, readTemplate(join(templatePaths.commands, name)));
-  }
-  if (shipped.size === 0) return [];
+const SHARED_SKILLS = '.agents/skills';
+const CLAUDE_SKILLS = '.claude/skills';
 
-  const actions = [];
-  const writeSet = (dir, transform, label) => {
-    safeEnsureDirectory(root, dir);
-    let written = 0;
-    for (const [name, body] of shipped) {
-      const { filename, content } = transform(name, body);
-      const file = join(dir, filename);
-      const current = existsSync(file) ? readTemplate(file) : null;
-      if (current !== content) {
-        guardedWrite(root, file, content);
-        written += 1;
-      }
+/** A tool's skills directory that is a link belongs to the owner's layout. */
+function isLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+export function skillDirectories(root, config) {
+  const real = (directory) => !isLink(join(root, dirname(directory))) && !isLink(join(root, directory));
+  return [SHARED_SKILLS, ...(config.tools.claude ? [CLAUDE_SKILLS] : [])].filter(real);
+}
+
+/**
+ * Which files outside `.plumbline/` Plumbline wrote, and what it wrote there.
+ *
+ * A skill or role folder is shared with the owner and with other tools, so a
+ * file there may be theirs, even one inside a skill Plumbline copied. A file is
+ * replaced only while it still holds exactly what is recorded here. The list is
+ * tracked with the project, so a clone knows it too.
+ */
+const COPIES_FILE = '.plumbline/copies.json';
+
+/** Line endings aside, because git may change those on checkout. */
+function fingerprint(content) {
+  const text = Buffer.from(content).toString('latin1').replace(/\r\n/g, '\n');
+  return createHash('sha256').update(text, 'latin1').digest('hex');
+}
+
+function readCopies(root) {
+  const file = join(root, ...COPIES_FILE.split('/'));
+  if (isLink(file) || !existsSync(file)) return new Map();
+  try {
+    const { files, copies } = JSON.parse(readTemplate(file));
+    if (files && typeof files === 'object') return new Map(Object.entries(files).filter(([, hash]) => typeof hash === 'string'));
+    // The first form of this list had names only, and whole folders for skills.
+    // That vouches for the one file every skill has, not for its neighbours.
+    return new Map((Array.isArray(copies) ? copies : [])
+      .filter((path) => typeof path === 'string')
+      .map((path) => [path.includes('/skills/') ? `${path}/SKILL.md` : path, null]));
+  } catch {
+    return new Map();
+  }
+}
+
+function saveCopies(root, copies) {
+  const file = join(root, ...COPIES_FILE.split('/'));
+  const files = Object.fromEntries([...copies].filter(([, hash]) => hash).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const content = `${JSON.stringify({ note: 'Files Plumbline wrote, with their sha256. It replaces one only while it is unchanged. Anything else is yours.', files }, null, 2)}\n`;
+  if (existsSync(file) && readTemplate(file) === content) return;
+  guardedWrite(root, file, content);
+}
+
+/** Is the file at this path still the one Plumbline wrote? */
+function isOurCopy(copies, path, current) {
+  if (!copies.has(path)) return false;
+  const recorded = copies.get(path);
+  return recorded === null || recorded === fingerprint(current);
+}
+
+const KEPT = 'kept (yours, or changed by you; delete it and run "plumb upgrade" for the Plumbline copy)';
+
+function workflowSkills() {
+  return listMarkdown(templatePaths.commands).map((file) => {
+    const name = file.replace(/\.md$/, '');
+    const body = readTemplate(join(templatePaths.commands, file))
+      .replace(/^---\n/, `---\nname: ${name}\n`)
+      // Argument syntax differs per tool. Naming the request works in all of
+      // them, and Claude appends the typed arguments when nothing asks for them.
+      .replaceAll(/^\$ARGUMENTS$/gm, '(what the owner wrote along with this skill)')
+      .replaceAll('$ARGUMENTS', '');
+    return { name, body };
+  });
+}
+
+/** Where earlier versions put the workflow, one copy per tool. */
+const RETIRED_COMMAND_DIRS = ['.plumbline/commands', '.claude/commands', '.cursor/commands', '.codex/prompts', '.gemini/commands'];
+
+/**
+ * The copies earlier versions made, so the same command is not offered twice.
+ * Only a file Plumbline shipped under that name, unchanged, is removed. One the
+ * owner edited is reported, and a file under another name is not ours at all.
+ *
+ * Reads only: the preview and the upgrade both work from this.
+ */
+export function planRetiredCommands(root) {
+  const plan = [];
+  for (const directory of RETIRED_COMMAND_DIRS) {
+    const dir = join(root, ...directory.split('/'));
+    if (!existsSync(dir) || isLink(dir) || isLink(dirname(dir))) continue;
+    const remove = [];
+    const kept = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !Object.hasOwn(SHIPPED_COMMANDS, entry.name)) continue;
+      (SHIPPED_COMMANDS[entry.name].includes(sha256(readTemplate(join(dir, entry.name)))) ? remove : kept).push(entry.name);
     }
-    actions.push({
-      item: `${label} (${shipped.size} commands)`,
-      action: written === 0 ? 'unchanged' : 'wired',
-    });
-  };
-
-  const asIs = (name, body) => ({ filename: name, content: body });
-
-  // Tool-neutral copy. Anything that has no command system — Kimi, Codex in
-  // some versions, whatever ships next — can still be pointed at these files,
-  // and AGENTS.md names them. This is the fallback that makes the feature
-  // portable rather than Claude-specific.
-  writeSet(join(root, '.plumbline', 'commands'), asIs, '.plumbline/commands/');
-
-  if (config.tools.claude) {
-    writeSet(join(root, '.claude', 'commands'), asIs, '.claude/commands/');
+    if (remove.length + kept.length > 0) plan.push({ directory, dir, remove, kept });
   }
-  if (config.tools.cursor) {
-    // Cursor reads .cursor/commands in recent versions; older ones ignore the
-    // directory, which costs nothing.
-    writeSet(join(root, '.cursor', 'commands'), asIs, '.cursor/commands/');
-  }
-  if (config.tools.codex) {
-    // Codex reads prompt files as custom slash commands. Project-level support
-    // varies by version, so this is written hopefully and documented as such.
-    writeSet(join(root, '.codex', 'prompts'), asIs, '.codex/prompts/');
-  }
-  if (config.tools.gemini) {
-    // Gemini CLI custom commands are TOML with a `prompt` field, so the
-    // markdown body is carried across rather than the file copied.
-    writeSet(
-      join(root, '.gemini', 'commands'),
-      (name, body) => {
-        const slug = name.replace(/\.md$/, '');
-        const description = (/^description:\s*(.*)$/m.exec(body)?.[1] ?? `Plumbline ${slug}`).trim();
-        const prompt = body.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
-        return {
-          filename: `${slug}.toml`,
-          content: `description = ${JSON.stringify(description)}\nprompt = """\n${prompt}\n"""\n`,
-        };
-      },
-      '.gemini/commands/',
-    );
+  return plan;
+}
+
+function retireCommands(root) {
+  const actions = [];
+  for (const { directory, dir, remove, kept } of planRetiredCommands(root)) {
+    for (const name of kept) actions.push({ item: `${directory}/${name}`, action: 'kept (you changed it; now a skill)' });
+    if (remove.length === 0) continue;
+    for (const name of remove) rmSync(join(dir, name));
+    if (readdirSync(dir).length === 0) rmdirSync(dir);
+    actions.push({ item: `${directory}/ (${remove.length} files, now in ${SHARED_SKILLS}/)`, action: 'removed' });
   }
   return actions;
+}
+
+export function installCommands(root, config) {
+  const skills = workflowSkills();
+  const directories = skillDirectories(root, config);
+  if (skills.length === 0 || directories.length === 0) return [];
+  const actions = [];
+  const copies = readCopies(root);
+  for (const directory of directories) {
+    let written = 0;
+    for (const { name, body } of skills) {
+      const dir = join(root, ...directory.split('/'), name);
+      const file = join(dir, 'SKILL.md');
+      const path = `${directory}/${name}/SKILL.md`;
+      const current = existsSync(file) ? readTemplate(file) : null;
+      const same = current === body;
+      // These six are managed, like the core rules: a copy Plumbline made is
+      // restored even when it was edited. Only a stranger's file is left alone.
+      if (current !== null && !same && !copies.has(path)) {
+        actions.push({ item: `${directory}/${name}/`, action: KEPT });
+        continue;
+      }
+      copies.set(path, fingerprint(body));
+      if (same) continue;
+      safeEnsureDirectory(root, dir);
+      guardedWrite(root, file, body);
+      written += 1;
+    }
+    actions.push({ item: `${directory}/ (${skills.length} workflow skills)`, action: written === 0 ? 'unchanged' : 'wired' });
+  }
+  saveCopies(root, copies);
+  return [...actions, ...retireCommands(root)];
 }
 
 export function commandNames() {
   return listMarkdown(templatePaths.commands).map((name) => `/${name.replace(/\.md$/, '')}`);
 }
+
+const GEMINI_TOOLS = {
+  Read: 'read_file',
+  Grep: 'grep_search',
+  Glob: 'glob',
+  Bash: 'run_shell_command',
+  Edit: 'replace',
+  Write: 'write_file',
+  WebFetch: 'web_fetch',
+  WebSearch: 'google_web_search',
+};
 
 /**
  * Built-in subagents, written where each tool actually looks.
@@ -244,6 +342,27 @@ export function commandNames() {
  * Only project-level directories are written. A tool's user-level agents belong
  * to the owner and an upgrade must never reach them.
  */
+/**
+ * An untouched role from an earlier version is not the owner's work, so an
+ * upgrade replaces it. Treating it as theirs kept old roles, with the
+ * file-editing tools a reviewer must not have.
+ */
+const ownerWrote = (name, body, shipped) => body !== shipped && !SHIPPED_ROLES['.plumbline/agents/'][name]?.includes(sha256(body));
+
+const MODEL_LINE = /^model(?::| =)[ \t]*"?([^"\n]*)"?[ \t]*\n/m;
+
+/**
+ * Did a version without a copies list write this tool copy?
+ *
+ * The model line came from the owner's config, so it is compared apart: any
+ * model Plumbline could have put there is fine, another one is the owner's.
+ */
+function isShippedCopy(label, filename, current, config) {
+  const model = MODEL_LINE.exec(current)?.[1];
+  if (model !== undefined && ![...Object.values(DEFAULT_CLAUDE_TIER_MODELS), ...Object.values(config.models ?? {})].includes(model)) return false;
+  return Boolean(SHIPPED_ROLES[label]?.[filename]?.includes(sha256(current.replace(MODEL_LINE, ''))));
+}
+
 /**
  * Claude Code accepts these aliases natively, so tiers route to real models by
  * default there. Other tools keep the owner's explicit `models` mapping only:
@@ -283,7 +402,7 @@ export function installAgents(root, config) {
       // An owner file named after a shipped role. Rewriting it would delete
       // their work silently, so the shipped copy is withheld and `plumb check`
       // reports the collision. Their file wins; nothing is destroyed.
-      if (body !== shipped.get(name)) {
+      if (ownerWrote(name, body, shipped.get(name))) {
         collisions.push(name);
         shipped.delete(name);
         if (!/^surface:\s*neutral\s*$/m.test(body)) spawnable.set(name, body);
@@ -296,6 +415,7 @@ export function installAgents(root, config) {
   }
 
   const actions = [];
+  const copies = readCopies(root);
   const writeSet = (dir, set, transform, label) => {
     safeEnsureDirectory(root, dir);
     let written = 0;
@@ -303,6 +423,15 @@ export function installAgents(root, config) {
       const { filename, content } = transform(name, body);
       const file = join(dir, filename);
       const current = existsSync(file) ? readTemplate(file) : null;
+      const path = `${label}${filename}`;
+      if (label !== '.plumbline/agents/') {
+        if (current !== null && current !== content
+          && !isOurCopy(copies, path, current) && !isShippedCopy(label, filename, current, config)) {
+          actions.push({ item: path, action: KEPT });
+          continue;
+        }
+        copies.set(path, fingerprint(content));
+      }
       if (current !== content) {
         guardedWrite(root, file, content);
         written += 1;
@@ -324,16 +453,23 @@ export function installAgents(root, config) {
     return defaults ? String(defaults[tier] ?? '').trim() : '';
   };
   // `tier:` is Plumbline's own field; no tool understands it, so it is replaced
-  // by that tool's own `model:` rather than shipped beside it. `memory:` is
-  // Claude-native persistent agent memory — passed through there, stripped for
-  // tools that do not document the field.
+  // by that tool's own `model:` rather than shipped beside it. An owner's role
+  // may use Claude's `memory:`, so it is stripped for the tools without it.
   const withModel = (body, defaults = null) => {
     const model = modelFor(body, defaults);
     return body.replace(/^tier:.*\n/m, model ? `model: ${model}\n` : '');
   };
   const withoutMemory = (body) => body.replace(/^memory:.*\n/m, '');
 
-  const asIs = (name, body) => ({ filename: name, content: withoutMemory(withModel(body)) });
+  // Gemini validates `tools` strictly: a list, of its own tool names. One name
+  // it does not know rejects the whole role.
+  const forGemini = (name, body) => ({
+    filename: name,
+    content: withoutMemory(withModel(body)).replace(/^tools:\s*(.*)$/m, (line, list) => {
+      const names = list.split(',').map((tool) => GEMINI_TOOLS[tool.trim()]).filter(Boolean);
+      return names.length > 0 ? `tools:\n${names.map((tool) => `  - ${tool}`).join('\n')}` : line;
+    }),
+  });
 
   // Tool-neutral copy, named in AGENTS.md, so a tool with no subagent concept
   // (Kimi today) can still be told to read the file and adopt the role inline.
@@ -343,8 +479,7 @@ export function installAgents(root, config) {
 
   // Claude reads markdown with YAML frontmatter and honours `tools`, `model`
   // (including the native cheap/standard/strong → haiku/sonnet/opus default
-  // mapping), and `memory`. Gemini gets the same shape minus the fields it
-  // does not document.
+  // mapping).
   if (config.tools.claude) {
     writeSet(
       join(root, '.claude', 'agents'),
@@ -353,7 +488,7 @@ export function installAgents(root, config) {
       '.claude/agents/',
     );
   }
-  if (config.tools.gemini) writeSet(join(root, '.gemini', 'agents'), spawnable, asIs, '.gemini/agents/');
+  if (config.tools.gemini) writeSet(join(root, '.gemini', 'agents'), spawnable, forGemini, '.gemini/agents/');
 
   // Cursor takes the same markdown but a different schema: there is no `tools`
   // field at all — a subagent inherits every tool the parent has — and writes
@@ -361,7 +496,8 @@ export function installAgents(root, config) {
   // verbatim was a real safety hole rather than a cosmetic mismatch: Cursor
   // ignored the allowlist, so every role documented as read-only could in fact
   // edit the repository. The allowlist is translated to the field Cursor
-  // actually enforces.
+  // actually enforces. `readonly` also refuses shell commands that change
+  // files, so the verifier goes without it: its job is running builds.
   if (config.tools.cursor) {
     writeSet(
       join(root, '.cursor', 'agents'),
@@ -369,7 +505,7 @@ export function installAgents(root, config) {
       (name, body) => ({
         filename: name,
         content: withoutMemory(withModel(body)).replace(/^tools:.*$/m, (line) =>
-          `${line}\nreadonly: ${/\b(Edit|Write)\b/.test(line) ? 'false' : 'true'}`,
+          `${line}\nreadonly: ${/\b(Edit|Write)\b/.test(line) || name === 'verifier.md' ? 'false' : 'true'}`,
         ),
       }),
       '.cursor/agents/',
@@ -399,6 +535,7 @@ export function installAgents(root, config) {
       '.codex/agents/',
     );
   }
+  saveCopies(root, copies);
   for (const name of collisions) {
     actions.push({ item: `.plumbline/agents/${name}`, action: 'kept (yours — shadows a shipped role)' });
   }
@@ -420,7 +557,7 @@ export function agentCollisions(root) {
     shipped.set(name, readTemplate(join(templatePaths.agents, name)));
   }
   return listMarkdown(dir).filter(
-    (name) => shipped.has(name) && readTemplate(join(dir, name)) !== shipped.get(name),
+    (name) => shipped.has(name) && ownerWrote(name, readTemplate(join(dir, name)), shipped.get(name)),
   );
 }
 
@@ -443,44 +580,60 @@ export function installSkills(root, config) {
     .sort();
   if (skills.length === 0) return [];
 
-  const copyTree = (fromDir, toDir) => {
+  const actions = [];
+  const copies = readCopies(root);
+
+  const copyTree = (fromDir, toDir, label) => {
     let written = 0;
     safeEnsureDirectory(root, toDir);
     for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
       const from = join(fromDir, entry.name);
+      const path = `${label}/${entry.name}`;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        written += copyTree(from, join(toDir, entry.name));
+        written += copyTree(from, join(toDir, entry.name), path);
         continue;
       }
       if (!entry.isFile()) continue;
       const content = readFileSync(from);
       const target = join(toDir, entry.name);
       const current = existsSync(target) ? readFileSync(target) : null;
-      if (current === null || Buffer.compare(current, content) !== 0) {
-        guardedWrite(root, target, content);
-        written += 1;
+      const same = current !== null && Buffer.compare(current, content) === 0;
+      if (current !== null && !same && !isOurCopy(copies, path, current)) {
+        actions.push({ item: path, action: KEPT });
+        continue;
       }
+      copies.set(path, fingerprint(content));
+      if (same) continue;
+      guardedWrite(root, target, content);
+      written += 1;
     }
     return written;
   };
 
-  const actions = [];
-  const targets = [
-    ...(config.tools.claude ? [join(root, '.claude', 'skills')] : []),
-    ...(config.tools.gemini ? [join(root, '.gemini', 'skills')] : []),
-  ];
-  for (const dir of targets) {
+  for (const directory of skillDirectories(root, config)) {
     let written = 0;
-    for (const name of skills) written += copyTree(join(source, name), join(dir, name));
+    for (const name of skills) {
+      const from = join(source, name);
+      const to = join(root, ...directory.split('/'), name);
+      // Another skill under the same name. Its folder is left alone entirely:
+      // half of ours inside it would be worse than none.
+      const path = `${directory}/${name}/SKILL.md`;
+      const current = existsSync(join(to, 'SKILL.md')) ? readFileSync(join(to, 'SKILL.md')) : null;
+      if (current !== null && Buffer.compare(current, readFileSync(join(from, 'SKILL.md'))) !== 0 && !isOurCopy(copies, path, current)) {
+        actions.push({ item: `${directory}/${name}/`, action: KEPT });
+        continue;
+      }
+      written += copyTree(from, to, `${directory}/${name}`);
+    }
     actions.push({
-      item: `${dir.slice(root.length + 1)}/ (${skills.length} skills)`,
+      item: `${directory}/ (${skills.length} skills)`,
       action: written === 0 ? 'unchanged' : 'wired',
     });
   }
+  saveCopies(root, copies);
   return actions;
 }
-
 
 /**
  * The shipped agent roles, parsed from their own definitions.
@@ -516,17 +669,10 @@ export function installOutputPaths(root, config) {
     ...listMarkdown(templatePaths.core).map((name) => join(root, '.plumbline', 'core', name)),
     ...listMarkdown(templatePaths.project).map((name) => join(root, '.plumbline', 'project', name)),
     join(root, '.plumbline', 'WORKFLOW.md'),
+    join(root, ...COPIES_FILE.split('/')),
   ];
-  const commands = listMarkdown(templatePaths.commands);
-  const commandTargets = [
-    ['.plumbline/commands', true, (name) => name],
-    ['.claude/commands', config.tools.claude, (name) => name],
-    ['.cursor/commands', config.tools.cursor, (name) => name],
-    ['.codex/prompts', config.tools.codex, (name) => name],
-    ['.gemini/commands', config.tools.gemini, (name) => name.replace(/\.md$/, '.toml')],
-  ];
-  for (const [directory, enabled, nameOf] of commandTargets) {
-    if (enabled) for (const name of commands) files.push(join(root, directory, nameOf(name)));
+  for (const directory of skillDirectories(root, config)) {
+    for (const { name } of workflowSkills()) files.push(join(root, ...directory.split('/'), name, 'SKILL.md'));
   }
   const agents = listMarkdown(templatePaths.agents);
   const spawnable = agents.filter((name) => !/^surface:\s*neutral\s*$/m.test(readTemplate(join(templatePaths.agents, name))));

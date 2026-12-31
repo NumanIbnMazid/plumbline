@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync, writeFileSync } from 'node:fs';
+import { boundedLog, rotateLog } from './bounded-log.mjs';
 import { join } from 'node:path';
 import { appendBudget, appendJournal, findRun, setRunMode, stamp, writeAttention } from './runs.mjs';
 import { claimDriver, releaseDriver, touchDriver } from './driver.mjs';
@@ -200,9 +201,14 @@ export async function watch(
     return 0;
   }
   if (first.attention.some((entry) => entry.level === 'A2')) {
-    throw new Error(
-      'run is stopped for owner attention (A2). Resolve ATTENTION.md before relaunching.',
-    );
+    throw waitingForOwner('run is stopped for owner attention (A2). Resolve ATTENTION.md before relaunching.');
+  }
+  // Attempts and hours are counted per launch, so starting again would step
+  // over the ceiling the owner was just asked about. The open question is the
+  // durable record that it was reached.
+  const ceiling = first.attention.find(isCeilingEntry);
+  if (ceiling) {
+    throw waitingForOwner(`run is waiting for the owner: ${ceiling.question} Answer it ("plumb inbox" shows the id), then relaunch.`);
   }
 
   // Take the lock before anything else: a second supervisor that gets as far as
@@ -249,9 +255,10 @@ export async function watch(
   try {
     const outFile = join(first.dir, 'agent-output.log');
     const logFile = join(first.dir, 'watchdog.log');
+    const writeWatchLog = boundedLog(logFile);
     const record = (line) => {
       const entry = `${stamp(now())} ${line}`;
-      appendFileSync(logFile, `${entry}\n`);
+      writeWatchLog(Buffer.from(`${entry}\n`));
       log(entry);
     };
 
@@ -295,8 +302,9 @@ export async function watch(
             level: 'A1',
             question: `Run ${runId} reached its ${maxDays}-day horizon — extend it?`,
             why: 'The supervisor stops at the configured horizon so an unattended run cannot drift forever.',
-            recommendation: 'Review the checkpoint, then relaunch to continue or close the run out.',
+            recommendation: 'Review the checkpoint, then answer this and relaunch, or close the run out.',
             needed: 'Extend the horizon, or call the run finished.',
+            ...CEILING_ENTRY,
             parked: 'This run.',
             continuing: 'Nothing in this supervisor.',
           },
@@ -329,8 +337,9 @@ export async function watch(
           level: 'A1',
           question: `Run ${runId} reached its ${hit.what} — raise it or call the run finished?`,
           why: `The run stopped at a ceiling you set (${hit.detail}), not at a failure.`,
-          recommendation: 'Review the checkpoint, then raise the ceiling in plumbline.config.json or close the run out.',
+          recommendation: 'Review the checkpoint, then raise the ceiling in plumbline.config.json, answer this, and relaunch. Or close the run out.',
           needed: 'A new ceiling, or a decision to stop.',
+          ...CEILING_ENTRY,
           parked: 'This run.',
           continuing: 'Nothing in this supervisor.',
         },
@@ -673,6 +682,35 @@ export async function watch(
   }
 }
 
+/** Marks the question the supervisor asks when it reaches a limit you set. */
+const CEILING_ENTRY = { raisedBy: 'watchdog', raisedVia: 'ceiling' };
+const isCeilingEntry = (entry) => entry.raisedBy === CEILING_ENTRY.raisedBy && entry.raisedVia === CEILING_ENTRY.raisedVia;
+
+function waitingForOwner(message) {
+  const error = new Error(message);
+  error.code = 'PLUMBLINE_WAITING_FOR_OWNER';
+  return error;
+}
+
+/**
+ * What a service manager should hear.
+ *
+ * It restarts whatever fails, so a run that stopped on purpose must not look
+ * like a failure: that restarted it a minute later, past its ceiling, with
+ * another question and another notification. Every code `watch` returns is a
+ * decision to stop. Only a crash or a lock held elsewhere is worth a retry.
+ */
+export async function watchAsService(paths, config, runId, command, options = {}) {
+  rotateLog(join(findRun(paths, runId).dir, 'service.log'));
+  try {
+    // Everything it would print is in watchdog.log and agent-output.log already.
+    await watch(paths, config, runId, command, { ...options, mirror: false, log: () => {} });
+  } catch (error) {
+    if (error.code !== 'PLUMBLINE_WAITING_FOR_OWNER') throw error;
+  }
+  return 0;
+}
+
 /** Enough of the run's state to tell whether an attempt changed anything. */
 function snapshot(paths, run) {
   let head = null;
@@ -778,9 +816,10 @@ function launch(
     // through a decoder that holds a multibyte character split across two
     // chunks instead of corrupting it.
     const tailDecoder = new StringDecoder('utf8');
+    const writeLog = boundedLog(outFile);
     const capture = (chunk) => {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-      appendFileSync(outFile, bytes);
+      writeLog(bytes);
       // Tee, don't swallow: the terminal keeps the agent's live stream at the
       // tool's own fidelity while the log keeps the durable copy.
       if (mirror) {

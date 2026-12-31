@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { projectHome, waitingItems, withoutRepeats } from './inbox.mjs';
 import { listRuns } from './runs.mjs';
 import { cliCommand } from './bridges.mjs';
 import { commandNames, ruleObligation, ruleSurface, shippedObligation } from './rules.mjs';
@@ -101,6 +102,35 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
     lines.push('    cut resumes by itself.');
   }
 
+  if (config.questions === 'ask') {
+    lines.push('  - This owner wants to be asked before a choice that changes the result.');
+  } else {
+    lines.push('  - Work on your own: make the sensible choice, record it, keep going.');
+    lines.push('    Ask only before spending money, publishing or sending, deleting for');
+    lines.push('    good, or weakening security, or for a step only the owner can do.');
+  }
+  lines.push(`  - What the owner must do or decide goes through "${cli} ask", and is`);
+  lines.push('    repeated at the end of your reply under "Waiting on you". The owner');
+  lines.push('    does not read run files: a note in a checkpoint was never asked.');
+
+  const waiting = withoutRepeats(waitingItems(paths.root));
+  const asked = new Set();
+  if (waiting.length > 0) {
+    const root = projectHome(paths.root);
+    const here = waiting.filter((item) => item.root === root);
+    lines.push('');
+    lines.push('WAITING ON THE OWNER: tell them in your first reply, in plain words:');
+    for (const item of here.slice(0, 5)) {
+      lines.push(`  - ${item.id}: ${item.question} Needed: ${item.needed}`);
+      for (const { entryId } of item.copies) asked.add(`${item.runId}/${entryId}`);
+    }
+    if (here.length > 5) lines.push(`  - and ${here.length - 5} more here`);
+    // Only how many: another project's name can be private too.
+    if (waiting.length > here.length) lines.push(`  - ${waiting.length - here.length} in other projects, which the owner sees with "${cli} inbox"`);
+    lines.push(`  "${cli} inbox --project" lists this project's. When the owner answers in chat,`);
+    lines.push(`  record their own words: ${cli} answer <id> "<answer>" --via chat`);
+  }
+
   const runs = existsSync(paths.runs) ? listRuns(paths) : [];
   const open = openRuns(runs);
   if (open.length > 0) {
@@ -115,7 +145,8 @@ export function sessionDigest(paths, config, { home = '.plumbline' } = {}) {
       // An A0 is a note the run left behind, not a question. The digest is paid
       // for at every session start, so it carries what needs an answer.
       for (const item of run.attention.filter((entry) => entry.level !== 'A0')) {
-        lines.push(`      [${item.level}] AWAITING OWNER: ${item.question}`);
+        const shown = asked.has(`${run.runId}/${item.entryId}`);
+        lines.push(`      [${item.level}] AWAITING OWNER: ${shown ? 'listed above' : item.question}`);
       }
     }
   }

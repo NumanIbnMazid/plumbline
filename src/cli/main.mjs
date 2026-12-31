@@ -19,6 +19,7 @@ import {
   appendSpend,
   appendVerification,
   createRun,
+  decisionKey,
   findRun,
   listRuns,
   liveAgents,
@@ -53,12 +54,14 @@ import {
   unitsOverlap,
   waves,
 } from '../lib/plan.mjs';
-import { watch } from '../lib/watchdog.mjs';
+import { watch, watchAsService } from '../lib/watchdog.mjs';
 import { installService, listServices, uninstallService } from '../lib/service.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { stopGuard } from '../lib/guard.mjs';
 import { taskCompletedGuard, teammateIdleGuard } from '../lib/hooks.mjs';
 import { selfUpdate, updateStatus } from '../lib/selfupdate.mjs';
+import { findWaiting, inboxId, looseNotes, projectHome, shortId, waitingItems, withoutRepeats } from '../lib/inbox.mjs';
+import { DEFAULT_LOG_DAYS, formatBytes, prunable, prune } from '../lib/prune.mjs';
 import { forgetProject, listProjects, pruneProjects, registryPath } from '../lib/registry.mjs';
 import {
   MAX_TELEMETRY_INPUT_BYTES,
@@ -78,6 +81,13 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
   plumb check [--gates]      verify the governance surface; --gates also runs them
   plumb doctor               diagnose the environment and tool wiring
   plumb status               show runs, budgets, and anything awaiting the owner
+  plumb inbox [--project]    everything waiting on you, in every project
+                             (--project limits it to this one)
+  plumb answer <id> "..."    answer one item from the inbox, from any folder
+  plumb ask "question" --why "..." --needed "..." [--recommend "..."]
+            [--alternatives "..."] [--stop] [--run ID]
+                             put something in the owner's inbox and notify them;
+                             --stop also stops the run
   plumb run new <slug> --goal "..." [--ticket ID] [--mode M0|M1|M2]
                              default M0 (attended); "plumb watch" promotes to M2
   plumb run show <runId>
@@ -153,11 +163,17 @@ const HELP = `plumbline ${packageVersion()} — governance harness for autonomou
                              which publishes machine-local paths to everyone
                              who clones it; it needs a person, so it refuses
                              --yes. Neither flag is for an agent to reach for
-  plumb upgrade              refresh the managed layer, keep your project layer
+  plumb prune [--days N] [--dry-run]
+                             delete raw output logs of finished runs older than
+                             N days (14). Evidence is never touched
+  plumb upgrade [--dry-run]  refresh the managed layer, keep your project layer
   plumb version
 
 Read the rules it installs: ${HOME_DIR}/core/ and ${HOME_DIR}/project/
 Docs: https://github.com/NumanIbnMazid/plumbline`;
+
+/** Commands that can show their plan without acting on it. */
+const HAS_PREVIEW = new Set(['init', 'wire', 'prune', 'upgrade', 'service']);
 
 export async function main(argv) {
   const [command, ...rest] = argv;
@@ -168,6 +184,15 @@ export async function main(argv) {
   if (command === 'version' || command === '--version' || command === '-v') {
     out(packageVersion());
     return 0;
+  }
+
+  // An ignored --dry-run is worse than none: the person thinks nothing happened.
+  // Everything after "--" belongs to the command Plumbline launches.
+  const own = rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest;
+  const previews = HAS_PREVIEW.has(command) && (command !== 'service' || own[0] === 'install');
+  if (own.includes('--dry-run') && !previews) {
+    err(`"plumb ${command}" has no preview, so --dry-run was refused and nothing was done.`);
+    return 1;
   }
 
   const { root } = findProjectRoot();
@@ -215,6 +240,12 @@ export async function main(argv) {
       return cmdOrchestration(paths, rest);
     case 'rotate':
       return cmdRotate(paths, rest);
+    case 'ask':
+      return cmdAsk(paths, rest);
+    case 'inbox':
+      return cmdInbox(root, rest);
+    case 'answer':
+      return cmdAnswer(root, rest);
     case 'authority':
       return cmdAuthority(paths, rest);
     case 'event':
@@ -235,8 +266,10 @@ export async function main(argv) {
       return cmdDash(paths, config, rest);
     case 'wire':
       return cmdWire(root, config, rest);
+    case 'prune':
+      return cmdPrune(paths, rest);
     case 'upgrade':
-      return cmdUpgrade(root);
+      return cmdUpgrade(root, rest);
     case 'update':
       return cmdUpdate(root, rest);
     case 'projects':
@@ -369,6 +402,27 @@ function confirm(prompt) {
   return /^y(es)?$/i.test(buffer.slice(0, bytes).toString('utf8').trim());
 }
 
+function cmdPrune(paths, rest) {
+  let days = DEFAULT_LOG_DAYS;
+  for (let i = 0; i < rest.length; i += 1) {
+    if (rest[i] === '--dry-run') continue;
+    if (rest[i] === '--days' && /^\d+$/.test(rest[i + 1] ?? '')) {
+      days = Number(rest[i + 1]);
+      i += 1;
+      continue;
+    }
+    err('usage: plumb prune [--days N] [--dry-run]');
+    return 1;
+  }
+  const dryRun = rest.includes('--dry-run');
+  const entries = dryRun ? prunable(paths, { days }) : prune(paths, { days });
+  for (const entry of entries) out(`  ${formatBytes(entry.bytes).padStart(9)}  ${entry.runId}/${entry.name}`);
+  const total = formatBytes(entries.reduce((sum, entry) => sum + entry.bytes, 0));
+  if (entries.length === 0) out(`Nothing to prune: no finished run has logs older than ${days} day(s).`);
+  else out(dryRun ? `Would free ${total}. Nothing was deleted.` : `Freed ${total}. Checkpoints, journals, and other evidence were kept.`);
+  return 0;
+}
+
 function cmdInit(root, rest) {
   const force = rest.includes('--force');
   if (force && rest.includes('--yes')) {
@@ -409,6 +463,11 @@ function cmdInit(root, rest) {
   out(`  1. Put this project's own policy in ${HOME_DIR}/project/ — it is yours and upgrades never touch it.`);
   out('  2. Add verification gates to plumbline.config.json so "done" can be proven.');
   out('  3. Run "plumb check" and then "plumb dash".');
+  if (result.actions.some((entry) => /manual refresh required/.test(entry.action))) {
+    out('');
+    out('Your existing tool settings were left alone, and their hooks are out of date.');
+    out('Run "plumb wire" to refresh them. It shows each change and asks first.');
+  }
   const commands = commandNames();
   if (commands.length > 0) {
     out('');
@@ -451,6 +510,9 @@ function cmdContext(paths, config, rest = []) {
   throw new Error('usage: plumb context [--format gemini-hook|codex-hook|cursor-hook]');
 }
 
+/** How often the guard may send Cursor back to work in one conversation. */
+const CURSOR_FOLLOWUPS = 3;
+
 /**
  * Exit 2 is the contract: Claude Code treats it as "block, and give the agent
  * this text". Any other outcome — guard off, nothing wrong, an unexpected
@@ -469,14 +531,29 @@ function cmdGuard(paths, config, rest) {
     // and a started unit with nothing written down.
     'teammate-idle': () => teammateIdleGuard(paths, config, { agent: flag(rest, '--agent') ?? '' }),
   };
+  const forCursor = flag(rest, '--format') === 'cursor-hook';
   if (!guards[which]) throw new Error(`usage: plumb guard <${Object.keys(guards).join('|')}>`);
   let verdict;
+  try {
+    // The tool is already continuing because this guard said so. Asking again
+    // about something the agent could not resolve would trap it in a loop.
+    const event = process.stdin.isTTY ? {} : JSON.parse(readStdin() || '{}');
+    // Cursor counts follow-ups over the whole conversation, not per stop, so
+    // giving up at the first one would switch the guard off for the rest of it.
+    if (event?.stop_hook_active === true || event?.loop_count >= CURSOR_FOLLOWUPS) return 0;
+  } catch {
+    // No readable event is not a reason to skip the check.
+  }
   try {
     verdict = guards[which]();
   } catch {
     return 0;
   }
   if (!verdict.block) return 0;
+  if (forCursor) {
+    out(JSON.stringify({ followup_message: verdict.message }));
+    return 0;
+  }
   err(verdict.message);
   return 2;
 }
@@ -600,7 +677,7 @@ function cmdRun(paths, config, rest) {
       slug,
       goal: flag(args, '--goal') ?? '',
       ticket: flag(args, '--ticket') ?? '',
-      mode: flag(args, '--mode') ?? 'M2',
+      mode: flag(args, '--mode'),
       ceilings: { ...config.budgets, windDownPct: config.budgets.windDownPct },
     });
     out(`Created run ${created.runId}`);
@@ -1124,15 +1201,16 @@ function cmdRotate(paths, rest) {
  */
 function cmdAuthority(paths, rest) {
   const [sub, ...args] = rest;
-  const run = resolveRun(paths, flag(rest, '--run'));
 
   if (sub === 'answer') {
+    const { values } = strictArgs(args, { values: ['--run', '--question', '--answer', '--by', '--via'] });
+    const run = resolveRun(paths, values['--run']);
     try {
       const result = answerAttention(run.dir, {
-        question: flag(args, '--question'),
-        answer: flag(args, '--answer'),
-        by: flag(args, '--by') ?? 'owner',
-        via: flag(args, '--via') ?? 'cli',
+        question: values['--question'],
+        answer: values['--answer'],
+        by: values['--by'] ?? 'owner',
+        via: values['--via'] ?? 'cli',
       });
       out(`Answered: ${result.question}`);
       out(`  ${result.answer}`);
@@ -1144,7 +1222,9 @@ function cmdAuthority(paths, rest) {
   }
 
   if (sub === 'check') {
-    const verdict = authorityCheck(run.dir, flag(args, '--claim'));
+    const { values } = strictArgs(args, { values: ['--run', '--claim'] });
+    const run = resolveRun(paths, values['--run']);
+    const verdict = authorityCheck(run.dir, values['--claim']);
     if (verdict.matched) {
       out(`Authorized: ${verdict.entry.question}`);
       out(`  answered "${verdict.entry.answer}" by ${verdict.entry.by} via ${verdict.entry.via} at ${verdict.entry.at}`);
@@ -1153,10 +1233,12 @@ function cmdAuthority(paths, rest) {
     err(`NOT authorized — ${verdict.why}`);
     if (verdict.answered?.length) {
       err('Answered entries in this run:');
-      for (const entry of verdict.answered) err(`  ${entry.question}`);
+      for (const entry of verdict.answered) err(`  ${entry.question} — "${entry.answer}"`);
     }
     return 1;
   }
+
+  const run = resolveRun(paths, flag(rest, '--run'));
 
   const answered = answeredEntries(run.dir);
   if (answered.length === 0) {
@@ -1739,6 +1821,112 @@ function cmdStatusLine(paths, config, rest) {
   return 0;
 }
 
+/**
+ * Put something in front of the owner.
+ *
+ * One command rather than a file format to remember: agents that were asked to
+ * hand-write `ATTENTION.md` wrote a line in the checkpoint instead, and nobody
+ * ever saw it.
+ */
+function cmdAsk(paths, rest) {
+  const { words, values, switches } = strictArgs(rest, {
+    values: ['--why', '--needed', '--recommend', '--alternatives', '--parked', '--continuing', '--run'],
+    switches: ['--stop'],
+    words: 1,
+  });
+  const question = words[0];
+  const needed = values['--needed'];
+  const why = values['--why'];
+  if (!question || !needed || !why) {
+    throw new Error('usage: plumb ask "question" --why "what it affects" --needed "what the owner must do" [--recommend "..."] [--stop]');
+  }
+  const requested = values['--run'];
+  const runs = listRuns(paths);
+  // What is left for the owner often turns up as a run closes, so with nothing
+  // open the latest run carries it.
+  const unfinished = runs.filter((entry) => entry.state !== 'complete');
+  const moving = unfinished.filter((entry) => entry.state === 'active' || entry.state === 'parked');
+  const candidates = [moving, unfinished, runs.slice(0, 1)].find((list) => list.length > 0) ?? [];
+  if (!requested && candidates.length > 1) {
+    throw new Error(`more than one run is open; name it with --run <runId>: ${candidates.map((entry) => entry.runId).join(', ')}`);
+  }
+  const run = !requested && candidates.length === 1 ? candidates[0] : resolveRun(paths, requested);
+  const level = switches.has('--stop') ? 'A2' : 'A1';
+  const asked = {
+    question,
+    why,
+    needed,
+    recommendation: values['--recommend'] ?? '',
+    alternatives: values['--alternatives'] ?? '',
+  };
+  const idOf = (entry) => shortId(inboxId(projectHome(paths.root), run.runId, entry.entryId));
+  // Asking again changes nothing, unless it now has to stop the run. It is only
+  // "again" when all of it is the same: "Publish?" for staging and "Publish?"
+  // for production are two decisions, and one yes must not cover both.
+  const same = run.attention.find((entry) => entry.level >= level && decisionKey(entry) === decisionKey(asked));
+  if (same) {
+    out(`Already waiting on the owner (${idOf(same)}): ${same.question}`);
+    return 0;
+  }
+  const { notified } = writeAttention(run.dir, {
+    level,
+    ...asked,
+    parked: level === 'A2' ? 'This run.' : values['--parked'] ?? '',
+    continuing: level === 'A2' ? 'Nothing in this run.' : values['--continuing'] ?? 'Everything else.',
+  });
+  appendEvent(run.dir, { verb: 'attention', object: level, detail: question });
+  const entry = findRun(paths, run.runId).attention.findLast((item) => decisionKey(item) === decisionKey(asked));
+  out(`In the owner's inbox as ${idOf(entry)}${notified ? ', and a notification was shown' : ' (no notification was shown)'}. Run: ${run.runId}`);
+  out('Say it in your reply too, under "Waiting on you".');
+  if (level === 'A2') out('This run is stopped. Do nothing further in it until the owner answers.');
+  return 0;
+}
+
+function cmdInbox(root, rest) {
+  const onlyHere = strictArgs(rest, { switches: ['--project'] }).switches.has('--project');
+  const items = withoutRepeats(waitingItems(root, { onlyHere }));
+  out(items.length === 0 ? 'Nothing is waiting on you.' : `${items.length} waiting on you:`);
+  for (const item of items) {
+    out('');
+    out(`  ${item.id}  ${item.project}${item.level === 'A2' ? '  STOPPED until you answer' : ''}`);
+    out(`    ${item.question}`);
+    if (item.why) out(`    Why: ${item.why}`);
+    if (item.recommendation) out(`    Suggested: ${item.recommendation}`);
+    if (item.needed) out(`    Needed from you: ${item.needed}`);
+  }
+  if (items.length > 0) {
+    out('');
+    out('Answer with: plumb answer <id> "your answer"   or just tell the agent in chat.');
+  }
+  const notes = looseNotes(root, { onlyHere });
+  if (notes.length > 0) {
+    out('');
+    out('Notes in recent checkpoints that may be for you (found by wording, so some may be old):');
+    for (const note of notes.slice(0, 12)) out(`  ${note.project} / ${note.runId}: ${note.text}`);
+    if (notes.length > 12) out(`  ... and ${notes.length - 12} more`);
+  }
+  return 0;
+}
+
+function cmdAnswer(root, rest) {
+  const { words, values } = strictArgs(rest, { values: ['--answer', '--via'], words: Infinity });
+  const [id, ...spoken] = words;
+  const item = findWaiting(root, id);
+  if (values['--answer'] !== undefined) spoken.unshift(values['--answer']);
+  // Without quotes only the first word would be recorded, which can turn "Yes
+  // but only on staging" into "Yes".
+  if (spoken.length > 1) throw new Error(`nothing was recorded: put the whole answer in quotes, as in plumb answer ${item.id} "${spoken.join(' ')}"`);
+  const [answer] = spoken;
+  const via = values['--via'] ?? 'cli';
+  // Every copy: a run in another worktree, or the same decision raised again
+  // more urgently, stays stopped until its own file holds the answer.
+  for (const { dir, entryId, rawQuestion } of item.copies) answerAttention(dir, { entryId, question: rawQuestion, answer, via });
+  for (const dir of new Set(item.copies.map((copy) => copy.dir))) appendJournal(dir, `owner answered: ${item.question} — ${answer}`);
+  out(`Answered in ${item.project}: ${item.question}`);
+  out('The agent reads it the next time it works on that run.');
+  return 0;
+}
+
 function widthFlag(rest) {
   const index = rest.indexOf('--width');
   if (index === -1) return null;
@@ -1749,10 +1937,12 @@ function widthFlag(rest) {
 /**
  * A status line is drawn into a terminal we cannot measure: the hook's stdout is
  * a pipe, so `process.stdout.columns` is undefined exactly when it is needed.
- * The documented floor is the honest default.
+ * Claude Code passes the width in COLUMNS; the documented floor is the fallback.
  */
 function terminalWidth() {
-  return process.stdout.columns > 0 ? process.stdout.columns : DEFAULT_WIDTH;
+  if (process.stdout.columns > 0) return process.stdout.columns;
+  const passed = Number(process.env.COLUMNS);
+  return Number.isInteger(passed) && passed > 0 ? passed : DEFAULT_WIDTH;
 }
 
 function readStdin() {
@@ -1770,10 +1960,11 @@ async function cmdWatch(paths, config, rest) {
   }
   const runId = rest.slice(0, separator).find((arg) => !arg.startsWith('--'));
   if (!runId) throw new Error('name the run to resume: plumb watch <runId> -- <agent command...>');
-  return watch(paths, config, runId, rest.slice(separator + 1), {
+  const start = rest.slice(0, separator).includes('--service') ? watchAsService : watch;
+  return start(paths, config, runId, rest.slice(separator + 1), {
     takeoverLock: rest.slice(0, separator).includes('--takeover'),
     // The agent's stream mirrors to this terminal by default; --quiet keeps
-    // only the supervisor lines (a service unit logs to a file anyway).
+    // only the supervisor lines. A service unit passes --service instead.
     mirror: !rest.slice(0, separator).includes('--quiet'),
   });
 }
@@ -1798,9 +1989,10 @@ function cmdService(paths, config, rest) {
     }
     out(`Installed ${result.kind} service ${result.label}`);
     out(`  unit: ${result.file}`);
-    out(`  logs: ${paths.runs}/${runId}/service.log`);
+    out(`  logs: ${paths.runs}/${runId}/watchdog.log, and service.log if it cannot start`);
     out('');
-    out('The supervisor now starts at login and restarts if it stops unexpectedly.');
+    out('The supervisor now starts at login and restarts if it crashes. When it stops for you,');
+    out('it stays stopped: answer it, then run this command again.');
     out(`Stop it with: plumb service uninstall ${runId}`);
     return 0;
   }
@@ -1978,7 +2170,18 @@ function cmdProjects(rest) {
   return 0;
 }
 
-function cmdUpgrade(root) {
+function cmdUpgrade(root, rest = []) {
+  if (rest.includes('--dry-run')) {
+    if (!existsSync(projectPaths(root).config)) throw new Error('nothing to upgrade here — run "plumb init" first');
+    const planned = planInstall(root).actions.filter((entry) => !['unchanged', 'reuse', 'kept (yours)'].includes(entry.action));
+    out(`Plumbline ${packageVersion()} would refresh ${root}`);
+    out('');
+    for (const entry of planned) out(`  ${entry.action.padEnd(18)} ${entry.item}`);
+    if (planned.length === 0) out('  already current');
+    out('');
+    out('Nothing was written. Run "plumb upgrade" to apply.');
+    return 0;
+  }
   const result = upgrade(root);
   out(`Plumbline ${result.from} -> ${result.to}`);
   out('');
@@ -1992,6 +2195,35 @@ function cmdUpgrade(root) {
   out(`Your ${HOME_DIR}/project/ rules and plumbline.config.json were not touched.`);
   out('Run "plumb check" to confirm the surface is intact.');
   return 0;
+}
+
+/**
+ * Arguments that carry somebody's words, read without dropping any.
+ *
+ * `flag` ignores what it doesn't know. That is harmless for a width, but here
+ * it turned `Yes --staging-only` into "Yes" and `--answer Never publish` into
+ * "publish". Anything not understood is refused, so nothing is recorded.
+ */
+function strictArgs(args, { values: valued = [], switches: known = [], words: limit = 0 } = {}) {
+  const values = {};
+  const switches = new Set();
+  const words = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (known.includes(arg)) switches.add(arg);
+    else if (valued.includes(arg)) {
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith('--')) throw new Error(`nothing was recorded: ${arg} needs a value`);
+      if (arg in values) throw new Error(`nothing was recorded: ${arg} was given twice`);
+      values[arg] = value;
+      i += 1;
+    } else if (arg.startsWith('--')) throw new Error(`nothing was recorded: unknown option ${arg}. Put text that belongs together in quotes.`);
+    else words.push(arg);
+  }
+  if (words.length > limit) {
+    throw new Error(`nothing was recorded: "${words[limit]}" stands on its own. Put text that belongs together in quotes.`);
+  }
+  return { values, switches, words };
 }
 
 function flag(args, name) {

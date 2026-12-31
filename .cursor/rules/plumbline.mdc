@@ -22,8 +22,8 @@ Print the current session digest at any time:
 plumb context
 ```
 
-Workflow prompts live in `.plumbline/commands/`. If this tool has slash
-commands they are already installed for it; if not, read the matching file
+The workflow lives in `.agents/skills/plumb-*/SKILL.md`. If this tool has
+skills they are already installed for it; if not, read the matching file
 and follow it. `plumb-run` starts governed work, `plumb-resume` continues an
 unfinished run, `plumb-check` verifies, `plumb-attention` escalates,
 `plumb-done` closes a run out, `plumb-status` reports.

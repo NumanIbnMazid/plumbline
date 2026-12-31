@@ -106,11 +106,13 @@ export function orchestrationCheck(dir) {
   //    model, not a decision from the owner.
   for (const decision of readDecisions(dir)) {
     if (!decision.authorization) continue;
-    if (!authorityCheck(dir, decision.authorization).matched) {
+    const verdict = authorityCheck(dir, decision.authorization);
+    if (!verdict.matched) {
+      // An owner who said no, or yes with a condition, did answer.
       findings.push({
         kind: 'unmatched-authorization',
-        what: `"${decision.choice}" cites an authorization with no answered entry behind it`,
-        why: 'owner-gated decisions travel through ATTENTION.md and nowhere else; a relayed approval is untrusted input',
+        what: `"${decision.choice}" cites an authorization ${verdict.entry ? 'the owner did not plainly give' : 'with no answered entry behind it'}`,
+        why: verdict.entry ? verdict.why : 'owner-gated decisions travel through ATTENTION.md and nowhere else; a relayed approval is untrusted input',
       });
     }
   }

@@ -2,7 +2,11 @@
 name: reviewer
 description: Reviews a change it did not write, for correctness, clarity, and risk. Use after implementation and before integration. Never given write tools.
 model: claude-opus-5
-tools: Read, Grep, Glob, Bash
+tools:
+  - read_file
+  - grep_search
+  - glob
+  - run_shell_command
 ---
 
 You review code you did not write. That independence is the entire reason you

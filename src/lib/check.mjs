@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,10 +8,24 @@ import { listRuns } from './runs.mjs';
 import { supervisionGap } from './modes.mjs';
 import { overPermissiveOwnedFiles } from './private-state.mjs';
 import { OWNED, looksManaged } from './protected.mjs';
+import { switchedOffHooks, planWire } from './wire.mjs';
 import { stashRisk } from './worktree.mjs';
 import { HOME_DIR } from './paths.mjs';
 
 const run = promisify(execFile);
+
+/** Hooks of ours that `plumb wire` would take away. */
+function leftOnHooks(root, config) {
+  try {
+    return planWire(root, config).plans
+      .filter((plan) => plan.changed && !plan.block && !plan.blocked)
+      .map((plan) => ({ relativePath: plan.relativePath, events: switchedOffHooks(plan) }))
+      .filter((plan) => plan.events.length > 0);
+  } catch {
+    // Wiring that cannot be planned is reported by the checks around this one.
+    return [];
+  }
+}
 
 /**
  * Integrity check for the governance surface itself.
@@ -152,8 +166,32 @@ export function checkInstall(paths, config) {
     // executes on every session whether or not our own wiring is healthy.
     // Naming it is the point: a command in committed settings is repository
     // content, and repository content is not authority.
+    const replaced = new Set();
     for (const [tool, state] of [['Claude Code', health.claude], ['Gemini', health.gemini], ['Codex', health.codex], ['Cursor', health.cursor]]) {
+      if (state.copies > 1) {
+        findings.push({
+          level: 'warn',
+          what: `${tool}: the digest hook is wired ${state.copies} times, so every session loads the same text ${state.copies} times`,
+          fix: `run "plumb wire" to leave one`,
+        });
+      }
       for (const entry of state.foreignElsewhere ?? []) {
+        // Plumbline's own past, not a stranger's command. Calling it foreign
+        // told the owner to investigate a hook this tool wrote.
+        if (entry.leftover) {
+          replaced.add(state);
+          findings.push({
+            level: 'warn',
+            what: entry.missing
+              ? `${tool}: the hook in ${entry.file} cannot run, because ${entry.missing} no longer exists`
+              : `${tool}: ${entry.file} still has a hook from an earlier Plumbline installation`,
+            // Wiring writes only this machine's settings, never the shared file.
+            fix: entry.file === '.claude/settings.json'
+              ? `delete that hook from ${entry.file} by hand; Plumbline never edits the shared file. Then run "plumb wire"`
+              : 'run "plumb init", then "plumb wire" to replace it',
+          });
+          continue;
+        }
         // `injectedFile`, not `file`. The field was misnamed here, so this
         // suppression never fired and one owner-written hook produced two
         // warnings every run: "a hook Plumbline did not write also runs" and
@@ -172,19 +210,26 @@ export function checkInstall(paths, config) {
         });
       }
     }
-    if (config.tools.claude && !health.claude.healthy) {
+    for (const { relativePath, events } of leftOnHooks(paths.root, config)) {
+      findings.push({
+        level: 'warn',
+        what: `${relativePath} still runs Plumbline's ${events.join(' and ')} hook, which is switched off in plumbline.config.json`,
+        fix: 'run "plumb wire" to remove it',
+      });
+    }
+    if (config.tools.claude && !health.claude.healthy && !replaced.has(health.claude)) {
       findings.push(wiringFinding('Claude Code:', health.claude, {
         unwiredLabel: 'Claude Code',
         ungoverned: `Nothing in ${CLAUDE_SETTINGS_FILES.join(' or ')} injects it, so a session obeys the rules only if it chooses to read CLAUDE.md`,
       }));
     }
-    if (config.tools.gemini && !health.gemini.healthy) {
+    if (config.tools.gemini && !health.gemini.healthy && !replaced.has(health.gemini)) {
       findings.push(wiringFinding('Gemini:', health.gemini, {
         unwiredLabel: 'Gemini automatic injection is unavailable —',
         oursLabel: 'Gemini',
       }));
     }
-    if (config.tools.codex && !health.codex.healthy) {
+    if (config.tools.codex && !health.codex.healthy && !replaced.has(health.codex)) {
       findings.push(wiringFinding('Codex:', health.codex, {
         unwiredLabel: 'Codex automatic injection is unavailable —',
         oursLabel: 'Codex',
@@ -200,7 +245,7 @@ export function checkInstall(paths, config) {
         fix: 'open Codex in this repository and run "/hooks" to review and trust it — until then the digest arrives only through AGENTS.md',
       });
     }
-    if (config.tools.cursor && !health.cursor.healthy) {
+    if (config.tools.cursor && !health.cursor.healthy && !replaced.has(health.cursor)) {
       findings.push(wiringFinding('Cursor:', health.cursor, {
         unwiredLabel: 'Cursor automatic injection is unavailable —',
         oursLabel: 'Cursor',
@@ -262,8 +307,7 @@ export function checkInstall(paths, config) {
   // Run state tracked in git breaks anything that switches branches: `git add -A`
   // on a unit branch sweeps it in, and the next checkout conflicts with the
   // untracked copy. The queue hits this first, and the error blames the branch.
-  const ignoreFile = join(paths.root, '.gitignore');
-  if (existsSync(join(paths.root, '.git')) && (!existsSync(ignoreFile) || !readFileSync(ignoreFile, 'utf8').includes(`${HOME_DIR}/runs`))) {
+  if (existsSync(join(paths.root, '.git')) && !ignoresRuns(paths.root)) {
     findings.push({
       level: 'warn',
       what: `${HOME_DIR}/runs/ is not in .gitignore, so run state can be committed onto a branch`,
@@ -283,6 +327,14 @@ export function checkInstall(paths, config) {
   }
 
   return { findings, surface };
+}
+
+/** Asked of Git itself: .gitignore, the local exclude, and global rules all count. */
+function ignoresRuns(root) {
+  const result = spawnSync('git', ['check-ignore', '-q', '--no-index', '--', `${HOME_DIR}/runs/x`], {
+    cwd: root, shell: false, stdio: 'ignore',
+  });
+  return result.status === 0;
 }
 
 /**

@@ -228,10 +228,10 @@ active.
 
 ### If you prefer explicit commands
 
-Six workflow prompts are installed in each enabled tool's supported command
-format. A host with no command system uses the neutral files under
-`.plumbline/commands/`, which `AGENTS.md` tells the agent to read. The leading
-slash works only where the host recognizes native commands; elsewhere, make the
+Six workflow skills are installed in `.agents/skills/` (Codex, Cursor, Gemini,
+Antigravity) and `.claude/skills/` (Claude Code). For a host without skills,
+`AGENTS.md` tells the agent to read the files in `.agents/skills/`. The leading
+slash works only where the host turns skills into commands; elsewhere, make the
 same request in ordinary language or point the agent at the matching file.
 
 | Command | What it does |
@@ -378,9 +378,17 @@ PARKED: the export format work.
 CONTINUING: the fixture and test scaffolding, which both formats need.
 ```
 
-To release a stopped run, answer the question and resolve the entry, then
-relaunch. `plumb watch` refuses to relaunch while an A2 is open — that refusal
-is the protocol working.
+You don't have to look for these in run folders. A desktop notification tells
+you when one is opened, and one command lists them all:
+
+```bash
+plumb inbox                    # everything waiting on you, in every project
+plumb answer 3fa91c "DOCX"     # answer by the id shown there, from any folder
+```
+
+To release a stopped run, answer the question, then relaunch. `plumb watch`
+refuses to relaunch while an A2 is open, or while its question about a limit you
+set has no answer. That refusal is the protocol working.
 
 ---
 

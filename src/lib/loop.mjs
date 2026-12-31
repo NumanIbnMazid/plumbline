@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { boundedLog } from './bounded-log.mjs';
 import { join } from 'node:path';
 import { stamp } from './time.mjs';
 import { appendEvent } from './events.mjs';
@@ -84,9 +85,10 @@ export async function loop(paths, config, runId, command, options = {}) {
   assertSafeCommand(command);
   const persistence = persistenceOf(config);
   const logFile = join(findRun(paths, runId).dir, 'loop.log');
+  const writeLoopLog = boundedLog(logFile);
   const record = (line) => {
     const entry = `${stamp(now())} ${line}`;
-    appendFileSync(logFile, `${entry}\n`);
+    writeLoopLog(Buffer.from(`${entry}\n`));
     log(entry);
   };
 
@@ -188,11 +190,12 @@ function run1(command, cwd, { outFile = null, mirror = null } = {}) {
     let tail = '';
     // As in the watchdog: raw bytes out, decoded only for the tail.
     const tailDecoder = new StringDecoder('utf8');
+    const writeLog = outFile ? boundedLog(outFile) : null;
     const capture = (chunk) => {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-      if (outFile) {
+      if (writeLog) {
         try {
-          appendFileSync(outFile, bytes);
+          writeLog(bytes);
         } catch {
           // The log is evidence, not a lifeline.
         }

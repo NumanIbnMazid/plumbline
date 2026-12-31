@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { basename, join } from 'node:path';
 import {
   BEGIN,
@@ -44,8 +45,10 @@ import {
   installCore,
   installSkills,
   installOutputPaths,
+  skillDirectories,
   installProject,
   listMarkdown,
+  planRetiredCommands,
   readTemplate,
   readTemplateSet,
   ruleSurface,
@@ -100,6 +103,16 @@ function manifestDisposition(ownership, manifest) {
   return JSON.stringify(ownership.manifest) === JSON.stringify(manifest) ? 'unchanged' : 'updated';
 }
 
+function tracksRuns(root) {
+  try {
+    return execFileSync('git', ['ls-files', '--', `${HOME_DIR}/runs`], {
+      cwd: root, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() !== '';
+  } catch {
+    return false;
+  }
+}
+
 function planAutomaticWiring(root, { config, ownership, commandOptions = {}, layout = privateLayout(root) }) {
   const wiring = {
     claude: config.tools.claude
@@ -124,11 +137,13 @@ function planAutomaticWiring(root, { config, ownership, commandOptions = {}, lay
     ...(wiring.codex?.publish ? [CODEX_HOOKS_FILE] : []),
     ...(wiring.cursor?.publish ? [CURSOR_HOOKS_FILE] : []),
     // Persistent agent memory: model-authored notes about this project and the
-    // owner, written by roles that declare `memory: project`. It is local
+    // owner, written by any role of theirs that declares `memory: project`. It is local
     // evidence, never shared history — committing it would both leak private
     // context and turn a model's own notes into branch-controlled instructions
     // that later sessions read as guidance.
     ...(config.tools.claude ? ['.claude/agent-memory/'] : []),
+    // Run state, unless this project already chose to share its runs.
+    ...(tracksRuns(root) ? [] : [`${HOME_DIR}/runs/`]),
   ];
   return { wiring, excludes: planLocalExcludes(root, excludePaths), layout };
 }
@@ -358,6 +373,7 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
     geminiContext: commands.geminiContext,
     codexContext: commands.codexContext,
     cursorContext: commands.cursorContext,
+    cursorStop: commands.cursorStop,
     statusLine: commands.statusLine,
     telemetry: commands.telemetry,
     guards: commands.guards,
@@ -416,8 +432,15 @@ export function planInstall(root, { force = false, sourceRoot } = {}) {
   if (config.tools.cursor) actions.push(...automaticActionEntries(layout, { claude: null, gemini: null, cursor: wiring.cursor }, excludes));
   const commandNamesList = commandNames();
   if (commandNamesList.length > 0) {
-    if (config.tools.claude) actions.push({ item: `.claude/commands/ (${commandNamesList.length} files)`, action: 'would write (managed)' });
-    if (config.tools.cursor) actions.push({ item: `.cursor/commands/ (${commandNamesList.length} files)`, action: 'would write (managed)' });
+    for (const directory of skillDirectories(canonicalRoot, config)) {
+      actions.push({ item: `${directory}/ (${commandNamesList.length} workflow skills)`, action: 'would write (managed)' });
+    }
+    if (skillDirectories(canonicalRoot, config).length > 0) {
+      for (const { directory, remove, kept } of planRetiredCommands(canonicalRoot)) {
+        for (const name of remove) actions.push({ item: `${directory}/${name}`, action: 'would remove (now a skill)' });
+        for (const name of kept) actions.push({ item: `${directory}/${name}`, action: 'would keep (you changed it)' });
+      }
+    }
   }
   return {
     paths, config, actions, fresh,

@@ -86,6 +86,19 @@ created mode `0600`; durations over 30 days are counted as calls but not as
 timing evidence. Automatic capture requires both `tools.claude: true` and
 `telemetry.claude: "on"`.
 
+## Questions and notifications
+
+| Field | Values | What it does |
+|---|---|---|
+| `questions` | `decide` (default), `ask` | `decide`: the agent makes ordinary choices itself and records them. It asks only before spending money, reaching other people, doing something that can't be undone, or weakening security, or for a step only you can do. `ask`: it also checks with you before a choice that changes the result |
+| `notify` | `on` (default), `off` | shows a desktop notification on macOS and Linux when something waits on you |
+
+`plumb inbox` lists everything waiting on you in every project, and
+`plumb answer <id> "..."` answers it from any folder. Put the whole answer in
+quotes. Add `--project` to `plumb inbox` for this project only. On macOS the
+notification comes from Script Editor. If none appear, allow it under System Settings,
+Notifications.
+
 ## Problem messages you might see
 
 Every field is validated independently at read time. This is the exact vocabulary the validator uses, so a message in the session digest or `plumb check` output can be matched back to its cause:
@@ -103,6 +116,8 @@ Every field is validated independently at read time. This is the exact vocabular
 | `gate tests may not wrap a shell; pass the program directly` | `command[0]` is `sh`, `bash`, `zsh`, `fish`, `env`, or `eval` | that gate is dropped |
 | `tools.claude must be a boolean` | a `tools.*` value isn't `true`/`false` | that switch falls back to its default |
 | `telemetry.claude must be on or off; using off` | `telemetry.claude` is not the string `"on"` or `"off"` | telemetry stays off |
+| `questions must be decide or ask; using ask` | `questions` has another value | the agent asks, the stricter setting |
+| `notify must be on or off; using on` | `notify` has another value | falls back to `on` |
 | `dashboard port must be an integer 1024-65535; using 7317` | `dashboard.port` is out of range or not an integer | falls back to the default port |
 
 ## Fail-safe behavior on malformed config

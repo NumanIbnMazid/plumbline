@@ -17,6 +17,8 @@ import { checkpointStaleness, modePolicy } from './modes.mjs';
 import { describeLock } from './lock.mjs';
 import { inspectSafePath, readBoundFile, safeAppendFile } from './safe-fs.mjs';
 import { withRunControlFence } from './run-control.mjs';
+import { readConfig } from './config.mjs';
+import { desktopNotice } from './notify.mjs';
 
 // Re-exported so every existing caller keeps one import for run state, and so
 // the timestamp format cannot fork between the modules that write run files.
@@ -522,6 +524,16 @@ export function parseAttention(text) {
   return entries;
 }
 
+/**
+ * What an owner decides on when they answer: everything the entry asked them to
+ * weigh, not only its question. Two entries are the same decision when all of
+ * it is the same, whatever their level or time.
+ */
+export function decisionKey(entry) {
+  return JSON.stringify([entry.question, entry.why, entry.recommendation, entry.alternatives, entry.needed]
+    .map((value) => String(value ?? '').trim()));
+}
+
 export function writeAttention(dir, entry, { controlFence = null, fenceWaitMs = 1_000 } = {}) {
   const level = String(entry.level ?? '');
   if (!['A0', 'A1', 'A2'].includes(level)) throw new Error('attention level must be A0, A1, or A2');
@@ -551,6 +563,13 @@ export function writeAttention(dir, entry, { controlFence = null, fenceWaitMs = 
     { holder: controlFence, actor: 'attention-append', waitMs: fenceWaitMs },
     () => safeAppendFile(dir, join(dir, 'ATTENTION.md'), `\n${body}`),
   );
+  // Every path that needs the owner comes through here, so this is the one
+  // place that tells them. Not for a note, or for what they just did.
+  if (level === 'A0' || raisedBy === 'owner') return { notified: false };
+  const config = readConfig(join(dir, '..', '..', '..', 'plumbline.config.json'));
+  if (config.notify === 'off') return { notified: false };
+  const title = level === 'A2' ? `${config.projectName} has stopped and needs you` : `${config.projectName} needs you`;
+  return { notified: desktopNotice(title, `${question} (see: plumb inbox)`) };
 }
 
 /**
@@ -670,7 +689,8 @@ export function readRun(dir) {
   // state look finished on every surface that consumes this reader.
   const state = attention.some((entry) => entry.level === 'A2')
     ? 'stopped'
-    : attention.some((entry) => entry.level === 'A1')
+    // A finished run can leave the owner something to do. It is still finished.
+    : !complete && attention.some((entry) => entry.level === 'A1')
       ? 'parked'
       : complete
         ? 'complete'

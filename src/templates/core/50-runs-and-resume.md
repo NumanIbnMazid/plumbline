@@ -13,12 +13,16 @@ Pick one at session start; it sets the defaults for everything else.
 | | M0 interactive | M1 supervised | M2 unattended |
 |---|---|---|---|
 | Owner | present, replies in minutes | reachable, replies in hours | away — overnight or days |
-| Questions | ask freely | ask, keep working on independent items | **never wait**: assume conservatively and record it |
+| Questions | decide and record; ask only what `60-attention.md` lists | the same | the same, and **never wait** for the answer |
 | Checkpoint cadence | at phase ends | after each unit | after each unit **and** at least every 30 minutes |
 | Budget | session judgment | declared up front | ceilings enforced, wind-down mandatory |
 | Worker fan-out | as needed | practical ceiling 5, hard cap 6 | practical ceiling 5, hard cap 10; none after wind-down |
-| Escalation | just ask | attention file plus tracked record | attention file, tracked record, and a notification |
+| Escalation | say it in chat, and `plumb ask` | `plumb ask` plus tracked record | `plumb ask` plus tracked record |
 | Watchdog | no | optional | required unless the owner turned it off |
+
+Every mode works on its own by default. The owner being present is not a reason
+to ask: it only means an answer comes sooner. `questions: ask` in
+`plumbline.config.json` is how an owner says they want to be consulted.
 
 M2 exists because the failure profile changes when nobody is watching:
 questions become deadlocks, small errors compound for hours, and usage limits

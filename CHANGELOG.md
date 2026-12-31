@@ -10,9 +10,111 @@ notes exactly which managed rules changed. Your `.plumbline/project/` rules and
 
 ## [Unreleased]
 
-Everything below landed after the `0.1.0` tag and is not yet released. Managed
-rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
+## [0.2.0] — 2027-01-01
+
+Managed rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
 `.plumbline/project/` layer and config are untouched as always.
+
+### Tool refresh and upkeep (December 2026)
+
+After upgrading, run `plumb init`, then `plumb wire`, in each project. Codex
+will ask you to trust its hook again through `/hooks`.
+
+**Fixed**
+
+- Updating Node through Homebrew no longer breaks the hooks. They pointed at a
+  versioned folder that Homebrew deletes; they now use its stable path.
+- `plumb upgrade --dry-run` shows the plan and writes nothing. It used to ignore
+  the flag and upgrade. Commands that have no preview now refuse `--dry-run`.
+- `plumb wire` no longer adds a second hook for Codex and Cursor each time it
+  runs, and it replaces dead hooks left by a removed Node or an older version.
+  A hook of yours that shares the entry is kept. `plumb check` now reports
+  dead, leftover, and duplicate hooks.
+- The reviewer, security reviewer, and verifier roles no longer get file-editing
+  tools. They declared `memory: project`, and Claude Code adds Write and Edit
+  with it.
+- The stop guard can no longer loop. It steps aside when the tool says it is
+  already continuing because of the guard, or after three tries in one Cursor
+  conversation.
+- The stop guard works in Cursor, which ignores exit codes and needs a JSON
+  answer. Cursor's verifier may now run commands that write build output.
+- `plumb run new` starts a run as attended, as its help already said. It started
+  every run as unattended and then warned that it had no supervisor.
+- Gemini roles list their tools in the format and names Gemini accepts.
+- Codex sessions started by a fork get the digest.
+- `plumb doctor` says when a branch has no upstream, instead of claiming the
+  folder is not a git clone.
+- `plumb wire` removes its own guard and telemetry hooks after you switch them
+  off, and `plumb check` reports them.
+- `plumb upgrade` replaces role files an earlier version wrote. It took them for
+  yours and kept the old ones.
+- `plumb init` keeps a skill or role file of yours that has the same name as one
+  of its own. It overwrote them. `.plumbline/copies.json` lists the copies it
+  made. A linked `.agents/skills` folder no longer stops the install.
+- `plumb worktree remove` refuses when the worktree holds run records that git
+  does not show.
+- `/plumb-resume` leaves alone a run that another agent is working on.
+- Two processes writing to one run at the same moment no longer crash one of
+  them. A stop raised just as you answered something else could be lost.
+- `plumb authority check` says yes only when you did. It matched the question and
+  ignored the answer, so a "No" came back as authorized. A yes with a condition,
+  or about something one word away (staging, production), no longer counts.
+- One answer settles one decision. Two questions with the same words but
+  different context, or from two projects, are now separate items with their own
+  ids. An answer still reaches every worktree copy of the same question.
+- `plumb answer`, `plumb ask`, and `plumb authority` record nothing when a word or
+  option is left over. `Yes --staging-only` was recorded as "Yes".
+- The inbox no longer reads or answers another project through a linked
+  `.plumbline/runs` folder.
+- A session digest shows how many questions wait in other projects, not which
+  projects they are.
+- `plumb upgrade` replaces a role or skill copy only while it still holds what
+  Plumbline wrote there. It overwrote edited roles in projects older than
+  `copies.json`, and files of yours inside a skill folder it had copied.
+- `plumb upgrade` removes an old workflow command only under the name it shipped
+  with, and `--dry-run` lists those removals.
+- `plumb wire` keeps your hook when it shares an entry with one from the first
+  version.
+- `plumb prune` needs a readable completion record. An empty or cut-off one
+  counted as finished. It checks each run again right before deleting.
+- A supervised run that stopped for you stays stopped. The service restarted it
+  past its time, attempt, or cost limit, with a new question each time.
+- Logs stop growing at the limit even when the old one can't be moved aside.
+- `/plumb-done` asks for your leftover steps before it closes the run, and names
+  the run. The question could land on another open run.
+
+**Changed**
+
+- Runs work on their own by default. The agent makes ordinary choices, records
+  them, and keeps going. It asks only before spending money, reaching other
+  people, doing something that can't be undone, or weakening security, or for a
+  step only you can do. Set `questions` to `ask` to be consulted more. Managed
+  rules `00`, `20`, `50`, and `60` changed.
+- A finished run that leaves you a step counts as finished, not as parked.
+- The workflow ships as skills in `.agents/skills/` and `.claude/skills/`
+  instead of five command folders. `plumb upgrade` removes the old copies that
+  are unchanged and keeps any you edited.
+- `CLAUDE.md` imports `AGENTS.md` instead of repeating it, so Claude Code also
+  sees what you wrote there.
+- The status line uses the width Claude Code passes in `COLUMNS`.
+- The test runner splits the long test file and runs the parts side by side.
+- After a run reaches a limit you set, `plumb watch` won't start it again until
+  you answer the question it left. Change the limit first if you want more.
+- `plumb service install` writes a different service file. Install yours again to
+  get the fix above.
+
+**Added**
+
+- `plumb inbox` lists everything waiting on you, in every project, and
+  `plumb answer <id> "..."` answers it from any folder. Agents use `plumb ask`,
+  which also shows a desktop notification, and must repeat open items at the end
+  of their reply. Before, a question sat in a run folder nobody opens.
+  `plumb inbox --project` limits the list to the project you are in.
+- Log files are capped at 20 MB, with one older file kept.
+- `plumb prune [--days N] [--dry-run]` deletes old logs of completed runs. It
+  never touches a run that is active or waiting for you.
+- New installs keep `.plumbline/runs/` out of git through the local exclude
+  file, unless the project already tracks its runs.
 
 ### Added
 

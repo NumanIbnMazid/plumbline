@@ -6,7 +6,7 @@ Everything Plumbline writes is a plain file, so any tool that can read a
 markdown file or a JSON settings file can be governed by it. "Integration"
 here means what `plumb init` or `plumb upgrade` writes automatically. The
 tool-specific files are gated by `tools` switches in `plumbline.config.json`;
-the neutral `AGENTS.md`, `.plumbline/commands/`, and `.plumbline/agents/`
+the neutral `AGENTS.md`, `.agents/skills/`, and `.plumbline/agents/`
 bridges remain portable defaults. See [configuration](configuration.md).
 
 ## Summary
@@ -15,8 +15,8 @@ bridges remain portable defaults. See [configuration](configuration.md).
 |---|---|---|---|
 | Claude Code | `CLAUDE.md`, `.claude/settings.local.json` | yes — local `SessionStart` runs the digest | `tools.claude` (default `true`) |
 | Gemini CLI | `AGENTS.md`, `.gemini/settings.json` | yes only when workspace settings are missing and untracked; every existing file is preserved | `tools.gemini` (default `false`) |
-| Cursor | `.cursor/rules/plumbline.mdc`, `AGENTS.md` | no — an `alwaysApply` rule, not an executed hook | `tools.cursor` (default `true`) |
-| Codex CLI | `AGENTS.md`, `.codex/prompts/`, `.codex/agents/` | no | `tools.codex` controls the Codex-specific prompts and agents; `AGENTS.md` is always written |
+| Cursor | `.cursor/rules/plumbline.mdc`, `AGENTS.md`, `.agents/skills/`, `.cursor/agents/` | yes: `sessionStart` in `.cursor/hooks.json`, plus the `alwaysApply` rule | `tools.cursor` (default `true`) |
+| Codex CLI | `AGENTS.md`, `.agents/skills/`, `.codex/agents/` | yes: `SessionStart` in `.codex/hooks.json`, after you trust it once with `/hooks` | `tools.codex` controls the Codex hook and agents; `AGENTS.md` is always written |
 | Kimi | `AGENTS.md` | no | none — there is no `tools.kimi` switch |
 
 ## What the hook actually runs
@@ -80,8 +80,8 @@ Print the current session digest at any time:
 plumb context
 ```
 
-Workflow prompts live in `.plumbline/commands/`. If this tool has slash
-commands they are already installed for it; if not, read the matching file
+The workflow lives in `.agents/skills/plumb-*/SKILL.md`. If this tool has
+skills they are already installed for it; if not, read the matching file
 and follow it. `plumb-run` starts governed work, `plumb-resume` continues an
 unfinished run, `plumb-check` verifies, `plumb-attention` escalates,
 `plumb-done` closes a run out, `plumb-status` reports.
@@ -254,19 +254,23 @@ but the same creation-only filesystem boundary applies.
 
 ## Cursor
 
-`plumb init` (when `tools.cursor` is true, the default) writes `.cursor/rules/plumbline.mdc` with `alwaysApply: true` in its frontmatter and the bridge text as its body. This is not a hook in the sense the other two tools have one — nothing runs `plumb context` automatically — but `alwaysApply: true` means Cursor includes this rule's content in context on every session without you having to reference it, which is a stronger guarantee than a passive file sitting in the repo. The rule body itself tells the agent to run `plumb context` for the live digest and to re-read the rule surface from disk on every resume or compaction, same as the other bridges — but acting on that instruction is up to the model, not enforced by Cursor.
+`plumb init` (when `tools.cursor` is true, the default) writes `.cursor/rules/plumbline.mdc` with `alwaysApply: true`, so Cursor includes the bridge text in every session. When `.cursor/hooks.json` is missing and untracked it also wires a `sessionStart` hook that supplies the live digest. An existing file is left alone; `plumb wire` shows the change and asks first.
 
-`plumb doctor` reports this as "alwaysApply rule installed" or "rule missing" — it checks the file's presence, not its content.
+With the guard on, Cursor's `stop` hook works differently from the others. Cursor can't block a stop, so the guard answers with a `followup_message`, which Cursor submits as the next turn. It does this at most three times in one conversation, so it can't loop.
+
+`plumb doctor` reports the state of both.
 
 ## Codex CLI
 
 Codex CLI reads `AGENTS.md` natively. `plumb init` always writes or merges that
 neutral bridge before it reads any `tools.*` switch. The `tools.codex` field
-controls Codex-specific workflow prompts under `.codex/prompts/` and worker
-definitions under `.codex/agents/`. Turning it off does not remove `AGENTS.md`
-or prevent Codex from reading that shared entrypoint.
+controls the hook in `.codex/hooks.json` and the worker definitions under
+`.codex/agents/`. Turning it off does not remove `AGENTS.md` or prevent Codex
+from reading that shared entrypoint.
 
-Codex CLI gets **no hook**. Nothing runs `plumb context` for it automatically.
+Codex runs a project hook only after you trust it. Open `/hooks` in Codex once
+after `plumb init`, and again whenever the command changes: Codex ties the trust
+to the exact command, so an updated hook is skipped until you approve it.
 
 ## Kimi
 
@@ -276,15 +280,15 @@ Kimi gets **no hook** either.
 
 ## Being honest about entrypoint-only tools
 
-For Codex CLI and Kimi, "governed" means exactly this: `AGENTS.md` exists, is current, and tells the model to read `.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`, and `plumbline.config.json` from disk, and to run `plumb context` for the live digest. Nothing forces that to happen. There is no mechanism — no hook, no injected digest — comparable to what Claude Code and Gemini CLI get. Whether the rules actually reach a Codex CLI or Kimi session depends entirely on the model choosing to open `AGENTS.md` and follow what it says, the same as any other instruction file.
+For Kimi, and for Codex until its hook is trusted, "governed" means exactly this: `AGENTS.md` exists, is current, and tells the model to read `.plumbline/core/`, `.plumbline/project/`, `.plumbline/WORKFLOW.md`, and `plumbline.config.json` from disk, and to run `plumb context` for the live digest. Nothing forces that to happen. There is no mechanism — no hook, no injected digest — comparable to what the hooked tools get. Whether the rules actually reach such a session depends entirely on the model choosing to open `AGENTS.md` and follow what it says, the same as any other instruction file.
 
 The workflow manual applies the same honesty to capability, not just to rules: a tool missing a mechanism degrades to a lower orchestration tier, never to silently skipping what it can't do — a tool that can't run the verification commands is expected to say so, not claim green. The same posture applies here: an entrypoint-only tool that never opens `AGENTS.md` has no external mechanism catching that, and nothing in this project claims otherwise.
 
 ## Wiring `plumb context` manually elsewhere
 
-For any other tool — or for Codex CLI/Kimi if they later grow a hook mechanism of their own — the recipe is the one Claude Code's and Gemini CLI's built-in wiring already uses:
+For any other tool, the recipe is the one the built-in wiring already uses:
 
-1. Confirm the tool reads `AGENTS.md` (or point it at `CLAUDE.md`, which carries the same bridge content) as project-level instructions.
+1. Confirm the tool reads `AGENTS.md` as project-level instructions.
 2. If the tool supports a session-start, on-open, or pre-prompt hook that can
    run a shell command and feed its output into context, use the same plain
    command Plumbline writes for Claude and Gemini. Run `plumb init --dry-run`
@@ -309,25 +313,22 @@ plumb check     # flags a missing Claude Code hook specifically, as a warning
 
 See [getting started](getting-started.md#verifying-the-hook-fired) for a worked example of both.
 
-## Slash commands
+## Workflow skills
 
-`plumb init` installs six workflow prompts — `plumb-run`, `plumb-resume`, `plumb-status`, `plumb-check`, `plumb-attention`, `plumb-done` — into whichever command directory each enabled tool reads:
+`plumb init` installs six workflow skills: `plumb-run`, `plumb-resume`, `plumb-status`, `plumb-check`, `plumb-attention`, and `plumb-done`.
 
-| Tool | Path | Format |
-|---|---|---|
-| Claude Code | `.claude/commands/*.md` | markdown with frontmatter, `$ARGUMENTS` substitution |
-| Cursor | `.cursor/commands/*.md` | same markdown |
-| Codex CLI | `.codex/prompts/*.md` | same markdown |
-| Gemini CLI | `.gemini/commands/*.toml` | converted: `description` plus a `prompt` block |
-| any other tool | `.plumbline/commands/*.md` | always written |
+| Tool | Path |
+|---|---|
+| Codex, Cursor, Gemini CLI, Antigravity, any other tool | `.agents/skills/<name>/SKILL.md` |
+| Claude Code | `.claude/skills/<name>/SKILL.md`, the same text |
 
-The tool-neutral copy in `.plumbline/commands/` is the point of the design. Command support varies by tool and by version, and a feature that only worked in one tool would push everyone back to remembering CLI syntax. `AGENTS.md` names that directory, so an agent whose tool has no command system can still read the matching file and follow it.
+If one of the two folders is a link, only the other copy is written. `AGENTS.md` names the shared directory, so an agent whose tool has no skills can still read the matching file and follow it.
 
-They are **managed files**: `plumb upgrade` replaces them, exactly like `.plumbline/core/`. If you want a different prompt, add your own command alongside rather than editing these — an edit is silently reverted on the next upgrade.
+They are **managed files**: `plumb upgrade` replaces them, exactly like `.plumbline/core/`. If you want a different workflow, add your own skill alongside rather than editing these. Your own skills in `.plumbline/skills/<name>/` are copied to the same two places.
 
-A tool switched off in `plumbline.config.json` gets no tool-specific command
-files. The neutral command copies and the shared `AGENTS.md` bridge still
-exist.
+Plumbline lists the files it wrote in `.plumbline/copies.json`, each with a hash. A skill or role file of yours with the same name stays, and the output says so. So does a role, or a copy of your own skill, that you edited after Plumbline wrote it: delete it and run `plumb upgrade` to get the Plumbline copy back. The six workflow skills above are always restored. Commit `copies.json` with the rest of `.plumbline/`.
+
+Versions before this one wrote `.plumbline/commands/`, `.claude/commands/`, `.cursor/commands/`, `.codex/prompts/`, and `.gemini/commands/`. `plumb upgrade` removes those files when their content is exactly what Plumbline shipped. A file you changed is kept and named in the output.
 
 ## Agent model: current files and planned catalog
 

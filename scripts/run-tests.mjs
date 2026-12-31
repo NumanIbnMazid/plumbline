@@ -8,9 +8,9 @@
  * is expanded here — where it behaves identically everywhere, including on
  * Windows shells that do not glob.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -25,8 +25,34 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, ['--test', ...files], {
-  cwd: root,
-  stdio: 'inherit',
-});
-process.exit(result.status ?? 1);
+// One process per file, and the long file in slices, side by side. In order it
+// takes over two minutes, long enough that people stop running it.
+const SLICES = 4;
+const jobs = files.flatMap((file) => (
+  basename(file) === 'harness.test.mjs'
+    ? Array.from({ length: SLICES }, (_, index) => ({ file, slice: `${index}/${SLICES}` }))
+    : [{ file, slice: '0/1' }]
+));
+
+const totals = { tests: 0, pass: 0, fail: 0 };
+let failed = false;
+await Promise.all(jobs.map(({ file, slice }) => new Promise((done) => {
+  const child = spawn(process.execPath, ['--test', '--test-reporter=tap', file], {
+    cwd: root,
+    env: { ...process.env, PLUMB_TEST_SLICE: slice },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const chunks = [];
+  child.stdout.on('data', (chunk) => chunks.push(chunk));
+  child.stderr.on('data', (chunk) => chunks.push(chunk));
+  child.on('close', (code) => {
+    const text = Buffer.concat(chunks).toString('utf8');
+    process.stdout.write(`\n# ${basename(file)} ${slice}\n${text}`);
+    for (const key of Object.keys(totals)) totals[key] += Number(new RegExp(`^# ${key} (\\d+)`, 'm').exec(text)?.[1] ?? 0);
+    if (code !== 0) failed = true;
+    done();
+  });
+})));
+
+process.stdout.write(`\nTotal: ${totals.tests} tests, ${totals.pass} passed, ${totals.fail} failed.\n`);
+process.exit(failed || totals.tests === 0 ? 1 : 0);
