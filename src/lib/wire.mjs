@@ -17,6 +17,7 @@ import {
   upsertBlock,
   wireCursor,
 } from './bridges.mjs';
+import { isLeftoverCommand } from './commands.mjs';
 import { HOME_DIR } from './paths.mjs';
 import {
   appendLocalExcludes,
@@ -63,20 +64,34 @@ function readSettings(root, relativePath) {
   }
 }
 
+/** Every `command` string anywhere in a settings object. */
+function commandStrings(value) {
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, child]) => (
+    key === 'command' && typeof child === 'string' ? [child] : commandStrings(child)
+  ));
+}
+
 /**
- * A hook entry Plumbline owns: its command is byte-equal to one this
- * installation wrote (current or previously recorded), or it is a leftover
- * from the retired eval-bootstrap era, which only Plumbline ever wrote. The
- * marker is never sufficient to *trust* a command — it only licenses
- * replacing one of our own leftovers so the digest is not injected twice.
+ * A command Plumbline owns: byte-equal to one this installation wrote (current
+ * or previously recorded), or a leftover from the retired eval-bootstrap era,
+ * which only Plumbline ever wrote. The marker is never sufficient to *trust* a
+ * command — it only licenses replacing one of our own leftovers so the digest
+ * is not injected twice.
+ */
+function isPlumblineCommand(command, managed) {
+  return managed.has(command) || String(command ?? '').includes(LEGACY_BOOTSTRAP_MARKER);
+}
+
+/**
+ * An entry that is nothing but ours. Replacing a mixed one would drop the
+ * owner's command along with it, so each command is judged by itself.
  */
 function isPlumblineEntry(entry, managed) {
-  const text = JSON.stringify(entry ?? null);
-  if (text.includes(LEGACY_BOOTSTRAP_MARKER)) return true;
   // Cursor's entries carry the command directly; every other tool nests it.
-  if (typeof entry?.command === 'string' && managed.has(entry.command)) return true;
+  if (isPlumblineCommand(entry?.command, managed)) return true;
   const hooks = Array.isArray(entry?.hooks) ? entry.hooks : [];
-  return hooks.some((hook) => typeof hook?.command === 'string' && managed.has(hook.command));
+  return hooks.length > 0 && hooks.every((hook) => isPlumblineCommand(hook?.command, managed));
 }
 
 /**
@@ -85,9 +100,40 @@ function isPlumblineEntry(entry, managed) {
  * recorded command is still recognised as ours.
  */
 function setManagedHook(hooks, event, entry, managed) {
-  const existing = Array.isArray(hooks[event]) ? hooks[event] : [];
-  const preserved = existing.filter((candidate) => !isPlumblineEntry(candidate, managed));
-  hooks[event] = [...preserved, entry];
+  hooks[event] = [...ownerEntries(hooks[event], managed), entry];
+}
+
+/**
+ * Take our hooks out of every event this project no longer wires. A guard or
+ * telemetry hook used to stay after the setting was turned off, and once its
+ * Node was gone it failed on every tool call with nothing left to fix it.
+ */
+function dropOtherHooks(hooks, wired, managed) {
+  for (const event of Object.keys(hooks)) {
+    if (wired.includes(event) || managedCount(hooks[event], managed) === 0) continue;
+    const kept = ownerEntries(hooks[event], managed);
+    if (kept.length > 0) hooks[event] = kept;
+    else delete hooks[event];
+  }
+}
+
+/** How many of our commands run for one event, whoever else shares the entry. */
+function managedCount(entries, managed) {
+  return (Array.isArray(entries) ? entries : [])
+    .flatMap((entry) => [entry?.command, ...(Array.isArray(entry?.hooks) ? entry.hooks.map((hook) => hook?.command) : [])])
+    .filter((command) => isPlumblineCommand(command, managed)).length;
+}
+
+function ownerEntries(entries, managed) {
+  return (Array.isArray(entries) ? entries : [])
+    .filter((candidate) => !isPlumblineEntry(candidate, managed))
+    // An owner can put their command in the same entry as ours. Take only ours
+    // out of it; the rest of the entry is theirs.
+    .map((candidate) => (
+      Array.isArray(candidate?.hooks) && candidate.hooks.some((hook) => isPlumblineCommand(hook?.command, managed))
+        ? { ...candidate, hooks: candidate.hooks.filter((hook) => !isPlumblineCommand(hook?.command, managed)) }
+        : candidate
+    ));
 }
 
 function cursorNext(current, commands, { guard, managed }) {
@@ -98,7 +144,8 @@ function cursorNext(current, commands, { guard, managed }) {
   const hooks = (next.hooks && typeof next.hooks === 'object' && !Array.isArray(next.hooks)) ? next.hooks : {};
   next.hooks = hooks;
   setManagedHook(hooks, 'sessionStart', { command: commands.cursorContext }, managed);
-  if (guard) setManagedHook(hooks, 'stop', { command: commands.guards.Stop }, managed);
+  if (guard) setManagedHook(hooks, 'stop', { command: commands.cursorStop }, managed);
+  dropOtherHooks(hooks, ['sessionStart', ...(guard ? ['stop'] : [])], managed);
   return next;
 }
 
@@ -113,6 +160,7 @@ function codexNext(current, commands, { guard, managed }) {
   if (guard) {
     setManagedHook(hooks, 'Stop', { hooks: [{ type: 'command', command: commands.guards.Stop }] }, managed);
   }
+  dropOtherHooks(hooks, ['SessionStart', ...(guard ? ['Stop'] : [])], managed);
   return next;
 }
 
@@ -130,12 +178,17 @@ function claudeNext(current, commands, { guard, telemetry, managed }) {
       hooks: [{ type: 'command', command: commands.telemetry.claudePostToolUse, timeout: 5 }],
     }, managed);
   }
+  dropOtherHooks(hooks, [
+    'SessionStart',
+    ...(guard ? GUARD_HOOKS.map(({ event }) => event) : []),
+    ...(telemetry ? ['PostToolUse'] : []),
+  ], managed);
   // Never take a status line somebody else configured. An owner who set their
   // own is telling you what they want in that slot, and silently replacing it
   // is the behaviour that makes people uninstall a tool.
   const status = next.statusLine;
   const ourStatus = status?.type === 'command'
-    && (managed.has(String(status.command ?? '')) || String(status.command ?? '').includes(LEGACY_BOOTSTRAP_MARKER));
+    && isPlumblineCommand(String(status.command ?? ''), managed);
   if (!status || ourStatus) {
     next.statusLine = { ...(status ?? {}), type: 'command', command: commands.statusLine, refreshInterval: status?.refreshInterval ?? 5 };
   }
@@ -274,7 +327,7 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
   const recorded = trusted?.status === 'valid' && trusted.commands ? trusted.commands : null;
   if (recorded && recorded.claudeContext !== derived.claudeContext) {
     throw new Error(
-      'this installation records a different Plumbline package than the one running now, '
+      'this installation records a different Plumbline package or Node than the one running now, '
       + 'so wiring would write a command this checkout cannot vouch for. '
       + 'Run "plumb init" (or "plumb upgrade") from the package that should own this project\'s hooks, then wire.',
     );
@@ -283,15 +336,19 @@ export function planWire(rootArgument, config, { tool = 'all', ownership, comman
   // Every command string this installation may replace: the set being written
   // plus anything the manifest recorded earlier.
   const managed = new Set();
-  const collect = (set) => {
-    if (!set || typeof set !== 'object') return;
-    for (const value of [set.claudeContext, set.geminiContext, set.statusLine, set.telemetry?.claudePostToolUse]) {
-      if (typeof value === 'string') managed.add(value);
-    }
-    for (const value of Object.values(set.guards ?? {})) if (typeof value === 'string') managed.add(value);
+  // Every string in the set, so a tool added to it later cannot be forgotten
+  // here: Codex and Cursor were, and each wire gave them a second hook.
+  const collect = (value) => {
+    if (typeof value === 'string') managed.add(value);
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
   };
   collect(commands);
   collect(trusted?.status === 'valid' ? trusted.commands : trusted?.authenticatedCommands);
+  for (const file of [...CLAUDE_SETTINGS_FILES, ...CODEX_SETTINGS_FILES, ...CURSOR_SETTINGS_FILES, ...GEMINI_SETTINGS_FILES]) {
+    for (const command of commandStrings(readSettings(root, file).value)) {
+      if (isLeftoverCommand(command, derived.identity)) managed.add(command);
+    }
+  }
   const plans = [];
   for (const name of requested) {
     if (!config.tools[name]) {
@@ -458,13 +515,13 @@ export function describePlan(plan) {
   const beforeHooks = before?.hooks ?? {};
   const afterHooks = after?.hooks ?? {};
   for (const event of Object.keys(afterHooks)) {
-    const had = countManaged(beforeHooks[event], managedSet);
+    const had = managedCount(beforeHooks[event], managedSet);
     const has = countManaged(afterHooks[event], managedSet);
     if (had === 0 && has === 0) continue;
     const managed = (Array.isArray(afterHooks[event]) ? afterHooks[event] : [])
       .filter((entry) => isPlumblineEntry(entry, managedSet));
     for (const entry of managed) {
-      for (const hook of Array.isArray(entry.hooks) ? entry.hooks : []) {
+      for (const hook of Array.isArray(entry.hooks) ? entry.hooks : [entry]) {
         const described = describeCommand(hook.command);
         lines.push(`${had > 0 ? 'replace' : 'add'} hook ${event}`);
         lines.push(`  runs: ${described.node}`);
@@ -473,6 +530,7 @@ export function describePlan(plan) {
       }
     }
   }
+  for (const event of switchedOffHooks(plan)) lines.push(`remove hook ${event} (switched off in plumbline.config.json)`);
   const beforeStatus = before?.statusLine?.command;
   const afterStatus = after?.statusLine?.command;
   if (afterStatus !== beforeStatus) {
@@ -483,6 +541,14 @@ export function describePlan(plan) {
   if (keptKeys.length > 0) lines.push(`untouched, kept exactly as they are: ${keptKeys.join(', ')}`);
   if (lines.length === 0) lines.push('no managed entry changes');
   return lines;
+}
+
+/** Events whose Plumbline hook this plan takes away. */
+export function switchedOffHooks(plan) {
+  const managed = new Set(plan.managed ?? []);
+  const before = safeParse(plan.before).hooks ?? {};
+  const after = safeParse(plan.after).hooks ?? {};
+  return Object.keys(before).filter((event) => managedCount(before[event], managed) > 0 && managedCount(after[event], managed) === 0);
 }
 
 function safeParse(text) {

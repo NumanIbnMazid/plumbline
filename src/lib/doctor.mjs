@@ -1,3 +1,4 @@
+import { directoryBytes, formatBytes, prunable } from './prune.mjs';
 import { existsSync } from 'node:fs';
 import { describeMode } from './modes.mjs';
 import { describeLock } from './lock.mjs';
@@ -60,6 +61,12 @@ function supervisorLine(run) {
   ];
 }
 
+function diskLine(paths) {
+  const total = directoryBytes(paths.home);
+  const old = prunable(paths).reduce((sum, entry) => sum + entry.bytes, 0);
+  return `${formatBytes(total)} in ${HOME_DIR}/${old > 0 ? `, ${formatBytes(old)} of it old logs (run "plumb prune")` : ''}`;
+}
+
 export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
   const sections = [];
   const { findings, surface } = checkInstall(paths, config);
@@ -103,6 +110,7 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
               ? `private install state unavailable (${installState.reason}) — repair Git access before init`
             : 'no private install manifest — run "plumb init"',
       updateLine(readUpdate),
+      diskLine(paths),
     ],
   });
 
@@ -117,8 +125,8 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
   const commands = commandNames();
   if (commands.length > 0) {
     const where = [];
-    if (config.tools.claude && existsSync(join(paths.root, '.claude', 'commands'))) where.push('.claude/commands');
-    if (config.tools.cursor && existsSync(join(paths.root, '.cursor', 'commands'))) where.push('.cursor/commands');
+    if (config.tools.claude && existsSync(join(paths.root, '.claude', 'skills'))) where.push('.claude/skills');
+    if (existsSync(join(paths.root, '.agents', 'skills'))) where.push('.agents/skills');
     toolLines.push(
       where.length
         ? `slash commands: ${commands.join(' ')} (in ${where.join(', ')})`
@@ -292,7 +300,8 @@ export function doctor(paths, config, { readUpdate = updateStatus } = {}) {
 
 function updateLine(readUpdate) {
   const status = readUpdate();
-  if (status.kind !== 'clone') return 'self-update: not a git clone, so "plumb update" does not apply here';
+  if (status.kind === 'not-a-clone') return 'self-update: not a git clone, so "plumb update" does not apply here';
+  if (status.kind !== 'clone') return `self-update: ${status.message}`;
   if (status.behind > 0) return `self-update: ${status.behind} update(s) available — run "plumb update"`;
   return `self-update: current (${status.branch})${status.dirty ? ', but the clone has uncommitted changes' : ''}`;
 }

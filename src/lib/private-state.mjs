@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packageVersion } from './paths.mjs';
-import { manualCliCommand, plainCommandSet } from './commands.mjs';
+import { manualCliCommand, plainCommandSet, stableNodePath } from './commands.mjs';
 import {
   inspectSafePath,
   readFileSnapshot,
@@ -22,9 +22,11 @@ import {
  * stale rather than partially trusted. Schema 2 recorded a
  * content-addressed runtime snapshot and eval-bootstrap commands.
  *
+ * Schema 5 adds Cursor's own stop command.
+ *
  * Every superseded schema is reported honestly and rewritten by init.
  */
-export const PRIVATE_MANIFEST_SCHEMA = 4;
+export const PRIVATE_MANIFEST_SCHEMA = 5;
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -148,6 +150,21 @@ function canonicalFile(path, label) {
   return canonical;
 }
 
+/** Canonical, or the upgrade-proof alias `stableNodePath` gives for it. */
+function nodeFile(path) {
+  let canonical;
+  try {
+    canonical = realpathSync(path);
+  } catch {
+    throw new Error('Node executable does not exist.');
+  }
+  if (path !== canonical && path === stableNodePath(canonical)) {
+    canonicalFile(canonical, 'Node executable');
+    return path;
+  }
+  return canonicalFile(path, 'Node executable');
+}
+
 function normalizedAbsolute(path, label) {
   if (typeof path !== 'string' || !isAbsolute(path) || resolve(path) !== path) {
     throw new Error(`${label} must be a normalized absolute path`);
@@ -161,7 +178,7 @@ function normalizedAbsolute(path, label) {
  */
 function sameCommands(actual, expected) {
   if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false;
-  if (Object.keys(actual).sort().join(',') !== 'claudeContext,codexContext,cursorContext,geminiContext,guards,statusLine,telemetry') return false;
+  if (Object.keys(actual).sort().join(',') !== 'claudeContext,codexContext,cursorContext,cursorStop,geminiContext,guards,statusLine,telemetry') return false;
   if (!actual.guards || Object.keys(actual.guards).sort().join(',') !== 'Stop,TaskCompleted,TeammateIdle') return false;
   if (!actual.telemetry || Object.keys(actual.telemetry).join(',') !== 'claudePostToolUse') return false;
   return JSON.stringify(actual) === JSON.stringify(expected);
@@ -181,7 +198,9 @@ export function authenticateRecordedCommands(layout, manifest, { win = process.p
           ? 'manifest is from the eval-bootstrap era (schema 2); run "plumb init" to re-record it plainly (only init writes the ownership manifest), then "plumb wire" if your tool settings already exist'
           : manifest.schemaVersion === 3
             ? 'manifest predates the Codex and Cursor hook commands (schema 3); run "plumb init" to re-record it (only init writes the ownership manifest), then "plumb wire" if your tool settings already exist'
-            : 'unsupported schema version',
+            : manifest.schemaVersion === 4
+              ? 'manifest predates the current Cursor stop command (schema 4); run "plumb init" to re-record it (only init writes the ownership manifest), then "plumb wire" if your tool settings already exist'
+              : 'unsupported schema version',
       );
     }
     if (manifest.projectRoot !== layout.projectRoot) throw new Error('manifest belongs to another project root');
@@ -211,7 +230,7 @@ export function validatePrivateManifest(root, manifest, { win = process.platform
     if (!authenticated.valid) throw new Error(authenticated.reason);
     // The recorded checkout must still exist and still be the recorded shape;
     // a moved or deleted checkout means every wired command is dead.
-    const nodePath = canonicalFile(authenticated.identity.nodePath, 'Node executable');
+    const nodePath = nodeFile(authenticated.identity.nodePath);
     const sourceScript = canonicalFile(authenticated.identity.sourceScript, 'source script');
     const identity = { ...authenticated.identity, nodePath, sourceScript };
     return { valid: true, layout, manifest, identity, sourceIdentity: identity, commands: manifest.automaticCommands };

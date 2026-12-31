@@ -2,7 +2,9 @@ import { join } from 'node:path';
 import { readOwnershipState, workspacePathDisposition } from './private-state.mjs';
 import {
   LEGACY_BOOTSTRAP_MARKER,
+  isLeftoverCommand,
   manualCliCommand,
+  missingCommandFile,
   plainCommandSet,
   sourceIdentity,
 } from './commands.mjs';
@@ -39,6 +41,16 @@ export function upsertBlock(file, block, { root } = {}) {
 }
 
 export function bridgeBlock({ home, tool }) {
+  // Claude Code reads CLAUDE.md and then skips AGENTS.md, so anything the owner
+  // wrote there never reached it. Importing the file fixes that, and the block
+  // is stated once instead of twice.
+  if (tool === 'claude') {
+    return [
+      '## Governance (Plumbline)', '',
+      "Claude Code entry point. The rules, and this project's own guide, are in",
+      'AGENTS.md, imported here:', '', '@AGENTS.md',
+    ].join('\n');
+  }
   const readingChain = [
     `1. \`${home}/core/00-golden-rules.md\` — one page; binds every turn. Read it now.`,
     `2. \`${home}/project/\` — this project's own rules. Read every file now.`,
@@ -47,19 +59,17 @@ export function bridgeBlock({ home, tool }) {
     '   obligation header, and the injected digest carries those lines.',
     '4. `plumbline.config.json` — current mode, watchdog state, budgets, gates. Read it; never edit it.',
   ];
-  const preamble = tool === 'claude'
-    ? 'Claude Code entry point.'
-    : tool === 'cursor'
-      ? 'Cursor rule bridge.'
-      : 'Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any tool that reads AGENTS.md).';
+  const preamble = tool === 'cursor'
+    ? 'Cursor rule bridge.'
+    : 'Entry point for AI coding agents (Codex CLI, Cursor, Kimi, Gemini CLI, and any tool that reads AGENTS.md).';
   return [
     '## Governance (Plumbline)', '',
     `${preamble} This block is a bridge: the rules live in the files below.`,
     'Read them from disk at the start of every session and after every resume or',
     'compaction. Never act on a remembered version of a rule.', '', ...readingChain, '',
     'Print the current session digest at any time:', '', '```bash', 'plumb context', '```', '',
-    `Workflow prompts live in \`${home}/commands/\`. If this tool has slash`,
-    'commands they are already installed for it; if not, read the matching file',
+    'The workflow lives in `.agents/skills/plumb-*/SKILL.md`. If this tool has',
+    'skills they are already installed for it; if not, read the matching file',
     'and follow it. `plumb-run` starts governed work, `plumb-resume` continues an',
     'unfinished run, `plumb-check` verifies, `plumb-attention` escalates,',
     '`plumb-done` closes a run out, `plumb-status` reports.', '',
@@ -263,14 +273,21 @@ function digestInjection(root, files, currentCommand, { event = 'SessionStart' }
   // invisible whenever the local wiring was healthy — the same blindness in
   // the opposite direction from the one this function was written to fix.
   const foreignElsewhere = [];
+  const own = sourceIdentity();
+  let copies = 0;
   for (const relativePath of files) {
     const settings = readJson(root, relativePath);
     if (!settings.exists) continue;
     settingsExist = true;
     if (settings.invalid) continue;
     for (const command of everyHookCommand(settings.value, event)) {
-      if (command !== currentCommand) foreignElsewhere.push({ file: relativePath, command });
+      if (command !== currentCommand) {
+        foreignElsewhere.push({
+          file: relativePath, command, leftover: isLeftoverCommand(command, own), missing: missingCommandFile(command),
+        });
+      }
     }
+    copies += everyHookCommand(settings.value, event).filter((command) => command === currentCommand).length;
     if (hit) continue;
     const commands = everyHookCommand(settings.value, event);
     const authenticated = currentCommand ? commands.filter((command) => command === currentCommand) : [];
@@ -298,6 +315,9 @@ function digestInjection(root, files, currentCommand, { event = 'SessionStart' }
     settingsExist,
     // Commands that are not the current one but still run every session.
     foreignElsewhere,
+    // How often the current command is wired. More than once prints the digest
+    // that many times, and costs its tokens each time.
+    copies,
   };
 }
 
@@ -422,13 +442,13 @@ function codexHookCommand(entry, { event }) {
 }
 
 /**
- * `startup|resume|clear|compact` — every way a session can begin.
+ * `startup|resume|clear|compact|fork` — every way a session can begin.
  *
  * The digest has to arrive after a compaction and after a resume, not only on
  * a cold start; that is the whole point of reading rules from disk rather than
  * from memory. Claude's matcher-less hook covers the same ground implicitly.
  */
-export const CODEX_SESSION_MATCHER = 'startup|resume|clear|compact';
+export const CODEX_SESSION_MATCHER = 'startup|resume|clear|compact|fork';
 
 
 function countCodexHooks(settings, commands, ownership) {
@@ -482,7 +502,7 @@ function cursorEntries(settings, event) {
 function countCursorHooks(settings, commands, ownership) {
   let authenticated = 0;
   let current = 0;
-  const wanted = { sessionStart: commands.cursorContext, stop: commands.guards.Stop };
+  const wanted = { sessionStart: commands.cursorContext, stop: commands.cursorStop };
   for (const [event, expected] of Object.entries(wanted)) {
     for (const entry of cursorEntries(settings, event)) {
       const command = cursorHookCommand(entry);
@@ -491,7 +511,7 @@ function countCursorHooks(settings, commands, ownership) {
         authenticated += 1;
       } else if (
         command !== null
-        && command === previousCommand(ownership, event === 'stop' ? 'guard' : 'cursorContext', 'Stop')
+        && command === previousCommand(ownership, event === 'stop' ? 'cursorStop' : 'cursorContext')
       ) authenticated += 1;
     }
   }
@@ -502,7 +522,7 @@ function newCursorSettings(commands, guard) {
   // `version: 1` is required by Cursor and is not decoration: a file without it
   // is rejected outright, so writing one would be a silent no-op.
   const hooks = { sessionStart: [{ command: commands.cursorContext }] };
-  if (guard) hooks.stop = [{ command: commands.guards.Stop }];
+  if (guard) hooks.stop = [{ command: commands.cursorStop }];
   return { version: 1, hooks };
 }
 
@@ -790,13 +810,14 @@ function decorate(tool, injection, name, ownership) {
     // and saying otherwise would make the integrity check decorative.
     authenticated: Boolean(tool.healthy),
     repair: unauthenticated
-      ? 'run "plumb init" to re-record this installation (only init writes the ownership manifest)'
+      ? 'run "plumb init" to re-record this installation (only init writes the ownership manifest), then "plumb wire" to replace the old hooks'
       : wiringRepairHint(name, { exists: injection.settingsExist }),
     // One sentence an owner can act on, covering both facts at once. `state`
     // stays exactly what the strict wiring logic said, so nothing downstream
     // that reasons about Plumbline's own wiring changes meaning.
     stale: injection.stale,
     foreignElsewhere: injection.foreignElsewhere,
+    copies: injection.copies,
     summary: tool.healthy
       ? `wired by Plumbline (${tool.state})`
       : unauthenticated

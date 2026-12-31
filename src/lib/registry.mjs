@@ -24,7 +24,9 @@ export function readRegistry() {
   if (!existsSync(file)) return { projects: [] };
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    return { projects: Array.isArray(parsed?.projects) ? parsed.projects : [] };
+    const entries = Array.isArray(parsed?.projects) ? parsed.projects : [];
+    // The owner may edit this file by hand. One bad line must not stop every session.
+    return { projects: entries.filter((entry) => typeof entry?.path === 'string') };
   } catch {
     // A corrupt registry is an inconvenience, never a reason to fail a command.
     return { projects: [], corrupt: true };

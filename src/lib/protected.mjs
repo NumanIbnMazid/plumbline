@@ -20,7 +20,6 @@ import { safeAtomicWrite } from './safe-fs.mjs';
 export const MANAGED = [
   '.plumbline/core/',
   '.plumbline/WORKFLOW.md',
-  '.plumbline/commands/',
 ];
 
 /**

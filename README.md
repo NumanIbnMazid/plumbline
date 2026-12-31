@@ -250,18 +250,27 @@ keystroke away instead of a CLI syntax you have to remember:
 | `/plumb-attention` | escalates a decision properly instead of guessing |
 | `/plumb-done` | proves the run is finished, then records the completion signal |
 
-They are installed where each tool actually looks:
+They are installed as skills, which every supported tool now loads:
 
 | Tool | Where |
 |---|---|
-| Claude Code | `.claude/commands/*.md` |
-| Cursor | `.cursor/commands/*.md` |
-| Codex CLI | `.codex/prompts/*.md` |
-| Gemini CLI | `.gemini/commands/*.toml` (converted to Gemini's format) |
-| Kimi, and anything else | `.plumbline/commands/*.md` — always written, and named in `AGENTS.md` so an agent without a command system can read and follow the file |
+| Codex, Cursor, Gemini CLI, Antigravity | `.agents/skills/<name>/SKILL.md` |
+| Claude Code | `.claude/skills/<name>/SKILL.md` |
+| Kimi, and anything else | `.agents/skills/`, named in `AGENTS.md` so an agent without skills can read and follow the file |
 
-Command support differs by tool and version. The tool-neutral copy is the
-reason the feature does not depend on any of them.
+Earlier versions wrote one command folder per tool. `plumb upgrade` removes
+those copies when they are unchanged, and keeps and reports any you edited.
+
+## What needs you, in one place
+
+Agents work on their own and ask only before spending money, reaching other
+people, doing something that can't be undone, or weakening security, or for a
+step only you can do. When that happens you get a desktop notification, and:
+
+```bash
+plumb inbox                    # everything waiting on you, in every project
+plumb answer 3fa91c "Yes"      # answer from any folder, or just say it in chat
+```
 
 ## Agents that ship with it
 

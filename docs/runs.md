@@ -265,9 +265,17 @@ plumb service list
 plumb service uninstall 20260730-export-fix
 ```
 
-This registers the supervisor with launchd (macOS) or systemd `--user` (Linux) so it starts at login and restarts if it stops unexpectedly. Add `--dry-run` to print the unit file without installing it.
+This registers the supervisor with launchd (macOS) or systemd `--user` (Linux) so it starts at login and restarts if it crashes. Add `--dry-run` to print the unit file without installing it.
 
-It is an explicit command and never something `init` does, because installing a background service is a persistent change to your machine. On systemd the unit uses `Restart=on-failure`: a clean exit means the run recorded completion or stopped for you, and relaunching then would fight that decision.
+It is an explicit command and never something `init` does, because installing a background service is a persistent change to your machine. A run that finished or stopped for you ends cleanly, on both systems, so the service manager leaves it alone. That includes reaching a limit you set: answer its question in `plumb inbox`, then install the service again. The supervisor writes to the run's `watchdog.log`; `service.log` only gets what goes wrong before that.
+
+## Clearing old logs
+
+`plumb prune` deletes the raw output logs of finished runs once nothing has
+written to them for 14 days. Checkpoints, decisions, journals and findings
+stay, and so does every log of a run that is still open, waiting on you, or
+without a readable completion record.
+Use `--dry-run` to see the list first, or `--days N` to change the age.
 
 ## Other run commands
 

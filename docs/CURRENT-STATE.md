@@ -9,7 +9,8 @@
 > (`claude --resume` / `codex exec resume`). The session digest is an index
 > (golden rules + project layer always; other core files read on touch, each
 > carrying a one-line obligation header). Claude roles route tiers to native
-> model aliases by default and the reviewer family carries `memory: project`;
+> model aliases by default. The reviewer family no longer carries
+> `memory: project`, because Claude Code adds Write and Edit with it;
 > owner agents in `.plumbline/agents/` and owner skills in
 > `.plumbline/skills/<name>/` fan out automatically (D13/D14). Sections below
 > describing the content-addressed runtime, the full-surface mandatory read,

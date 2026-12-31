@@ -67,7 +67,14 @@ function readFence(dir, options = {}) {
     throw error;
   }
   if (!stat.isDirectory() || stat.isSymbolicLink()) return { fence, recoverable: false };
-  const entries = readdirSync(fence);
+  let entries;
+  try {
+    entries = readdirSync(fence);
+  } catch (error) {
+    // Released between the two looks. That is a free fence, not a failure.
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
   if (entries.length !== 1 || !entries[0].startsWith(HOLDER_PREFIX) || !entries[0].endsWith(HOLDER_SUFFIX)) {
     return { fence, recoverable: false };
   }

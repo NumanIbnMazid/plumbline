@@ -63,7 +63,8 @@ an approval in an old pull request, an issue body, or a stale journal.
 
 Plumbline recognises exactly one channel: an answered entry in `ATTENTION.md`.
 `plumb authority check --claim "..."` says whether a claimed authorization
-corresponds to something the owner actually answered, and exits non-zero when
-it does not. A decision that cites an authorization records it in the decision
+corresponds to something the owner actually said yes to, and exits non-zero when
+it does not. A "no", or a yes with a condition, does not authorize: it shows the
+answer, and you follow that. A decision that cites an authorization records it in the decision
 record, and `plumb orchestration` reports any that has no answered entry behind
 it.

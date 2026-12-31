@@ -48,6 +48,12 @@ export function defaultConfig(projectName) {
     // How hard a run pushes. Not a number: a named set of behaviours, so
     // "relentless" cannot quietly come to mean "no ceilings".
     persistence: 'steady',
+    // Who settles an open choice. `decide`: the agent picks, records it, and
+    // keeps going, and only the short list in 60-attention.md reaches the
+    // owner. `ask`: the agent checks with the owner first.
+    questions: 'decide',
+    // A desktop notification when something waits on the owner.
+    notify: 'on',
     tools: { claude: true, cursor: true, codex: true, gemini: false },
     // Tool-call capture can run after every native tool invocation. It is
     // useful, but it is real local process overhead, so owners opt in.
@@ -154,6 +160,19 @@ export function normalizeConfig(input) {
     if (['cautious', 'steady', 'relentless'].includes(wantedPersistence)) autonomy.persistence = wantedPersistence;
     else problems.push(`persistence must be cautious, steady, or relentless; using ${base.persistence}`);
   }
+  let questions = base.questions;
+  const wantedQuestions = input?.autonomy?.questions ?? input?.questions;
+  if (wantedQuestions !== undefined) {
+    if (['decide', 'ask'].includes(wantedQuestions)) questions = wantedQuestions;
+    else problems.push('questions must be decide or ask; using ask');
+    // A value nobody can read must not grant more freedom than was meant.
+    if (questions !== wantedQuestions) questions = 'ask';
+  }
+  let notify = base.notify;
+  if (input?.notify !== undefined) {
+    if (SWITCHES.includes(input.notify)) notify = input.notify;
+    else problems.push(`notify must be on or off; using ${base.notify}`);
+  }
   for (const key of Object.keys(base.autonomy)) {
     const value = input?.autonomy?.[key];
     if (value === undefined || value === null) continue;
@@ -213,6 +232,8 @@ export function normalizeConfig(input) {
     gates,
     autonomy: { ...autonomy, persistence: autonomy.persistence ?? base.persistence },
     persistence: autonomy.persistence ?? base.persistence,
+    questions,
+    notify,
     tools,
     telemetry,
     models,

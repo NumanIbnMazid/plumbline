@@ -4,7 +4,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, statSync, lstatSync, mkd
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 import { dirname, isAbsolute, join } from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, describe as nodeDescribe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { normalizeConfig, readConfig } from '../src/lib/config.mjs';
@@ -66,6 +66,7 @@ import {
   manualCliCommand,
   plainCommandSet,
   quoteCommand,
+  stableNodePath,
 } from '../src/lib/commands.mjs';
 import { privateLayout, readOwnershipState } from '../src/lib/private-state.mjs';
 import {
@@ -137,6 +138,18 @@ import { LedgerView, ledgerRuns } from '../dash/app/views/ledger.js';
 import { createFindingRequestGate, unitRows } from '../dash/app/views/runs.js';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
+
+/**
+ * One slice of this file, for `scripts/run-tests.mjs` to run several at once.
+ * Every group belongs to exactly one slice; without PLUMB_TEST_SLICE they all
+ * run. The wiring group is as long as the others together, so it is alone.
+ */
+const [SLICE, SLICES] = (process.env.PLUMB_TEST_SLICE ?? '0/1').split('/').map(Number);
+let groups = 0;
+function describe(name, ...rest) {
+  const slice = SLICES === 1 || name === 'private automatic wiring' ? 0 : 1 + (groups++ % (SLICES - 1));
+  if (slice === SLICE) nodeDescribe(name, ...rest);
+}
 const INSTALL_MODULE = new URL('../src/lib/install.mjs', import.meta.url).href;
 const RUN_CONTROL_MODULE = new URL('../src/lib/run-control.mjs', import.meta.url).href;
 const RUNS_MODULE = new URL('../src/lib/runs.mjs', import.meta.url).href;
@@ -166,12 +179,13 @@ function seedFixtureSurface(root) {
   }
   for (const path of [
     '.plumbline/core', '.plumbline/project', '.plumbline/WORKFLOW.md',
-    '.plumbline/commands', '.plumbline/agents',
-    '.claude/commands', '.claude/agents',
-    '.cursor/rules', '.cursor/commands', '.cursor/agents',
-    '.codex/prompts', '.codex/agents',
+    '.plumbline/agents', '.agents/skills',
+    '.claude/skills', '.claude/agents',
+    '.cursor/rules', '.cursor/agents', '.codex/agents',
   ]) {
     const source = join(FIXTURE_SURFACE, path);
+    // A project whose directory is a link keeps it.
+    if (lstatSync(join(root, path), { throwIfNoEntry: false })?.isSymbolicLink()) continue;
     if (existsSync(source)) cpSync(source, join(root, path), { recursive: true, force: false, errorOnExist: false });
   }
 }
@@ -234,6 +248,8 @@ function statusLineCommand(root, options) {
 // in the developer's real ~/.plumbline/projects.json.
 const registryHome = mkdtempSync(join(tmpdir(), 'plumbline-registry-'));
 process.env.PLUMBLINE_HOME = registryHome;
+// No test may put a notification on someone's screen.
+process.env.PLUMBLINE_NOTIFY = 'off';
 temps.push(registryHome);
 
 function scratch() {
@@ -597,7 +613,7 @@ describe('install', () => {
     const posix = contextCommand(root, { win: false });
     const windows = contextCommand(root, { win: true });
     for (const command of [posix, windows]) {
-      assert.ok(command.includes(realpathSync(process.execPath)));
+      assert.ok(command.includes(stableNodePath(realpathSync(process.execPath))));
       assert.ok(command.includes(realpathSync(join(FIXTURE_RUNTIME, 'bin', 'plumb.mjs'))));
       assert.doesNotMatch(command, /\|\||\bnpx\b|(^|\s)plumb context/, 'there is no PATH or registry fallback');
     }
@@ -733,7 +749,7 @@ describe('install', () => {
     // uncanonical identity would wire commands the installation then refuses
     // to recognise as its own.
     const commands = productionAutomaticCommands(root, { sourceRoot: alias });
-    assert.equal(commands.identity.nodePath, realpathSync(process.execPath));
+    assert.equal(commands.identity.nodePath, stableNodePath(realpathSync(process.execPath)));
     assert.equal(commands.identity.sourceRoot, realpathSync(alias));
     assert.equal(commands.identity.sourceScript, realpathSync(join(PKG, 'bin', 'plumb.mjs')));
     assert.doesNotMatch(commands.claudeContext, /package-alias/);
@@ -985,44 +1001,86 @@ describe('install', () => {
     assert.ok(!existsSync(claudeLocalFile(root)), 'planning remains read-only');
   });
 
-  it('installs slash commands into each tool that reads them', () => {
+  it('installs the workflow as skills in the shared and Claude directories', () => {
     const root = scratch();
     install(root);
     const names = commandNames();
     assert.ok(names.includes('/plumb-run'), 'ships a command to start a run');
     assert.ok(names.includes('/plumb-resume'), 'ships a command to resume one');
 
-    for (const dir of ['.plumbline/commands', '.claude/commands', '.cursor/commands', '.codex/prompts']) {
+    for (const dir of ['.agents/skills', '.claude/skills']) {
       for (const name of names) {
-        const file = join(root, dir, `${name.slice(1)}.md`);
+        const file = join(root, dir, name.slice(1), 'SKILL.md');
         assert.ok(existsSync(file), `${file} installed`);
       }
     }
     // They must be usable as prompts, not just present.
-    const body = readFileSync(join(root, '.claude', 'commands', 'plumb-run.md'), 'utf8');
-    assert.match(body, /^---\ndescription: /, 'carries frontmatter the tool can index');
-    assert.match(body, /\$ARGUMENTS/, 'accepts the request the owner types');
+    const body = readFileSync(join(root, '.claude', 'skills', 'plumb-run', 'SKILL.md'), 'utf8');
+    assert.match(body, /^---\nname: plumb-run\ndescription: /, 'carries frontmatter the tool can index');
+    assert.doesNotMatch(body, /\$ARGUMENTS/, 'argument syntax differs per tool, so none is written');
     assert.match(body, /\.plumbline\/core\//, 'points the agent at the rules');
   });
 
-  it('converts commands to TOML for Gemini and keeps the prompt body', () => {
+  it('writes Gemini agent tools as the list of its own names it validates', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'x', tools: { gemini: true } }));
+    install(root);
+    const role = readFileSync(join(root, '.gemini', 'agents', 'reviewer.md'), 'utf8');
+    assert.match(role, /^tools:\n  - read_file\n  - grep_search\n  - glob\n  - run_shell_command\n/m);
+    assert.ok(!existsSync(join(root, '.gemini', 'commands')), 'the shared skills cover it');
+  });
+
+  it('removes the command files earlier versions wrote, and keeps one the owner changed', () => {
     const root = scratch();
     install(root);
-    writeFileSync(
-      join(root, 'plumbline.config.json'),
-      JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: true, codex: true, gemini: true } }),
-    );
-    upgrade(root);
-    const toml = readFileSync(join(root, '.gemini', 'commands', 'plumb-run.toml'), 'utf8');
-    assert.match(toml, /^description = "/, 'Gemini indexes on description');
-    assert.ok(toml.includes('prompt = ' + '"'.repeat(3)), 'body carried as a TOML prompt');
-    assert.doesNotMatch(toml, /^---$/m, 'markdown frontmatter stripped, not left in the prompt');
-    assert.match(toml, /\$ARGUMENTS/);
+    // The text 0.1.0 shipped, kept apart because the current one keeps changing.
+    const shipped = readTemplate(join(PKG, 'test', 'fixtures', 'v0.1', 'plumb-run.md'));
+    for (const dir of ['.claude/commands', '.codex/prompts', '.plumbline/commands']) {
+      mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, dir, 'plumb-run.md'), shipped);
+    }
+    writeFileSync(join(root, '.claude/commands/plumb-check.md'), 'my own check');
+    writeFileSync(join(root, '.claude/commands/deploy.md'), 'mine');
+    const { actions } = install(root);
+    assert.ok(!existsSync(join(root, '.codex/prompts')) && !existsSync(join(root, '.plumbline/commands')));
+    assert.deepEqual(readdirSync(join(root, '.claude/commands')).sort(), ['deploy.md', 'plumb-check.md']);
+    assert.ok(actions.some((entry) => entry.item === '.claude/commands/plumb-check.md' && /you changed it/.test(entry.action)));
+  });
+
+  it('leaves a linked Claude skills directory to the shared copy', {
+    skip: process.platform === 'win32' ? 'directory symlink permissions vary on Windows' : false,
+  }, () => {
+    const root = scratch();
+    mkdirSync(join(root, '.agents', 'skills'), { recursive: true });
+    mkdirSync(join(root, '.claude'));
+    symlinkSync('../.agents/skills', join(root, '.claude', 'skills'));
+    install(root);
+    assert.ok(existsSync(join(root, '.claude', 'skills', 'plumb-run', 'SKILL.md')), 'reached through the link');
+    assert.ok(lstatSync(join(root, '.claude', 'skills')).isSymbolicLink());
+  });
+
+  it('gives Cursor its own stop answer, and never blocks a turn the guard already continued', () => {
+    const root = scratch();
+    writeFileSync(join(root, 'plumbline.config.json'), JSON.stringify({ projectName: 'x', guard: 'on', gates: [{ name: 't', command: ['true'] }] }));
+    install(root);
+    const { dir } = createRun(projectPaths(root), { slug: 'claim', goal: 'g' });
+    writeFileSync(join(dir, 'completion.json'), '{"evidence":"done"}');
+    const guard = (args, event) => spawnSync(process.execPath, [join(PKG, 'bin', 'plumb.mjs'), 'guard', 'stop', ...args], {
+      cwd: root, input: JSON.stringify(event), encoding: 'utf8',
+    });
+    assert.equal(guard([], {}).status, 2);
+    assert.equal(guard([], { stop_hook_active: true }).status, 0);
+    const cursor = guard(['--format', 'cursor-hook'], { loop_count: 0 });
+    assert.equal(cursor.status, 0);
+    assert.match(JSON.parse(cursor.stdout).followup_message, /no passing gate/);
+    // Cursor counts over the conversation, so one follow-up must not end the guard.
+    assert.match(guard(['--format', 'cursor-hook'], { loop_count: 1 }).stdout, /no passing gate/);
+    assert.equal(guard(['--format', 'cursor-hook'], { loop_count: 3 }).stdout, '');
   });
 
   it('survives a CRLF checkout, which is how Windows clones these files', () => {
     // Git checks templates out with CRLF on Windows. Reading them verbatim left
-    // raw frontmatter inside the Gemini prompt and reported permanent drift on
+    // raw frontmatter in generated files and reported permanent drift on
     // files Plumbline had just written, so template reads are normalised.
     const crlf = readTemplate(join(PKG, 'src', 'templates', 'commands', 'plumb-run.md'));
     assert.doesNotMatch(crlf, /\r/, 'template reads are normalised to LF');
@@ -1033,9 +1091,7 @@ describe('install', () => {
       JSON.stringify({ projectName: 'x', tools: { claude: true, cursor: false, codex: false, gemini: true } }),
     );
     install(root);
-    const toml = readFileSync(join(root, '.gemini', 'commands', 'plumb-run.toml'), 'utf8');
-    assert.doesNotMatch(toml, /^---/m, 'frontmatter stripped regardless of line endings');
-    assert.doesNotMatch(readFileSync(join(root, '.claude', 'commands', 'plumb-run.md'), 'utf8'), /\r/);
+    assert.doesNotMatch(readFileSync(join(root, '.claude', 'skills', 'plumb-run', 'SKILL.md'), 'utf8'), /\r/);
 
     // And a second install must report no drift rather than rewriting forever.
     const drift = checkInstall(projectPaths(root), readConfig(join(root, 'plumbline.config.json'))).findings;
@@ -1049,10 +1105,10 @@ describe('install', () => {
       JSON.stringify({ projectName: 'x', tools: { claude: false, cursor: false, codex: false, gemini: false } }),
     );
     install(root);
-    // Every tool switched off, yet the prompts must still exist for a tool that
-    // has no command system at all.
-    assert.ok(existsSync(join(root, '.plumbline', 'commands', 'plumb-run.md')));
-    assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.plumbline\/commands\//);
+    // Every tool switched off, yet the workflow must still exist for a tool
+    // that has no skills at all.
+    assert.ok(existsSync(join(root, '.agents', 'skills', 'plumb-run', 'SKILL.md')));
+    assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), /\.agents\/skills\//);
   });
 
   it('does not write commands for a tool that is switched off', () => {
@@ -1064,14 +1120,14 @@ describe('install', () => {
     );
     execFileSync('rm', ['-rf', join(root, '.cursor')]);
     upgrade(root);
-    assert.ok(existsSync(join(root, '.claude', 'commands', 'plumb-run.md')));
-    assert.ok(!existsSync(join(root, '.cursor', 'commands')), 'cursor disabled, so nothing written for it');
+    assert.ok(existsSync(join(root, '.claude', 'skills', 'plumb-run', 'SKILL.md')));
+    assert.ok(!existsSync(join(root, '.cursor')), 'cursor disabled, so nothing written for it');
   });
 
   it('replaces a stale command body on upgrade', () => {
     const root = scratch();
     install(root);
-    const file = join(root, '.claude', 'commands', 'plumb-check.md');
+    const file = join(root, '.claude', 'skills', 'plumb-check', 'SKILL.md');
     writeFileSync(file, 'stale\n');
     upgrade(root);
     assert.match(readFileSync(file, 'utf8'), /plumb check --gates/, 'managed command restored');
@@ -1307,7 +1363,7 @@ describe('private automatic wiring', () => {
       for (const [file, content] of files) assert.equal(readFileSync(file, 'utf8'), content, `${name}: ${file}`);
       assert.deepEqual(
         excludeLinesAdded(beforeExclude, readFileSync(privateLayout(root).excludePath)),
-        ['.claude/agent-memory/'],
+        ['.claude/agent-memory/', '.plumbline/runs/'],
         `${name}: no exclude for existing settings`,
       );
       assert.ok(first.actions.some((entry) => /existing settings preserved;.*manual refresh required/.test(entry.action)), `${name}: degraded action`);
@@ -1774,8 +1830,11 @@ describe('private automatic wiring', () => {
       'Cursor enforces readonly instead — the allowlist is not silently honoured');
     assert.equal(find('codex', 'tools').effect, 'dropped',
       'a tool allowlist in a Codex prompt is guidance, never enforcement');
+    assert.equal(gaps.some((gap) => gap.field === 'memory'), false, 'no shipped role declares it any more');
+    writeFileSync(join(root, '.plumbline', 'agents', 'keeper.md'), '---\nname: keeper\nmemory: project\n---\n\nKeep.\n');
+    const withMemory = agentRenderGaps(root, { ...all, tools: { claude: true, cursor: true, codex: true, gemini: true } });
     for (const host of ['gemini', 'cursor', 'codex']) {
-      assert.equal(find(host, 'memory').effect, 'dropped', host);
+      assert.equal(withMemory.find((gap) => gap.host === host && gap.field === 'memory').effect, 'dropped', host);
     }
     // A gap is only reported for a host the project actually uses.
     assert.equal(agentRenderGaps(root, { tools: { claude: true, cursor: false, codex: false, gemini: false } }).length, 0);
@@ -2003,7 +2062,7 @@ describe('private automatic wiring', () => {
     assert.deepEqual(hooks, {
       hooks: {
         SessionStart: [{
-          matcher: 'startup|resume|clear|compact',
+          matcher: 'startup|resume|clear|compact|fork',
           hooks: [{ type: 'command', command: commands.codexContext }],
         }],
         Stop: [{ hooks: [{ type: 'command', command: commands.guards.Stop }] }],
@@ -2015,7 +2074,7 @@ describe('private automatic wiring', () => {
     // become shared history.
     assert.deepEqual(
       excludeLinesAdded(excludeBefore, readFileSync(privateLayout(root).excludePath)),
-      ['.codex/hooks.json'],
+      ['.codex/hooks.json', '.plumbline/runs/'],
     );
     const excludeIndex = result.actions.findIndex((entry) => /Codex local exclude/.test(entry.action));
     const settingsIndex = result.actions.findIndex((entry) => entry.item === '.codex/hooks.json');
@@ -2052,13 +2111,13 @@ describe('private automatic wiring', () => {
       version: 1,
       hooks: {
         sessionStart: [{ command: commands.cursorContext }],
-        stop: [{ command: commands.guards.Stop }],
+        stop: [{ command: commands.cursorStop }],
       },
     }, 'Cursor\'s own shape: version 1, camelCase events, flat entries');
 
     assert.deepEqual(
       excludeLinesAdded(excludeBefore, readFileSync(privateLayout(root).excludePath)),
-      ['.cursor/hooks.json'],
+      ['.cursor/hooks.json', '.plumbline/runs/'],
     );
     // The alwaysApply rule is still installed: it is the only thing governing a
     // cloud agent, which never runs sessionStart.
@@ -2512,7 +2571,7 @@ describe('private automatic wiring', () => {
     assert.equal(existsSync(file), false, 'no private command recreated in the tracked worktree path');
     assert.equal(execFileSync('git', ['show', `:${relativePath}`], { cwd: root, encoding: 'utf8' }), indexBefore,
       'tracked index bytes remain exact');
-    assert.deepEqual(excludeLinesAdded(excludeBefore, readFileSync(excludeFile)), ['.claude/agent-memory/'],
+    assert.deepEqual(excludeLinesAdded(excludeBefore, readFileSync(excludeFile)), ['.claude/agent-memory/', '.plumbline/runs/'],
       'tracked path is not locally excluded');
     assert.ok(result.actions.some((entry) => entry.item === relativePath
       && /tracked path; automatic creation refused; manual refresh required/.test(entry.action)));
@@ -3599,7 +3658,8 @@ describe('session digest', () => {
     writeAttention(dir, { level: 'A1', question: 'Ship now?', why: 'w', needed: 'yes or no' });
     const digest = sessionDigest(paths, readConfig(paths.config));
     assert.match(digest, /UNFINISHED RUNS/);
-    assert.match(digest, /AWAITING OWNER: Ship now\?/);
+    assert.match(digest, /WAITING ON THE OWNER[\s\S]*Ship now\?[\s\S]*AWAITING OWNER: listed above/);
+    assert.equal(digest.match(/Ship now\?/g).length, 1, 'one question is asked once');
   });
 
   it('keeps context and hud on one bounded line for every open-run state', () => {
@@ -5290,7 +5350,7 @@ describe('built-in agents', () => {
     install(root);
     for (const agent of agentCatalog().filter((entry) => entry.spawnable)) {
       const body = readFileSync(join(root, '.cursor', 'agents', `${agent.name}.md`), 'utf8');
-      assert.match(body, new RegExp(`^readonly: ${agent.writes ? 'false' : 'true'}$`, 'm'), agent.name);
+      assert.match(body, new RegExp(`^readonly: ${agent.writes || agent.name === 'verifier' ? 'false' : 'true'}$`, 'm'), agent.name);
     }
   });
 
@@ -5336,7 +5396,7 @@ describe('built-in agents', () => {
     assert.match(readFileSync(join(root, '.codex', 'agents', 'planner.toml'), 'utf8'), /^model = "test-strong-1"$/m);
   });
 
-  it('keeps agent memory native to Claude and gives reviewers a persistent one', () => {
+  it('gives no shipped role agent memory, because Claude adds Write and Edit with it', () => {
     const root = scratch();
     writeFileSync(
       join(root, 'plumbline.config.json'),
@@ -5344,7 +5404,7 @@ describe('built-in agents', () => {
     );
     install(root);
     for (const role of ['reviewer', 'security-reviewer', 'verifier']) {
-      assert.match(readFileSync(join(root, '.claude', 'agents', `${role}.md`), 'utf8'), /^memory: project$/m, role);
+      assert.doesNotMatch(readFileSync(join(root, '.claude', 'agents', `${role}.md`), 'utf8'), /^memory:/m, role);
     }
     // Tools that do not document the field must not receive it.
     assert.doesNotMatch(readFileSync(join(root, '.cursor', 'agents', 'reviewer.md'), 'utf8'), /^memory:/m);
@@ -5379,7 +5439,7 @@ describe('built-in agents', () => {
     );
     writeFileSync(join(root, '.plumbline', 'skills', 'release-notes', 'template.md'), '## Notes\n');
     upgrade(root);
-    for (const dir of ['.claude/skills', '.gemini/skills']) {
+    for (const dir of ['.claude/skills', '.agents/skills']) {
       assert.match(readFileSync(join(root, dir, 'release-notes', 'SKILL.md'), 'utf8'), /Draft them/, dir);
       assert.ok(existsSync(join(root, dir, 'release-notes', 'template.md')), `${dir} carries the whole skill folder`);
     }
@@ -5870,6 +5930,20 @@ describe('cli', () => {
     const command = settings.hooks.SessionStart.at(-1).hooks[0].command;
     const hooked = JSON.parse(execSync(command, { cwd: root, encoding: 'utf8' }));
     assert.deepEqual(hooked, direct, 'the installed Gemini command writes only the documented JSON envelope');
+  });
+
+  it('a preview never writes, and a command without one says so', () => {
+    const root = scratch();
+    install(root);
+    const rules = join(root, '.plumbline', 'core', '00-golden-rules.md');
+    writeFileSync(rules, 'an older rule file\n');
+    assert.match(run(['upgrade', '--dry-run'], root), /Nothing was written/);
+    assert.equal(readFileSync(rules, 'utf8'), 'an older rule file\n');
+    for (const args of [['update', '--dry-run'], ['projects', 'prune', '--dry-run'], ['service', 'uninstall', 'r', '--dry-run']]) {
+      assert.throws(() => run(args, root), /has no preview/);
+    }
+    run(['upgrade'], root);
+    assert.notEqual(readFileSync(rules, 'utf8'), 'an older rule file\n');
   });
 
   it('init --dry-run discloses the Claude status-line mutation', () => {

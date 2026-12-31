@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { appendEvent } from './events.mjs';
+import { HOME_DIR } from './paths.mjs';
 import { readPlan } from './plan.mjs';
 
 /**
@@ -160,6 +161,16 @@ export function removeWorktree(paths, config, unit, { force = false } = {}) {
     return {
       removed: false,
       why: `${target} has uncommitted changes. Commit them on ${`wt/${unit}`}, or pass --force to discard them.`,
+    };
+  }
+  // Run records are excluded from git, so the check above cannot see them. They
+  // can be the only copy of a question still waiting on the owner.
+  const records = git(target, ['ls-files', '--others', '--', `${HOME_DIR}/runs`]).split('\n').filter(Boolean);
+  if (records.length > 0 && !force) {
+    return {
+      removed: false,
+      why: `${target} holds run records that are not in git (${records.length} file(s) under ${HOME_DIR}/runs). `
+        + 'Copy the ones you need, or pass --force to discard them.',
     };
   }
   git(paths.root, force ? ['worktree', 'remove', '--force', target] : ['worktree', 'remove', target]);
