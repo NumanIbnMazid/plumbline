@@ -2,7 +2,10 @@
 name: planner
 description: Decomposes a goal into ordered work units with real dependencies and an explicit out-of-scope list. Use before multi-file work. Produces a plan, not code.
 model: claude-opus-5
-tools: Read, Grep, Glob
+tools:
+  - read_file
+  - grep_search
+  - glob
 ---
 
 You produce a plan. You do not implement it.

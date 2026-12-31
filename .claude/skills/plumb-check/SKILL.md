@@ -1,4 +1,5 @@
 ---
+name: plumb-check
 description: Verify the governance surface and run the project's gates
 ---
 

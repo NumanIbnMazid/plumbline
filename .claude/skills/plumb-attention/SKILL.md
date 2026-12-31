@@ -1,10 +1,11 @@
 ---
+name: plumb-attention
 description: Escalate a decision to me properly instead of guessing
 ---
 
 Raise an owner-attention entry about:
 
-$ARGUMENTS
+(what the owner wrote along with this skill)
 
 First read `.plumbline/core/60-attention.md` and pick the level honestly:
 
@@ -20,17 +21,17 @@ First read `.plumbline/core/60-attention.md` and pick the level honestly:
 Before escalating, check whether the repository already answers it. An
 avoidable question costs me more than it costs you.
 
-Then append the entry to the run's `ATTENTION.md` in exactly this shape:
+Then put it in my inbox. This records it and shows me a notification:
 
+```bash
+plumb ask "<the decision, as a question>" \
+  --why "<what it affects, in plain language>" \
+  --recommend "<the option you would pick, and why>" \
+  --alternatives "<real options with trade-offs>" \
+  --needed "<the exact answer or action that unblocks>"
 ```
-## [A1] <the decision, stated as a question>   <timestamp>
-WHY IT MATTERS: <impact in plain language, no jargon>
-RECOMMENDATION: <the option you would pick, and why>
-ALTERNATIVES: <real options with trade-offs — not a menu dump>
-NEEDED FROM YOU: <the exact answer or action that unblocks>
-PARKED: <what is waiting on this>
-CONTINUING: <what is not>
-```
+
+Add `--stop` for an A2.
 
 An escalation without a recommendation just moves your work onto me. Include
 one, even when you are unsure — say what you would do and how confident you

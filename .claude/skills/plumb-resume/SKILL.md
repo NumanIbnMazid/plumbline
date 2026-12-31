@@ -1,15 +1,19 @@
 ---
+name: plumb-resume
 description: Resume an unfinished run from its checkpoint, assuming nothing
 ---
 
-Resume the unfinished Plumbline run$ARGUMENTS.
+Resume the unfinished Plumbline run.
 
 Treat this as a cold start. Whatever an earlier session knew is gone; the files
 are the only truth.
 
 1. **Find it.** `plumb status` lists every run and its state. If I named one
-   above, use that; if there is exactly one unfinished run, use it; if there are
-   several and I did not say which, ask.
+   above, use that. Otherwise take the unfinished run with the latest activity
+   and say which one you picked. Skip a run that something else is working on:
+   its `driver.json` has an `expires` time still ahead, or its `supervisor.lock`
+   names a process that is running. Skip one that stopped on an A2, too; that
+   one waits for my answer.
 
 2. **Read the rules from disk** — `.plumbline/core/`, `.plumbline/project/`,
    `plumbline.config.json`. Not from memory, not from this conversation.

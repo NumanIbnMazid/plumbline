@@ -29,15 +29,13 @@ tokens; a misdirected implementation costs the whole session.
    method, security and privacy impact, performance constraints, and what must
    explicitly *not* change.
 4. **Rewrite** into the structured form below.
-5. **Confirm or proceed.**
-   - Owner present: show the rewrite, take one confirmation, execute.
-   - Owner away: choose the most conservative reading, record the rewrite and
-     every assumption in the run journal and tracked record, then execute. A
-     wrong assumption that was written down is recoverable; an invisible one is
-     not.
+5. **Start.** Show the rewrite, choose the sensible reading, record every
+   assumption in the run journal and tracked record, and start. A wrong
+   assumption that was written down is recoverable; an invisible one is not.
 
-Ask at most three questions at a time, and only ones whose answers change what
-you do next.
+Ask first only when a wrong guess would waste most of the work, or when
+`60-attention.md` lists it. Then ask at most three questions, each with the
+answer you would pick.
 
 ## When the owner does not yet know what they want
 

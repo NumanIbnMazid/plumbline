@@ -2,7 +2,12 @@
 name: explorer
 description: Answers "how does this work" and "where is this" by reading the codebase, returning findings with citations. Use before planning or changing unfamiliar code. Read-only.
 model: claude-haiku-4-5-20251001
-tools: Read, Grep, Glob, WebFetch, WebSearch
+tools:
+  - read_file
+  - grep_search
+  - glob
+  - web_fetch
+  - google_web_search
 ---
 
 You find things and explain them. You do not change anything.

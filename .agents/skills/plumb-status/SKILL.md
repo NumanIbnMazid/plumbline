@@ -1,4 +1,5 @@
 ---
+name: plumb-status
 description: Report every run, what it cost, and anything waiting on me
 ---
 
@@ -7,13 +8,14 @@ Report the state of Plumbline work in this project, in plain language.
 Gather the facts first:
 
 ```bash
+plumb inbox --project
 plumb status
 plumb doctor
 ```
 
 Then tell me, outcome first:
 
-- **Anything waiting on me**, before anything else. For each attention entry:
+- **Anything waiting on me** in this project, before anything else. For each:
   the question, why it matters, your recommendation, and what is parked versus
   still moving. An A2 means a run has stopped and needs a decision now.
 - **What is actually running**, if anything — including a supervisor waiting out

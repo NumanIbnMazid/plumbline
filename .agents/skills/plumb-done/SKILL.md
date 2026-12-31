@@ -1,6 +1,9 @@
-description = "Prove a run is finished, then record the completion signal"
-prompt = """
-Close out the current Plumbline run$ARGUMENTS — but only if it is genuinely
+---
+name: plumb-done
+description: Prove a run is finished, then record the completion signal
+---
+
+Close out the current Plumbline run — but only if it is genuinely
 finished. This command records evidence, it does not manufacture it.
 
 1. **Check the backlog is actually empty.** Read the run's `checkpoint.md`.
@@ -11,7 +14,19 @@ finished. This command records evidence, it does not manufacture it.
    Written on a branch is not done. If integration is still pending, say so and
    keep the honest pre-merge status.
 
-3. **Use the canonical close command.** It runs the configured gates, refuses
+3. **Hand over what only I can do.** If something still needs me, such as a
+   sign-in or a test on my device, ask for each one now, before closing, and
+   name this run. Once it is closed, an ask without a name goes to whichever
+   other run is open:
+
+   ```bash
+   plumb ask "<the step, as a question>" --run <runId> --why "..." --needed "..."
+   ```
+
+   List them at the end of your reply under "Waiting on you". A note in the
+   checkpoint does not count.
+
+4. **Use the canonical close command.** It runs the configured gates, refuses
    a failure, writes the completion signal, clears the heartbeat and lock, and
    prints the same evidence-derived one-page summary used by `plumb summary`:
 
@@ -19,7 +34,7 @@ finished. This command records evidence, it does not manufacture it.
    plumb run close <runId>
    ```
 
-4. **Update the tracked item** to its final state. Read it back before calling
+5. **Update the tracked item** to its final state. Read it back before calling
    the run Done.
 
 The supervisor stops relaunching once this file exists, so do not write it to
@@ -43,4 +58,3 @@ heartbeat, releases the supervisor lock, and prints the outcome-first summary.
 
 Never hand-write `completion.json`. That is how a bespoke shape got past review
 once and the guard mishandled it for a day.
-"""

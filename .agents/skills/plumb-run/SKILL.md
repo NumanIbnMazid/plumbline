@@ -1,8 +1,11 @@
-description = "Start a governed run for a piece of work, refining the request first"
-prompt = """
+---
+name: plumb-run
+description: Start a governed run for a piece of work, refining the request first
+---
+
 Start a governed Plumbline run for this request:
 
-$ARGUMENTS
+(what the owner wrote along with this skill)
 
 Work through it in this order, and do not skip the refinement.
 
@@ -16,8 +19,8 @@ Work through it in this order, and do not skip the refinement.
    question, answer it — do not start building. Otherwise produce the structured
    form: GOAL, CONTEXT (from reading this repository, not from asking me),
    SCOPE with an explicit out-of-scope list, ACCEPTANCE, VERIFICATION,
-   ASSUMPTIONS. Ask me at most three questions, and only ones whose answers
-   change what you do.
+   ASSUMPTIONS. Then start. Don't wait for my approval; record what you
+   assumed. Ask first only for what `.plumbline/core/60-attention.md` lists.
 
 3. **Track it** per `.plumbline/core/10-process.md` and this project's tracker
    rule in `.plumbline/project/`.
@@ -37,7 +40,10 @@ Work through it in this order, and do not skip the refinement.
    items between Done, In flight, and Not started as reality changes, and
    record assumptions you made without me.
 
+Keep going until the backlog is empty. When you stop, end your reply with
+"Waiting on you" and anything I have to do or decide, or leave it out if there is
+nothing.
+
 If this run is meant to continue unattended, tell me the exact command to
 supervise it (`plumb watch <runId> -- <agent command>`) rather than assuming
 which agent I want to run.
-"""
