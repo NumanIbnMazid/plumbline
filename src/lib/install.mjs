@@ -152,10 +152,15 @@ function automaticActionEntries(layout, wiring, excludes) {
   const actions = [];
   if (wiring.claude) {
     const exclude = excludes.entries.find((entry) => entry.path === '.claude/settings.local.json');
+    const claudeCurrent = wiring.claude.actions
+      .filter((entry) => entry.item.startsWith('.claude/settings.local.json'))
+      .every((entry) => entry.action === 'unchanged' || entry.action === 'disabled (config off)');
     actions.push({
       item: layout.excludePath ?? '.claude/settings.local.json',
       action: exclude
         ? `${exclude.action} Claude local exclude`
+        : claudeCurrent
+          ? 'unchanged'
         : wiring.claude.workspace.tracked
         ? 'not-applicable (tracked Claude local settings)'
         : 'not-applicable (existing Claude settings preserved)',
@@ -168,6 +173,8 @@ function automaticActionEntries(layout, wiring, excludes) {
       item: layout.excludePath ?? '.gemini/settings.json',
       action: exclude
         ? `${exclude.action} Gemini local exclude`
+        : wiring.gemini.action === 'unchanged'
+          ? 'unchanged'
         : wiring.gemini.workspace.tracked
         ? 'not-applicable (tracked Gemini settings)'
         : 'not-applicable (existing Gemini settings preserved)',
@@ -187,6 +194,8 @@ function automaticActionEntries(layout, wiring, excludes) {
       item: layout.excludePath ?? CODEX_HOOKS_FILE,
       action: exclude
         ? `${exclude.action} Codex local exclude`
+        : wiring.codex.action === 'unchanged'
+          ? 'unchanged'
         : wiring.codex.workspace.tracked
         ? 'not-applicable (tracked Codex hooks file)'
         : 'not-applicable (existing Codex hooks preserved)',
@@ -199,6 +208,8 @@ function automaticActionEntries(layout, wiring, excludes) {
       item: layout.excludePath ?? CURSOR_HOOKS_FILE,
       action: exclude
         ? `${exclude.action} Cursor local exclude`
+        : wiring.cursor.action === 'unchanged'
+          ? 'unchanged'
         : wiring.cursor.workspace.tracked
         ? 'not-applicable (tracked Cursor hooks file)'
         : 'not-applicable (existing Cursor hooks preserved)',
@@ -542,6 +553,8 @@ export function readInstalledManifest(pathsOrRoot) {
   return state.status === 'valid' && state.source === 'private' ? state.manifest : null;
 }
 
+export const NOOP_ACTIONS = new Set(['unchanged', 'kept (yours)', 'reuse', 'disabled (config off)']);
+
 export function upgrade(root, options = {}) {
   const canonical = privateLayout(root).projectRoot;
   const paths = projectPaths(canonical);
@@ -554,6 +567,6 @@ export function upgrade(root, options = {}) {
     from: before.status === 'valid' ? before.manifest?.plumbline ?? 'legacy' : 'unknown',
     to: packageVersion(),
     actions: result.actions,
-    unchanged: result.actions.every((entry) => ['unchanged', 'kept (yours)', 'reuse'].includes(entry.action)),
+    unchanged: result.actions.every((entry) => NOOP_ACTIONS.has(entry.action)),
   };
 }

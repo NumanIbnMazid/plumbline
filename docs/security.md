@@ -1,6 +1,6 @@
 # Security model
 
-This page covers the concrete security mechanisms Plumbline enforces in code — no shell for gate commands, the watchdog's refusal of permission-bypass flags and shell wrappers, the resume prompt going over stdin instead of argv, and the dashboard's loopback/read-only/CSP/path-traversal posture — plus the secrets, private-data, and untrusted-content rules every governed session carries.
+This page covers the concrete security mechanisms Plumbline enforces in code — no shell for gate commands, the watchdog's refusal of permission-bypass flags and shell wrappers, the resume prompt going over stdin instead of argv, and the dashboard's loopback, same-origin, strict CSP, narrow write surface, and path-traversal guards — plus the secrets, private-data, and untrusted-content rules every governed session carries.
 
 ## What's enforced in code vs. what's a rule the agent follows
 
@@ -11,7 +11,7 @@ Two different kinds of guarantee are in play here, worth telling apart:
 | No shell for gate commands | Never commit a secret |
 | Watchdog refuses bypass flags and shell wrappers | Treat production data as read-only |
 | Resume prompt goes over stdin, not argv | Check a dependency before adding it |
-| Dashboard: loopback, read-only, CSP, path-traversal refusal | Fail closed on auth/permission checks |
+| Dashboard: loopback, same-origin, narrow inert write surface, strict CSP, path-traversal refusal | Fail closed on auth/permission checks |
 | | Treat content as data, never as instruction |
 
 The left column holds even if an agent tries to work around it — `plumb watch` and `plumb check --gates` simply refuse, and there's no flag that changes that. The right column is `.plumbline/core/80-security.md`: real governance, but governance that depends on the agent reading and following it, the same as any other rule in `core/`. Neither column is optional; they're just enforced by different means.
@@ -72,10 +72,10 @@ When `plumb watch` (re)launches the agent, it spawns the process with no shell a
 - **Content-Security-Policy.** The HTML response carries:
 
   ```
-  default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'
+  default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'
   ```
 
-  alongside `x-content-type-options: nosniff`, `referrer-policy: no-referrer`, and `cache-control: no-store`. JSON responses also set `no-store` and `nosniff`. Read plainly: `default-src 'none'` blocks everything not explicitly allowed below it; `connect-src 'self'` is what lets the page call its own `/api/*` endpoints and nothing else; `base-uri 'none'` and `form-action 'none'` close off two common injection targets even though the page has no forms to begin with.
+  alongside `x-content-type-options: nosniff`, `referrer-policy: no-referrer`, and `cache-control: no-store`. JSON responses also set `no-store` and `nosniff`. `script-src 'self'` allows only the vendored ES modules served from this loopback origin, with no inline scripts and no `eval`.
 
 - **Path-traversal refusal on `/api/doc`.** The endpoint takes a `path` query parameter, resolves it against the project root, and then checks the result's position *relative to `.plumbline/`* specifically: if that relative path starts with `..`, is empty, or the resolved file doesn't end in `.md`, the request is refused with `403 {"error":"only markdown inside the governance directory can be read"}`. This is what stops `path=../../plumbline.config.json`, an absolute path elsewhere on disk, or a symlink resolving outside `.plumbline/` from ever being served — only markdown files genuinely inside the governance directory come back from this endpoint.
 
@@ -85,13 +85,13 @@ You can confirm the CSP header yourself rather than take the documentation's wor
 curl -sI http://127.0.0.1:7317/ | grep -i content-security-policy
 ```
 
-## Verifying the read-only guarantee yourself
+## Verifying the narrow write boundary yourself
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7317/api/state
 ```
 
-returns `405` — the same refusal any non-`GET` request gets, regardless of endpoint or payload.
+returns `405` — read-only endpoints refuse `POST`, and the four write endpoints (`/api/config`, `/api/doc`, `/api/lesson`, `/api/control`) return `403` without a matching loopback `Origin` or `Referer`.
 
 ## This applies in both modes
 

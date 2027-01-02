@@ -974,7 +974,7 @@ describe('install', () => {
 
     const plan = planInstall(root);
     assert.ok(plan.actions.some((entry) => entry.item.endsWith('(status line)')
-      && /existing settings preserved; manual refresh required/.test(entry.action)));
+      && entry.action === 'unchanged'));
     assert.equal(readFileSync(manifestFile, 'utf8'), before.manifest);
     assert.equal(readFileSync(settingsFile, 'utf8'), before.settings);
   });
@@ -5901,7 +5901,7 @@ describe('cli', () => {
 
   it('prints the version and help without a project', () => {
     assert.match(run(['version'], PKG), /\d+\.\d+\.\d+/);
-    assert.match(run(['help'], PKG), /governance harness/);
+    assert.match(run(['help'], PKG), /file-based rules, checkpoints, gates, and local dashboard/);
   });
 
   it('init, check, context, run, and status all work end to end', () => {
@@ -8801,7 +8801,7 @@ describe('the status line reaches the tool without stealing the owner\'s', () =>
     const root = scratch();
     install(root);
     assert.ok(refreshTools(root).some((entry) => entry.item.endsWith('(status line)')
-      && entry.action === 'degraded (existing settings preserved; manual refresh required)'));
+      && entry.action === 'unchanged'));
   });
 });
 

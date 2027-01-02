@@ -11,7 +11,7 @@ plumb run new export-fix --goal "Exports keep their labels" --ticket ACME-412 --
 - `<slug>` (here `export-fix`) must be lowercase kebab-case.
 - `--goal` is required — an unnamed run can't be resumed by a stranger, so `plumb run new` refuses to create one without it.
 - `--ticket` is optional, free text.
-- `--mode` is `M0`, `M1`, or `M2`; **if you omit it, the run defaults to `M2`** (unattended) — pass it explicitly for a session where you're at the keyboard.
+- `--mode` is `M0`, `M1`, or `M2`; **if you omit it, the run defaults to `M0`** (attended). `plumb watch` promotes the run to `M2` when unattended supervision starts.
 
 The run gets an ID of `<today's date>-<slug>`, for example `20260730-export-fix`, and a fresh directory at `.plumbline/runs/20260730-export-fix/`. Its budget ceilings are copied from `plumbline.config.json`'s `budgets` at creation time, so later config edits don't retroactively change a run already in flight.
 
@@ -283,6 +283,7 @@ Use `--dry-run` to see the list first, or `--days N` to change the age.
 plumb run show 20260730-export-fix   # the full run object as JSON: progress, budget, attention, gates
 plumb run gate 20260730-export-fix   # run configured gates and record results into this run's verification.jsonl
 plumb run close 20260730-export-fix  # prove, close, and print the shared session summary
+plumb handoff 20260730-export-fix    # print a portable brief for switching tools or sessions
 plumb summary 20260730-export-fix    # read the same evidence-derived page without closing
 plumb status                         # every run's state, progress, spend, and anything awaiting you
 ```

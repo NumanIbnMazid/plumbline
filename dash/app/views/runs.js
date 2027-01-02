@@ -1,11 +1,38 @@
-import { Bar, Card, Copy, Empty, Pill, StatePill, Term, ago, byUrgency, html, plural } from '../ui.js';
+import {
+  Bar,
+  Card,
+  Copy,
+  Empty,
+  Pill,
+  StatePill,
+  Term,
+  actionableAttention,
+  ago,
+  byUrgency,
+  formatRunSpend,
+  html,
+  plural,
+  runKey,
+} from '../ui.js';
 import { useEffect, useRef, useState } from '../../vendor/preact.js';
-import { api } from '../state.js';
+import { api, resolveSelectedRun } from '../state.js';
 
 const COLUMNS = [
-  { key: 'needs-you', label: 'Needs you', match: (run) => run.attention.length > 0 },
-  { key: 'active', label: 'In progress', match: (run) => ['active', 'paused'].includes(run.state) },
-  { key: 'complete', label: 'Complete', match: (run) => run.state === 'complete' },
+  {
+    key: 'needs-you',
+    label: 'Needs you',
+    match: (run) => actionableAttention(run).length > 0 || run.state === 'stopped',
+  },
+  {
+    key: 'active',
+    label: 'In progress',
+    match: (run) => ['active', 'paused', 'parked'].includes(run.state),
+  },
+  {
+    key: 'complete',
+    label: 'Complete',
+    match: (run) => run.state === 'complete',
+  },
 ];
 
 function backlog(run) {
@@ -233,15 +260,25 @@ function RunControls({ run }) {
 }
 
 function RunCard({ run, onOpen, showProject }) {
-  const tone = run.state === 'complete' ? 'c-ok' : run.state === 'stopped' ? 'c-stop' : run.state === 'parked' ? 'c-park' : 'c-warn';
+  const tone = run.state === 'complete'
+    ? 'c-ok'
+    : run.state === 'stopped'
+      ? 'c-stop'
+      : run.state === 'parked'
+        ? 'c-park'
+        : run.state === 'paused'
+          ? 'c-warn'
+          : 'c-active';
   const { total, pct } = backlog(run);
-  const worst = run.attention.find((entry) => entry.level === 'A2') ?? run.attention[0];
+  const open = actionableAttention(run);
+  const worst = open.find((entry) => entry.level === 'A2') ?? open[0];
   return html`<button type="button" class=${`run-card ${tone}`} onClick=${() => onOpen(run)}>
     <div class="slug truncate">${run.runId}</div>
     ${run.goal ? html`<div class="goal">${run.goal}</div>` : null}
-    ${total > 0 ? html`<${Bar} pct=${pct} tone=${run.state === 'complete' ? 'ok' : ''} />` : null}
+    ${total > 0 ? html`<${Bar} pct=${pct} tone=${run.state === 'complete' ? 'ok' : run.state === 'paused' ? 'warn' : ''} />` : null}
     <div class="meta">
       ${worst ? html`<${Pill} tone=${worst.level === 'A2' ? 'stop' : 'park'}><${Term} k=${worst.level} /><//>` : null}
+      ${!worst && (run.state === 'paused' || run.state === 'stopped') ? html`<${StatePill} state=${run.state} />` : null}
       ${total > 0 ? html`<span>${run.progress.done}/${total} done</span>` : null}
       <span>${ago(run.lastActivity)}</span>
       ${showProject && run.projectName ? html`<span class="truncate">· ${run.projectName}</span>` : null}
@@ -254,16 +291,16 @@ export function RunBoard({ runs, onOpen, showProject = false }) {
   const columns = COLUMNS.map((column) => {
     const items = runs.filter((run) => !placed.has(run) && column.match(run));
     for (const item of items) placed.add(item);
-    return { ...column, items: items.sort(byUrgency) };
+    return { ...column, items: [...items].sort(byUrgency) };
   });
   return html`<div class="board">
     ${columns.map(
-      (column) => html`<div class="column">
+      (column) => html`<div class="column" key=${column.key}>
         <header>${column.label}<span class="n">${column.items.length}</span></header>
         ${column.items.length === 0
           ? html`<p class="empty">Nothing here.</p>`
           : column.items.map(
-              (run) => html`<${RunCard} key=${run.project + run.runId} run=${run} onOpen=${onOpen} showProject=${showProject} />`,
+              (run) => html`<${RunCard} key=${runKey(run)} run=${run} onOpen=${onOpen} showProject=${showProject} />`,
             )}
       </div>`,
     )}
@@ -272,6 +309,7 @@ export function RunBoard({ runs, onOpen, showProject = false }) {
 
 export function RunTable({ runs, onOpen, showProject = false }) {
   if (runs.length === 0) return html`<${Empty}>No runs recorded yet.<//>`;
+  const sorted = [...runs].sort(byUrgency);
   return html`<div class="table-wrap">
     <table class="data">
       <thead>
@@ -286,19 +324,29 @@ export function RunTable({ runs, onOpen, showProject = false }) {
         </tr>
       </thead>
       <tbody>
-        ${runs.sort(byUrgency).map((run) => {
+        ${sorted.map((run) => {
           const { total } = backlog(run);
           const passed = run.gates.filter((gate) => gate.ok).length;
-          return html`<tr class="clickable" key=${run.project + run.runId} onClick=${() => onOpen(run)}>
+          const spend = formatRunSpend(run.budget);
+          return html`<tr class="clickable" key=${runKey(run)} onClick=${() => onOpen(run)}>
             <td>
-              <div class="mono truncate">${run.runId}</div>
+              <button
+                type="button"
+                class="row-link mono truncate"
+                onClick=${(event) => {
+                  event.stopPropagation();
+                  onOpen(run);
+                }}
+              >
+                ${run.runId}
+              </button>
               ${run.goal ? html`<div class="tiny muted truncate">${run.goal}</div>` : null}
             </td>
             ${showProject ? html`<td class="tiny truncate">${run.projectName ?? run.project}</td>` : null}
             <td><${StatePill} state=${run.state} /></td>
             <td class="mono tiny">${total > 0 ? `${run.progress.done}/${total}` : '—'}</td>
-            <td class="mono tiny">
-              ${run.budget.costRecorded ? `$${run.budget.spentUsd.toFixed(2)}` : html`<span class="muted">none recorded</span>`}
+            <td class="mono tiny" title=${spend.detail ?? ''}>
+              ${spend.muted ? html`<span class="muted">${spend.text}</span>` : spend.text}
             </td>
             <td class="mono tiny">${run.gates.length > 0 ? `${passed}/${run.gates.length}` : '—'}</td>
             <td class="tiny muted">${ago(run.lastActivity)}</td>
@@ -309,14 +357,6 @@ export function RunTable({ runs, onOpen, showProject = false }) {
   </div>`;
 }
 
-/**
- * Lessons a run recorded, and the one action that matters: promote.
- *
- * A run proposes, the owner promotes. Nothing an agent writes here reaches the
- * rule surface on its own — that two-step is what keeps `.plumbline/project/`
- * meaning "what the owner decided" rather than an accumulating pile of
- * plausible-sounding notes.
- */
 function Lessons({ run }) {
   const [state, setState] = useState({});
   if (!run.lessons || run.lessons.length === 0) return null;
@@ -358,14 +398,6 @@ function Lessons({ run }) {
 
 const STATUS = { A: 'added', M: 'changed', D: 'deleted', R: 'renamed', C: 'copied' };
 
-/**
- * What the run changed, as a file list you can open one at a time.
- *
- * Whole-diff-at-once is unusable for an overnight run, so the list comes first
- * and a patch is fetched only when a file is opened. A run created before base
- * commits were recorded has no honest baseline, and says so rather than showing
- * the working tree and calling it the run's work.
- */
 function Diff({ run }) {
   const [state, setState] = useState(null);
   const [open, setOpen] = useState(null);
@@ -373,6 +405,9 @@ function Diff({ run }) {
 
   useEffect(() => {
     let cancelled = false;
+    setState(null);
+    setOpen(null);
+    setPatch(null);
     api
       .diff(run.runId, run.project)
       .then((result) => !cancelled && setState(result))
@@ -436,29 +471,34 @@ ${patch ? patch.patch : 'Reading…'}${patch?.truncated ? '\n\n… truncated. Re
   <//>`;
 }
 
-export function RunDetail({ run, onBack }) {
+export function RunDetail({ run, onBack, backLabel = '← All runs' }) {
   const { total, pct } = backlog(run);
   const passed = run.gates.filter((gate) => gate.ok).length;
   const beat = run.supervisor;
+  const spend = formatRunSpend(run.budget);
+  const openAttention = actionableAttention(run);
+  const notes = (run.attention ?? []).filter((entry) => entry.level === 'A0');
+
   return html`<div class="stack">
     <div class="row">
-      <button type="button" class="btn ghost" onClick=${onBack}>← All runs</button>
+      <button type="button" class="btn ghost" onClick=${onBack}>${backLabel}</button>
       <${StatePill} state=${run.state} />
       <${Pill}><${Term} k=${run.mode}>${run.mode}<//><//>
+      ${run.projectName ? html`<${Pill}>${run.projectName}<//>` : null}
       ${run.ticket ? html`<${Pill}>${run.ticket}<//>` : null}
     </div>
 
     <${Card} title=${run.runId}>
       ${run.goal ? html`<p style="margin:0 0 12px">${run.goal}</p>` : null}
-      ${total > 0 ? html`<${Bar} pct=${pct} tone=${run.state === 'complete' ? 'ok' : ''} />` : null}
+      ${total > 0 ? html`<${Bar} pct=${pct} tone=${run.state === 'complete' ? 'ok' : run.state === 'paused' ? 'warn' : ''} />` : null}
       <dl class="kv" style="margin-top:14px">
         <dt>Backlog</dt>
         <dd>${total > 0 ? `${run.progress.done} done · ${run.progress.inflight} in flight · ${run.progress.notStarted} not started` : 'no checkpoint yet'}</dd>
         <dt><${Term} k="spend">Spend<//></dt>
         <dd>
           ${run.budget.costRecorded
-            ? `$${run.budget.spentUsd.toFixed(2)}${run.budget.pct ? ` — ${run.budget.pct}% of ceiling` : ''}`
-            : 'no spend recorded'}
+            ? `${spend.detail ? `$${Number(run.budget.spentUsd || 0).toFixed(2)} (partial: ${spend.detail})` : spend.text}${run.budget.pct ? ` — ${run.budget.pct}% of ceiling` : ''}`
+            : 'not recorded'}
         </dd>
         <dt><${Term} k="gate">Gates<//></dt>
         <dd>${run.gates.length > 0 ? `${passed} of ${run.gates.length} passing` : 'none run here yet'}</dd>
@@ -473,16 +513,28 @@ export function RunDetail({ run, onBack }) {
       </dl>
     <//>
 
-    ${run.attention.length > 0
+    ${openAttention.length > 0
       ? html`<${Card} title="Waiting on you" flush=${true}>
-          ${run.attention.map(
-            (entry, index) => html`<div class=${`attn ${entry.level}`} key=${index}>
+          ${openAttention.map(
+            (entry, index) => html`<div class=${`attn ${entry.level}`} key=${entry.entryId || index}>
               <div class="q">${entry.question}</div>
               ${entry.why ? html`<p class="small" style="margin:6px 0 0">${entry.why}</p>` : null}
               ${entry.recommendation ? html`<p class="small" style="margin:4px 0 0"><strong>Recommended:</strong> ${entry.recommendation}</p>` : null}
               ${entry.needed ? html`<p class="small" style="margin:4px 0 0"><strong>Needed from you:</strong> ${entry.needed}</p>` : null}
               <div class="where">${entry.level} · ${entry.ts}${entry.raisedBy ? ` · raised by ${entry.raisedBy} via ${entry.raisedVia || 'unknown'}` : ''}</div>
               <${AttentionAnswer} run=${run} entry=${entry} index=${index} />
+            </div>`,
+          )}
+        <//>`
+      : null}
+
+    ${notes.length > 0
+      ? html`<${Card} title="Notes (A0)" flush=${true}>
+          ${notes.map(
+            (entry, index) => html`<div class="attn A0" key=${entry.entryId || index}>
+              <div class="q">${entry.question}</div>
+              ${entry.why ? html`<p class="small" style="margin:5px 0 0">${entry.why}</p>` : null}
+              <div class="where">A0 · ${entry.ts} · no action required</div>
             </div>`,
           )}
         <//>`
@@ -524,35 +576,55 @@ export function RunDetail({ run, onBack }) {
         <//>`
       : null}
 
-    <${Card} title="Continue this run">
+    <${Card} title="Continue or hand off">
       <p class="small muted" style="margin:0 0 8px">
-        Say <em>continue the plumbline run</em> in any wired tool, or run it directly:
+        Say <em>continue the plumbline run</em> in any wired tool, or print a portable handoff brief:
       </p>
-      <${Copy} text=${`plumb run resume ${run.runId}`} />
+      <${Copy} text=${`plumb handoff ${run.runId}`} />
     <//>
   </div>`;
 }
 
 /** The runs view: board and table are the same data at two densities. */
-export function RunsView({ runs, showProject }) {
-  const [openId, setOpenId] = useState(null);
+export function RunsView({ runs, showProject, route, onOpenRun, onBack, backLabel }) {
+  const [localOpen, setLocalOpen] = useState(null);
   const [layout, setLayout] = useState('board');
-  const open = runs.find((run) => `${run.project}::${run.runId}` === openId);
-  if (open) return html`<${RunDetail} run=${open} onBack=${() => setOpenId(null)} />`;
 
-  const onOpen = (run) => setOpenId(`${run.project}::${run.runId}`);
+  const open = route?.run
+    ? resolveSelectedRun(runs, route)
+    : localOpen
+      ? runs.find((run) => runKey(run) === localOpen)
+      : null;
+
+  const handleOpen = (run) => {
+    if (onOpenRun) onOpenRun(run);
+    else setLocalOpen(runKey(run));
+  };
+  const handleBack = () => {
+    if (onBack) onBack();
+    else setLocalOpen(null);
+  };
+
+  if (open) return html`<${RunDetail} key=${runKey(open)} run=${open} onBack=${handleBack} backLabel=${backLabel} />`;
+
   return html`<div class="stack">
+    ${route?.run
+      ? html`<div class="card notice warn">
+          Could not find run <code>${route.run}</code> in the current view.
+          <button type="button" class="btn sm ghost" style="margin-left:8px" onClick=${handleBack}>Clear</button>
+        </div>`
+      : null}
     <div class="row">
       <span class="small muted">${plural(runs.length, 'run', 'runs')}</span>
       <div style="margin-left:auto" class="row">
-        <button type="button" class=${`btn sm ${layout === 'board' ? 'primary' : ''}`} onClick=${() => setLayout('board')}>Board</button>
-        <button type="button" class=${`btn sm ${layout === 'table' ? 'primary' : ''}`} onClick=${() => setLayout('table')}>Table</button>
+        <button type="button" class=${`btn sm ${layout === 'board' ? 'primary' : ''}`} aria-pressed=${String(layout === 'board')} onClick=${() => setLayout('board')}>Board</button>
+        <button type="button" class=${`btn sm ${layout === 'table' ? 'primary' : ''}`} aria-pressed=${String(layout === 'table')} onClick=${() => setLayout('table')}>Table</button>
       </div>
     </div>
     ${runs.length === 0
       ? html`<${Card}><${Empty}>No runs here yet. Ask any wired tool to start work and it will open one.<//><//>`
       : layout === 'board'
-        ? html`<${RunBoard} runs=${runs} onOpen=${onOpen} showProject=${showProject} />`
-        : html`<${Card} flush=${true}><${RunTable} runs=${runs} onOpen=${onOpen} showProject=${showProject} /><//>`}
+        ? html`<${RunBoard} runs=${runs} onOpen=${handleOpen} showProject=${showProject} />`
+        : html`<${Card} flush=${true}><${RunTable} runs=${runs} onOpen=${handleOpen} showProject=${showProject} /><//>`}
   </div>`;
 }

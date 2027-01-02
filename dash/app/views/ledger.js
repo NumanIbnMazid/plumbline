@@ -20,12 +20,18 @@ export function LedgerView({ project }) {
   return html`<div class="stack">
     ${runs.map((run) => {
       const ledger = run.ledger;
+      const costTone = !ledger.costRecorded ? '' : ledger.costPartial ? 'warn' : 'ok';
+      const costText = !ledger.costRecorded
+        ? 'cost not recorded'
+        : ledger.costPartial
+          ? `$${ledger.costUsd.toFixed(2)} partial (${ledger.pricedEntries}/${ledger.entries.length} priced)`
+          : `$${ledger.costUsd.toFixed(2)} recorded`;
       return html`<${Card}
         key=${run.runId}
         title=${run.runId}
         actions=${html`<div class="row">
           <${Pill}>${plural(ledger.entries.length, 'entry', 'entries')}<//>
-          <${Pill} tone=${ledger.costRecorded ? 'ok' : ''}>${ledger.costRecorded ? `$${ledger.costUsd.toFixed(2)} recorded` : 'cost not recorded'}<//>
+          <${Pill} tone=${costTone}>${costText}<//>
         </div>`}
         flush=${true}
       >

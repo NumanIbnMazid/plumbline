@@ -112,7 +112,7 @@ export function DocsView({ project, route, go }) {
         (entry) => html`<button
           type="button"
           key=${entry.path}
-          class="doc-item"
+          class="doc-item stacked"
           aria-current=${String(entry.path === path)}
           onClick=${() => go({ doc: entry.path })}
         >

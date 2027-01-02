@@ -237,11 +237,18 @@ function everyHookCommand(settings, event) {
  * a hook Plumbline did **not** write. It is never used to authorise
  * overwriting one — `claudeHookCommand` and the ownership manifest do that.
  */
-export function looksLikeDigestCommand(command) {
+export function looksLikeDigestCommand(command, { format = null } = {}) {
   const text = String(command ?? '').trim();
   // A shell comment executes nothing.
   if (text.startsWith('#')) return false;
   if (!/\bplumb(?:\.mjs)?\b/.test(text)) return false;
+  if (format) {
+    // Tools whose SessionStart hook parses stdout as JSON (Gemini, Codex,
+    // Cursor) require their matching `--format <tool>-hook` flag. A plain-text
+    // `plumb context` command breaks JSON parsing instead of injecting rules.
+    const escaped = format.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s'"])context['"]?\\s+['"]?--format['"]?\\s+['"]?${escaped}['"]?\\s*$`).test(text);
+  }
   // A quoted or bare `context` argument. Requiring it to be the last argument
   // keeps `echo "run plumb context"` and `# plumb context` out: a command that
   // mentions the digest is not a command that prints it, and telling an owner
@@ -264,7 +271,7 @@ export function carriesLegacyBootstrap(command) {
  * era is Plumbline's past, not its wiring, and is reported as needing
  * replacement rather than as a working hook.
  */
-function digestInjection(root, files, currentCommand, { event = 'SessionStart' } = {}) {
+function digestInjection(root, files, currentCommand, { event = 'SessionStart', format = null } = {}) {
   let settingsExist = false;
   let hit = null;
   // Every settings file this tool loads runs its hooks, so a second
@@ -296,7 +303,11 @@ function digestInjection(root, files, currentCommand, { event = 'SessionStart' }
     // needing replacement, never as "your own hook".
     const legacy = commands.filter((command) => command !== currentCommand && carriesLegacyBootstrap(command));
     const foreign = commands.filter(
-      (command) => command !== currentCommand && !legacy.includes(command) && looksLikeDigestCommand(command),
+      (command) =>
+        command !== currentCommand
+        && !legacy.includes(command)
+        && !isLeftoverCommand(command, own)
+        && looksLikeDigestCommand(command, { format }),
     );
     if (authenticated.length > 0) hit = { file: relativePath, ours: true, delivers: true, unverified: false };
     else if (foreign.length > 0) hit = { file: relativePath, ours: false, delivers: true, unverified: false };
@@ -548,6 +559,9 @@ export function cursorWiringDisposition(root, { guard = false, commandOptions = 
   if (!current.exists && workspace.unknown) throw new Error(workspace.reason);
   const publish = !current.exists && !workspace.tracked;
   const counts = countCursorHooks(current.value, commands, ownership);
+  const expected = guard ? 2 : 1;
+  const alreadyCurrent = current.exists && !current.invalid && !workspace.tracked
+    && current.value?.version === 1 && counts.stale === 0 && counts.current === expected;
   return {
     workspace,
     file: current.file,
@@ -561,6 +575,8 @@ export function cursorWiringDisposition(root, { guard = false, commandOptions = 
       ? guard
         ? 'create (sessionStart enforces; stop can only nudge — Cursor stop hooks cannot block)'
         : 'create'
+      : alreadyCurrent
+        ? 'unchanged'
       : !current.exists && workspace.tracked
         ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
         : preservedAction(counts.stale, 'hook command'),
@@ -585,6 +601,9 @@ export function codexWiringDisposition(root, { guard = false, commandOptions = {
   if (!current.exists && workspace.unknown) throw new Error(workspace.reason);
   const publish = !current.exists && !workspace.tracked;
   const counts = countCodexHooks(current.value, commands, ownership);
+  const expected = guard ? 2 : 1;
+  const alreadyCurrent = current.exists && !current.invalid && !workspace.tracked
+    && counts.stale === 0 && counts.current === expected;
   return {
     workspace,
     file: current.file,
@@ -598,6 +617,8 @@ export function codexWiringDisposition(root, { guard = false, commandOptions = {
     trustRequired: publish,
     action: publish
       ? 'create (not live until you trust it in Codex: /hooks)'
+      : alreadyCurrent
+        ? 'unchanged'
       : !current.exists && workspace.tracked
         ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
         : preservedAction(counts.stale, 'hook command'),
@@ -631,7 +652,13 @@ export function planStatusLine(root, options = {}) {
   const { commandOptions = {}, previousCommands, ownership = previousCommands } = wiringOptions(options);
   const local = readJson(root, '.claude/settings.local.json');
   const commands = automaticCommands(root, commandOptions);
-  if (local.exists) return preservedAction(countStatusLine(local.value, commands, ownership).stale, 'status command');
+  if (local.exists) {
+    const counts = countStatusLine(local.value, commands, ownership);
+    if (!local.invalid && counts.current === 1 && counts.stale === 0 && local.value?.statusLine?.refreshInterval !== undefined) {
+      return 'unchanged';
+    }
+    return preservedAction(counts.stale, 'status command');
+  }
   return 'create';
 }
 
@@ -654,16 +681,31 @@ export function claudeWiringDisposition(
   const sharedTelemetry = countClaudeTelemetry(shared.value, commands, ownership);
   const sharedStatus = countStatusLine(shared.value, commands, ownership);
   const missingTracked = !local.exists && workspace.tracked;
+  const expectedGuards = guard ? GUARD_HOOKS.length : 0;
+  const hooksCurrent = local.exists && !local.invalid && !workspace.tracked
+    && localHooks.stale === 0
+    && localHooks.sessionStart.current === 1
+    && localHooks.guards.current === expectedGuards;
+  const statusCurrent = local.exists && !local.invalid && !workspace.tracked
+    && localStatus.stale === 0
+    && localStatus.current === 1
+    && local.value?.statusLine?.refreshInterval !== undefined;
   const hookAction = publish
     ? 'create'
+    : hooksCurrent
+      ? 'unchanged'
     : missingTracked
       ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
       : preservedAction(localHooks.stale, 'hook command');
   const statusAction = publish
     ? 'create'
+    : statusCurrent
+      ? 'unchanged'
     : missingTracked
       ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
       : preservedAction(localStatus.stale, 'status command');
+  const telemetryCurrent = local.exists && !local.invalid && !workspace.tracked
+    && localTelemetry.current === 1 && localTelemetry.stale === 0;
   const telemetryAction = publish
     ? telemetry ? 'create' : 'disabled (config off)'
     : missingTracked
@@ -671,7 +713,7 @@ export function claudeWiringDisposition(
         ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
         : 'disabled (config off)'
       : telemetry
-        ? localTelemetry.current === 1 && localTelemetry.stale === 0
+        ? telemetryCurrent
           ? 'unchanged'
           : preservedAction(localTelemetry.stale, 'tool telemetry hook')
         : localTelemetry.authenticated > 0
@@ -718,6 +760,8 @@ export function geminiWiringDisposition(root, { commandOptions = {}, ownership }
     }] },
   } : current.value;
   const counts = countGeminiHooks(current.value, commands, ownership);
+  const alreadyCurrent = current.exists && !current.invalid && !workspace.tracked
+    && counts.stale === 0 && counts.current === 1;
   return {
     workspace,
     file: current.file,
@@ -728,6 +772,8 @@ export function geminiWiringDisposition(root, { commandOptions = {}, ownership }
     counts,
     action: publish
       ? 'create'
+      : alreadyCurrent
+        ? 'unchanged'
       : !current.exists && workspace.tracked
         ? 'degraded (tracked path; automatic creation refused; manual refresh required)'
         : preservedAction(counts.stale, 'hook command'),
@@ -769,13 +815,13 @@ export function automaticWiringHealth(root, options = {}) {
     ),
     gemini: decorate(
       managed.gemini,
-      digestInjection(root, GEMINI_SETTINGS_FILES, trusted('geminiContext')),
+      digestInjection(root, GEMINI_SETTINGS_FILES, trusted('geminiContext'), { format: 'gemini-hook' }),
       'gemini',
       ownership,
     ),
     codex: decorate(
       managed.codex,
-      digestInjection(root, CODEX_SETTINGS_FILES, trusted('codexContext')),
+      digestInjection(root, CODEX_SETTINGS_FILES, trusted('codexContext'), { format: 'codex-hook' }),
       'codex',
       ownership,
     ),
@@ -783,7 +829,7 @@ export function automaticWiringHealth(root, options = {}) {
       managed.cursor,
       // Cursor's event name is camelCase, and it is the only tool here that
       // spells it differently.
-      digestInjection(root, CURSOR_SETTINGS_FILES, trusted('cursorContext'), { event: 'sessionStart' }),
+      digestInjection(root, CURSOR_SETTINGS_FILES, trusted('cursorContext'), { event: 'sessionStart', format: 'cursor-hook' }),
       'cursor',
       ownership,
     ),

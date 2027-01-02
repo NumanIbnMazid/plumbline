@@ -7,7 +7,7 @@ import { agentCatalog, createRunAgent, listRunAgents, retireRunAgents } from '..
 import { checkInstall, runGates } from '../lib/check.mjs';
 import { sessionDigest } from '../lib/context.mjs';
 import { startDashboard } from '../lib/dash.mjs';
-import { install, planInstall, upgrade } from '../lib/install.mjs';
+import { NOOP_ACTIONS, install, planInstall, upgrade } from '../lib/install.mjs';
 import { applyWirePlan, describePlan, planWire } from '../lib/wire.mjs';
 import { HOME_DIR, findProjectRoot, packageVersion, projectPaths } from '../lib/paths.mjs';
 import { agentNames, commandNames } from '../lib/rules.mjs';
@@ -41,6 +41,7 @@ import { PROMISE, loop, persistenceOf } from '../lib/loop.mjs';
 import { createWorktree, listWorktrees, removeWorktree, stashRisk } from '../lib/worktree.mjs';
 import { evictionCount, pending, queueAdd, queueRun, readQueue } from '../lib/queue.mjs';
 import { closeRun, closingReport } from '../lib/close.mjs';
+import { buildHandoff, renderHandoff } from '../lib/handoff.mjs';
 import { buildSessionSummary, renderSessionSummary } from '../lib/session-summary.mjs';
 import { orchestrationCheck } from '../lib/hierarchy.mjs';
 import { KINDS, TRIGGERS, readRotations, recordRotation, rotationAudit } from '../lib/rotation.mjs';
@@ -70,106 +71,75 @@ import {
   readTelemetrySource,
 } from '../lib/tool-telemetry.mjs';
 
-const HELP = `plumbline ${packageVersion()} — governance harness for autonomous AI coding agents
+const HELP = `plumbline ${packageVersion()} — file-based rules, checkpoints, gates, and local dashboard for AI coding agents
 
-  plumb init [--dry-run]     install or repair governance in this project
-  plumb context              print the session digest (used interactively and by Claude)
-  plumb context --format gemini-hook|codex-hook|cursor-hook
-                             emit that tool's SessionStart hook JSON only
-  plumb guard stop|task-completed|teammate-idle
-                             refuse to finish on unproven or abandoned work (hooks)
-  plumb check [--gates]      verify the governance surface; --gates also runs them
-  plumb doctor               diagnose the environment and tool wiring
-  plumb status               show runs, budgets, and anything awaiting the owner
-  plumb inbox [--project]    everything waiting on you, in every project
-                             (--project limits it to this one)
-  plumb answer <id> "..."    answer one item from the inbox, from any folder
-  plumb ask "question" --why "..." --needed "..." [--recommend "..."]
-            [--alternatives "..."] [--stop] [--run ID]
-                             put something in the owner's inbox and notify them;
-                             --stop also stops the run
+Setup & health
+  plumb init [--dry-run] [--force]    install or refresh governance (never edits existing settings)
+  plumb wire [--tool NAME] [--dry-run] [--yes]
+                                      merge managed hooks into existing tool settings (asks first;
+                                      --force for git-tracked files requires a person, refuses --yes)
+  plumb check [--gates]               verify the rule surface and wiring; --gates runs configured gates
+  plumb doctor                        diagnose environment, hooks, switches, and open runs
+  plumb upgrade [--dry-run]           refresh managed rules and roles; keeps your project files
+  plumb update [--check|--all]        pull a newer Plumbline clone, then refresh projects
+  plumb projects [prune|forget <p>]   list or clean up registered projects
+  plumb version                       print the installed CLI version
+
+Daily use & runs
+  plumb status                        runs, spend, budgets, and anything awaiting you
+  plumb inbox [--project]             open decisions waiting on you across projects
+  plumb answer <id> "<answer>"        record your answer from any folder
+  plumb ask "<q>" --why "..." --needed "..." [--recommend "..."] [--alternatives "..."] [--stop] [--run ID]
+                                      record an owner decision (A1, or A2 with --stop) and notify
   plumb run new <slug> --goal "..." [--ticket ID] [--mode M0|M1|M2]
-                             default M0 (attended); "plumb watch" promotes to M2
-  plumb run show <runId>
+                                      start a run (defaults to M0; "plumb watch" promotes to M2)
+  plumb run show <runId>              print full run state as JSON
+  plumb run mode <runId> [M0|M1|M2]   inspect or change a run's operating mode
+  plumb run gate <runId>              run configured gates and record results in verification.jsonl
   plumb run close <runId> [--incomplete --reason "..."] [--recorded]
-                             prove the backlog is empty and the gates pass, then close
-  plumb summary <runId> [--json] [--since "YYYY-MM-DD HH:MM:SS"]
-                             one evidence-derived page for this run
-  plumb run mode <runId> [M0|M1|M2]
-                             what this mode enforces, or change it
-  plumb agent new <name> --run ID --why "what the catalog was missing"
-                             a specialist for this run only; retires with it
-  plumb agent list [--run ID]
+                                      verify empty backlog and passing gates, then close the run
   plumb run lesson <runId> --note "..." [--why "..."]
-                             record something this project should remember
-  plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID] [--observed]
-                             record what an agent is doing, so the status line
-                             and the dashboard can show it
-  plumb event ingest (--from F | --stdin) --format NAME
-                             aggregate tool-native telemetry without retaining
-                             tool inputs, outputs, transcripts, or raw calls
-  plumb finding --role R --unit U [--file F]
-                             write down what a worker found, before it returns
-  plumb decide --question Q --choice C --reason R --evidence E
-                             record a decision taken instead of escalated
-  plumb plan [add <unit> --files "a,b" [--role R] [--needs U] [--class C]]
-  plumb plan [check|sync]    who owns which files, and what may run at once
-  plumb claim <unit> [--files "a,b"] [--agent ID] | release <unit> | list
-                             the unit follows "claim" directly; there is no "take" verb
-                             refuse two agents editing the same file
-  plumb resume check [--run ID]
-                             whose uncommitted changes are these, before you write
-  plumb spend --unit U [--cost N] [--tokens N] [--model M] [--role R]
-                             record what a unit cost, from whoever knows
-  plumb budget [--run ID]    where the money went: by model tier, role, phase
-  plumb models [--run ID]    tier map, routing audit, and what routing saved
-  plumb queue add <unit> | run | status
-                             land parallel units through gates, or evict them
-  plumb worktree new <unit> | list | remove <unit> [--force]
-                             a worktree that is actually ready to work in
-  plumb loop [--run ID] -- <command...>
-                             a governed loop: completion promise, ceilings,
-                             circuit breaker, context bridge, per-iteration gates
-  plumb orchestration [--run ID]
-                             did the run have the shape it promised?
-  plumb rotate --kind role|skill|model --to X --trigger T [--unit U]
-  plumb rotate list|audit    changing role, skill, or model, on the record
-  plumb authority answer --question Q --answer A
-  plumb authority check --claim "..."
-                             owner authority lives in answered entries, not in
-                             what another agent says was approved
-  plumb hud [--line|--watch] what the agents on this run are doing right now
-  plumb status-line          one line for your tool's status bar (reads its JSON on stdin)
-  plumb watch <runId> [--takeover] [--quiet] -- <agent command...>
-                             keep working while scope remains: waits out usage
-                             limits, retries crashes, and stops when the work is
-                             done, the owner is needed, or a ceiling is reached
-  plumb service install <runId> -- <cmd>   keep it running across reboots
-  plumb service list|uninstall <runId>
-  plumb dash [--port N] [--project]
-                             open the local dashboard (every registered project
-                             by default; --project limits it to this one)
-  plumb update [--check|--all]
-                             pull the newer Plumbline, then refresh this project
-                             (--all refreshes every registered project)
-  plumb projects [prune|forget <path>]
-                             every project Plumbline is installed in
-  plumb wire [--tool claude|cursor|codex|gemini|all] [--dry-run] [--yes]
-                             merge the managed hook into tool settings that
-                             already exist — "init" only creates, so this is
-                             what governs a project the tool configured first.
-                             Shows the exact change and asks before writing.
-                             --force also wires a git-tracked settings file,
-                             which publishes machine-local paths to everyone
-                             who clones it; it needs a person, so it refuses
-                             --yes. Neither flag is for an agent to reach for
-  plumb prune [--days N] [--dry-run]
-                             delete raw output logs of finished runs older than
-                             N days (14). Evidence is never touched
-  plumb upgrade [--dry-run]  refresh the managed layer, keep your project layer
-  plumb version
+                                      save a candidate lesson for the owner to promote
+  plumb handoff [runId] [--json]      print a portable brief for switching tools or sessions
+  plumb summary <runId> [--json] [--since "YYYY-MM-DD HH:MM:SS"]
+                                      one evidence-derived page for a run
+  plumb resume check [--run ID]       check whether uncommitted files belong to the run or owner
 
-Read the rules it installs: ${HOME_DIR}/core/ and ${HOME_DIR}/project/
+Monitoring & unattended runs
+  plumb dash [--port N] [--project]   open the local loopback dashboard
+  plumb hud [--line|--watch]          live terminal observatory for the active run
+  plumb status-line                   one-line status bar output for host hooks
+  plumb watch <runId> [--takeover] [--quiet] -- <agent command...>
+                                      supervise an unattended run across usage limits and crashes
+  plumb service list | install <runId> -- <cmd> | uninstall <runId>
+                                      list, register, or remove a launchd/systemd supervisor
+  plumb prune [--days N] [--dry-run]  delete raw logs of finished runs older than N days (default 14)
+
+Multi-agent, budget & plumbing
+  plumb context [--format gemini-hook|codex-hook|cursor-hook]
+                                      print the session digest (plain text or host hook JSON)
+  plumb guard stop|task-completed|teammate-idle
+                                      completion and claim guards called by host hooks
+  plumb agent list [--run ID]         list host, built-in, owner, and run-scoped roles
+  plumb agent new <name> --run ID --why "..."
+                                      create a run-scoped specialist (retires on close)
+  plumb plan [add <unit> --files "a,b" [--role R] [--needs U] [--class C] | check | sync]
+  plumb claim <unit> [--files "a,b"] [--agent ID] | release <unit> | list
+  plumb worktree new <unit> | list | remove <unit> [--force]
+  plumb queue add <unit> | run | status
+  plumb finding --role R --unit U [--file F]
+  plumb decide --question Q --choice C --reason R --evidence E
+  plumb rotate --kind role|skill|model --to X --trigger T [--unit U] | list | audit
+  plumb spend --unit U [--cost N] [--tokens N] [--model M] [--role R]
+  plumb budget [--run ID]             cost roll-up by tier, model, role, phase, and tool
+  plumb models [--run ID]             tier mapping and routing audit
+  plumb event <verb> [--actor R] [--object X] [--detail T] [--agent ID] [--observed]
+  plumb event ingest (--from F | --stdin) --format NAME
+  plumb loop [--run ID] -- <cmd...>   bounded loop with promise, ceilings, and circuit breaker
+  plumb orchestration [--run ID]      audit delegation shape and recorded authority
+  plumb authority answer --question Q --answer A | check --claim "..."
+
+Rules live in ${HOME_DIR}/core/ (managed) and ${HOME_DIR}/project/ (yours).
 Docs: https://github.com/NumanIbnMazid/plumbline`;
 
 /** Commands that can show their plan without acting on it. */
@@ -218,6 +188,8 @@ export async function main(argv) {
       return cmdAgent(paths, config, rest);
     case 'summary':
       return cmdSummary(paths, rest);
+    case 'handoff':
+      return cmdHandoff(paths, rest);
     case 'plan':
       return cmdPlan(paths, config, rest);
     case 'claim':
@@ -621,9 +593,14 @@ function cmdDoctor(paths, config) {
 function cmdStatus(paths, config) {
   const runs = listRuns(paths);
   const stats = runStats(runs);
+  const spendSummary = !stats.spendRecorded7d
+    ? 'cost not recorded'
+    : stats.spendPartial7d
+      ? `$${stats.spendUsd7d.toFixed(2)} recorded (partial; ${stats.unpricedRuns7d + stats.partialRuns7d} run(s) unpriced)`
+      : `$${stats.spendUsd7d.toFixed(2)} recorded`;
   out(`${config.projectName} — mode ${config.mode}, watchdog ${config.watchdog}, persistence ${persistenceOf(config).name}`);
   out(
-    `Last 7 days: ${stats.runs7d} run(s), $${stats.spendUsd7d} recorded, gate pass rate ${
+    `Last 7 days: ${stats.runs7d} run(s), ${spendSummary}, gate pass rate ${
       stats.gatePassRate === null ? 'n/a' : `${Math.round(stats.gatePassRate * 100)}%`
     }.`,
   );
@@ -788,6 +765,14 @@ async function cmdSummary(paths, rest) {
   if (!runId) throw new Error('usage: plumb summary <runId> [--json] [--since "YYYY-MM-DD HH:MM:SS"]');
   const summary = await buildSessionSummary(paths, runId, { since: since ?? '' });
   out(rest.includes('--json') ? JSON.stringify(summary, null, 2) : renderSessionSummary(summary));
+  return 0;
+}
+
+function cmdHandoff(paths, rest) {
+  const { switches, words } = strictArgs(rest, { switches: ['--json'], words: 1 });
+  const runId = words[0] ?? resolveRun(paths).runId;
+  const handoff = buildHandoff(paths, runId);
+  out(switches.has('--json') ? JSON.stringify(handoff, null, 2) : renderHandoff(handoff));
   return 0;
 }
 
@@ -2107,7 +2092,7 @@ function cmdUpdate(root, rest) {
     for (const entry of usable) {
       try {
         const refreshed = upgrade(entry.path);
-        const changes = refreshed.actions.filter((a) => a.action !== 'unchanged').length;
+        const changes = refreshed.actions.filter((a) => !NOOP_ACTIONS.has(a.action)).length;
         out(`  ${changes === 0 ? 'current' : `${changes} change(s)`.padEnd(12)}  ${entry.path}`);
       } catch (error) {
         failed += 1;
@@ -2150,8 +2135,9 @@ function cmdProjects(rest) {
     return 0;
   }
 
-  const { projects, corrupt } = listProjects();
-  if (corrupt) out(`Warning: ${registryPath()} could not be parsed; treating it as empty.`);
+  const { projects, corrupt, unreadable } = listProjects();
+  if (unreadable) out(`Warning: ${registryPath()} could not be read (${unreadable}); treating it as empty.`);
+  else if (corrupt) out(`Warning: ${registryPath()} could not be parsed; treating it as empty.`);
   if (projects.length === 0) {
     out('No projects registered yet. "plumb init" records each one it installs into.');
     return 0;
@@ -2185,7 +2171,7 @@ function cmdUpgrade(root, rest = []) {
   const result = upgrade(root);
   out(`Plumbline ${result.from} -> ${result.to}`);
   out('');
-  const changes = result.actions.filter((entry) => entry.action !== 'unchanged');
+  const changes = result.actions.filter((entry) => !NOOP_ACTIONS.has(entry.action));
   if (changes.length === 0) {
     out('  already current; nothing changed');
   } else {

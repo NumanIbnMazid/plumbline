@@ -10,17 +10,21 @@ function Field({ label, hint, children }) {
 }
 
 /**
- * The owner's switches, editable here; the ones that execute, not.
- *
- * `gates` is absent by design. A gate is a command that `plumb check --gates`
- * runs, so a browser-reachable way to define one is a code-execution path. It
- * stays file-only, and is shown here read-only so its absence is visible rather
- * than mysterious.
+ * Owner-editable inert switches; executed commands (`gates`) stay file-only.
  */
 export function SettingsView({ project }) {
   const [draft, setDraft] = useState(null);
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  const budgetsKey = project?.config?.budgets
+    ? [
+        project.config.budgets.maxCostUsd,
+        project.config.budgets.maxHours,
+        project.config.budgets.maxIterations,
+        project.config.budgets.windDownPct,
+      ].join('|')
+    : '';
 
   useEffect(() => {
     if (!project?.config) return;
@@ -31,7 +35,7 @@ export function SettingsView({ project }) {
       budgets: { ...project.config.budgets },
     });
     setStatus(null);
-  }, [project?.path, project?.config?.mode, project?.config?.watchdog, project?.config?.guard]);
+  }, [project?.path, project?.config?.mode, project?.config?.watchdog, project?.config?.guard, budgetsKey]);
 
   if (!project) return html`<${Card}><${Empty}>No project selected.<//><//>`;
   if (project.unreadable) return html`<${Card}><${Empty}>${project.unreadable}<//><//>`;
@@ -68,8 +72,12 @@ export function SettingsView({ project }) {
       />
     <//>`;
 
+  const enabledTools = Object.entries(config.tools ?? {})
+    .filter(([, on]) => on)
+    .map(([name]) => name);
+
   return html`<div class="stack">
-    ${status ? html`<div class=${`card notice ${status.tone}`}>${status.message}</div>` : null}
+    ${status ? html`<div class=${`card notice ${status.tone}`} role="status">${status.message}</div>` : null}
     ${(config.problems ?? []).length > 0
       ? html`<div class="card notice warn">
           This config was corrected on read: ${config.problems.join('; ')}. Plumbline failed safe to the stricter setting.
@@ -127,7 +135,7 @@ export function SettingsView({ project }) {
 
     <${Card} title="Gates" flush=${true}>
       <p class="small muted" style="margin:0;padding:14px 16px 6px">
-        A <${Term} k="gate">gate<//> is executed by <code>plumb check --gates</code>, so it is edited in
+        A <${Term} k="gate">gate<//> is executed by <code>plumb check --gates</code>, so it is edited in${' '}
         <code>plumbline.config.json</code> and never over HTTP.
       </p>
       ${(config.gates ?? []).length === 0
@@ -155,6 +163,10 @@ export function SettingsView({ project }) {
         <dd class="mono truncate">${project.path}</dd>
         <dt>Rules</dt>
         <dd>${config.rules.core} managed · ${config.rules.project} yours</dd>
+        <dt>Enabled tools</dt>
+        <dd>${enabledTools.length ? enabledTools.join(', ') : 'none (AGENTS.md only)'}</dd>
+        ${config.questions ? html`<dt>Questions</dt><dd>${config.questions}</dd>` : null}
+        ${config.notify ? html`<dt>Notifications</dt><dd>${config.notify}</dd>` : null}
         <dt>Check it</dt>
         <dd><${Copy} text="plumb doctor" /></dd>
       </dl>

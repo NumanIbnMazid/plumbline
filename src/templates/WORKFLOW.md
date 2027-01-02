@@ -92,5 +92,6 @@ plumb check          # is this project actually governed?
 plumb check --gates  # also run the verification gates
 plumb doctor         # environment, wiring, switches, unfinished runs
 plumb status         # runs, spend, anything awaiting the owner
+plumb handoff        # portable brief for switching tools or sessions
 plumb dash           # the local dashboard
 ```

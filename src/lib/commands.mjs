@@ -109,6 +109,17 @@ function exists(path) {
   }
 }
 
+/** v0.1.0 shell-fallback shape: `node /path/bin/plumb.mjs context 2>/dev/null || plumb context`. */
+const V01_FALLBACK = /^node\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+context\s+2>\/dev\/null\s*\|\|\s*plumb\s+context$/;
+
+function v01ScriptPath(command) {
+  const match = V01_FALLBACK.exec(String(command ?? '').trim());
+  if (!match) return null;
+  const script = match[1] ?? match[2] ?? match[3] ?? '';
+  if (!isAbsolute(script) || !script.endsWith(`${sep}bin${sep}plumb.mjs`)) return null;
+  return script;
+}
+
 /**
  * Is this a command an earlier Plumbline installation wrote?
  *
@@ -116,12 +127,15 @@ function exists(path) {
  * a new Node, the hooks naming the old one looked like somebody else's, and
  * `plumb wire` added a second hook beside each dead one. This recognises them
  * by exact shape: node, `bin/plumb.mjs`, and an argument list Plumbline itself
- * writes. The script must be this checkout, or one that no longer exists.
+ * writes — plus the v0.1.0 `node <path>/bin/plumb.mjs context 2>/dev/null || plumb context`
+ * fallback shape. The script must be this checkout, or one that no longer exists.
  *
  * It licenses *replacing* a leftover in a change the owner is shown, never
  * trusting or running one.
  */
 export function isLeftoverCommand(command, identity) {
+  const legacyScript = v01ScriptPath(command);
+  if (legacyScript) return legacyScript === identity?.sourceScript || !exists(legacyScript);
   const words = commandWords(command);
   if (!words || words.length < 3) return false;
   const [node, script, ...args] = words;
@@ -133,6 +147,8 @@ export function isLeftoverCommand(command, identity) {
 
 /** The first file a recorded hook command needs that is no longer there. */
 export function missingCommandFile(command) {
+  const legacyScript = v01ScriptPath(command);
+  if (legacyScript) return exists(legacyScript) ? null : legacyScript;
   const words = commandWords(command);
   if (!words) return null;
   return words.slice(0, 2).find((path) => isAbsolute(path) && !exists(path)) ?? null;

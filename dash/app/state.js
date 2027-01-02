@@ -1,9 +1,8 @@
 /**
  * Everything the page knows about the server.
  *
- * Live push is a server-sent event that carries no payload — it only says
- * "something changed" — so the page always refetches. Polling stays on as a
- * floor because the file watcher is deliberately absent on Windows.
+ * Live push carries the state frame directly; polling stays on as a floor
+ * because the recursive file watcher is absent on Windows.
  */
 import { useEffect, useState } from '../vendor/preact.js';
 
@@ -90,10 +89,6 @@ export function useServerState() {
     const stream = new EventSource('/api/stream');
     stream.onopen = () => setLive(true);
     stream.onerror = () => setLive(false);
-    // Use the state the frame carried; fall back to fetching only when the
-    // server could not build one. The refetch path stays, because it is also
-    // the poll and the reconnect path — this only removes the redundant fetch
-    // that followed every push.
     stream.onmessage = (event) => {
       try {
         const frame = JSON.parse(event.data);
@@ -121,31 +116,48 @@ export function useServerState() {
 }
 
 /**
- * The hash is the whole navigation state: which view, which project, which
- * document. Reloading the page therefore lands where the owner was, and a
- * link to a specific rule file is shareable across a team.
+ * Pure hash route parser/builder so run deep-linking is testable in Node as
+ * well as live in the browser. Both `run` and `runProject` travel together so
+ * two projects sharing a run ID never collide.
  */
-export function useRoute() {
-  const read = () => {
-    const raw = window.location.hash.replace(/^#\/?/, '');
-    const [view, query] = raw.split('?');
-    const params = new URLSearchParams(query ?? '');
-    return { view: view || 'overview', project: params.get('project') ?? '', doc: params.get('doc') ?? '' };
+export function parseHashRoute(hash = '') {
+  const raw = String(hash ?? '').replace(/^#\/?/, '');
+  const [rawView, query] = raw.split('?');
+  const view = !rawView || rawView === 'main-content' ? 'overview' : rawView;
+  const params = new URLSearchParams(query ?? '');
+  return {
+    view,
+    project: params.get('project') ?? '',
+    doc: params.get('doc') ?? '',
+    run: params.get('run') ?? '',
+    runProject: params.get('runProject') ?? '',
   };
-  const [route, setRoute] = useState(read);
+}
+
+export function formatHashRoute(route) {
+  const params = new URLSearchParams();
+  if (route.project) params.set('project', route.project);
+  if (route.doc) params.set('doc', route.doc);
+  if (route.run) params.set('run', route.run);
+  if (route.run && route.runProject) params.set('runProject', route.runProject);
+  const query = params.toString();
+  return `/${route.view || 'overview'}${query ? `?${query}` : ''}`;
+}
+
+export function useRoute() {
+  const [route, setRoute] = useState(() => parseHashRoute(window.location.hash));
   useEffect(() => {
-    const onChange = () => setRoute(read());
+    const onChange = () => {
+      if (window.location.hash === '#main-content') return;
+      setRoute(parseHashRoute(window.location.hash));
+    };
     window.addEventListener('hashchange', onChange);
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
 
   const go = (next) => {
     const merged = { ...route, ...next };
-    const params = new URLSearchParams();
-    if (merged.project) params.set('project', merged.project);
-    if (merged.doc) params.set('doc', merged.doc);
-    const query = params.toString();
-    window.location.hash = `/${merged.view}${query ? `?${query}` : ''}`;
+    window.location.hash = formatHashRoute(merged);
   };
   return [route, go];
 }
@@ -165,13 +177,6 @@ export function useTheme() {
   return [theme, setTheme];
 }
 
-/**
- * Flatten the per-project payload into one list of runs.
- *
- * A run stopped on an A2 in another repository is the single worst thing this
- * page could hide, so every view that ranks work by urgency ranks across all
- * projects rather than only the one the dashboard was started in.
- */
 export function allRuns(state) {
   if (!state) return [];
   return (state.projects ?? []).flatMap((project) =>
@@ -186,4 +191,13 @@ export function selectedProject(state, route) {
     if (match) return match;
   }
   return projects.find((project) => project.current) ?? projects[0] ?? null;
+}
+
+/** Find the exact run selected by route, matching both project and runId. */
+export function resolveSelectedRun(runs, route) {
+  if (!route?.run) return null;
+  if (route.runProject) {
+    return runs.find((entry) => entry.runId === route.run && entry.project === route.runProject) ?? null;
+  }
+  return runs.find((entry) => entry.runId === route.run) ?? null;
 }

@@ -108,20 +108,21 @@ Agentic mode is ACTIVE and governs this entire session. Read
 ```
 
 If a confirmed hook surface does not show it, `plumb doctor` will explain the
-wiring state. Cursor uses an `alwaysApply` project rule but does not execute
-`plumb context`. Codex CLI and Kimi use `AGENTS.md` without a session hook. On
-those entrypoint-only paths, run this at the start of the session:
+wiring state. Cursor runs `sessionStart` in local sessions (cloud agents read
+the `alwaysApply` rule only). Codex CLI runs `.codex/hooks.json` once you
+trust it through `/hooks`. On Kimi or any other `AGENTS.md`-only tool, run this
+at the start of a session:
 
 ```bash
 plumb context
 ```
 
-Claude receives the digest as plain text. Gemini's nested SessionStart hook uses
-`context --format gemini-hook` and writes JSON only, with the same digest in
-`hookSpecificOutput.additionalContext`. If the recorded checkout moves or the
-node binary changes, the wired command stops resolving and `plumb doctor`
-reports exactly that; `plumb init` (fresh settings) or `plumb wire` (existing
-settings) rewrites it.
+Claude receives the digest as plain text. Gemini (`--format gemini-hook`) and
+Codex (`--format codex-hook`) write JSON with `hookSpecificOutput.additionalContext`,
+and Cursor (`--format cursor-hook`) writes JSON with `additional_context`. If
+the recorded checkout moves or the node binary changes, the wired command stops
+resolving and `plumb doctor` reports it; `plumb init` (fresh settings) or
+`plumb wire` (existing settings) refreshes it.
 
 ---
 
@@ -703,8 +704,14 @@ on disk: what was decided, what it cost, what passed.
 
 ## 14. Worked example: joining a run you did not start
 
-Someone else — or a different tool — left a run unfinished. You open any agent
-and say:
+Someone else — or a different tool — left a run unfinished. Print the portable
+handoff brief first if you want a quick picture:
+
+```bash
+plumb handoff 20260730-billing-migration
+```
+
+Then open any wired agent and say:
 
 > *Continue the billing migration.*
 
@@ -743,8 +750,11 @@ files and the rules are read from disk.
 | `plumb check [--gates]` | verify the surface; optionally run gates |
 | `plumb doctor` | environment, wiring, switches, unfinished runs |
 | `plumb status` | runs, spend, anything awaiting you |
-| `plumb run new\|show\|gate\|close` | manage and prove runs |
+| `plumb run new\|show\|mode\|gate\|close\|lesson` | manage and prove runs |
+| `plumb handoff [runId] [--json]` | print a portable brief for switching tools or sessions |
 | `plumb summary <runId> [--json] [--since <stamp>]` | one evidence-derived run page |
+| `plumb inbox [--project]` / `plumb answer <id> "..."` | view and answer open owner decisions across projects |
+| `plumb wire [--tool NAME] [--dry-run] [--yes]` | merge hooks into existing tool settings (asks first) |
 | `plumb hud [--line\|--watch]` | show the live terminal observatory |
 | `plumb status-line` | render the row installed into Claude Code |
 | `plumb event ingest --from F --format claude-post-tool-use` | aggregate a native Claude Code tool-event file without retaining raw calls |
