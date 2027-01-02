@@ -10,6 +10,70 @@ notes exactly which managed rules changed. Your `.plumbline/project/` rules and
 
 ## [Unreleased]
 
+## [0.3.0] — 2027-01-02
+
+Managed files `.plumbline/WORKFLOW.md` and `.plumbline/core/50-runs-and-resume.md`
+changed, so `plumb upgrade` will refresh `.plumbline/WORKFLOW.md` and
+`.plumbline/core/`; your `.plumbline/project/` rules and `plumbline.config.json`
+remain untouched.
+
+### Added
+
+- `plumb handoff [runId] [--json]` assembles one portable brief from
+  `checkpoint.md`, `ATTENTION.md`, active file claims, and Git working-tree
+  state so you can switch coding tools or sessions without rebuilding state from
+  chat history.
+- Host agent discovery (`plumb agent list` and the dashboard's Agents tab) now
+  discovers non-Plumbline `.codex/agents/*.toml` and `.gemini/agents/*.md` roles
+  alongside Claude Code and Cursor roles, checking `.plumbline/copies.json` and
+  provenance markers so Plumbline's own generated copies are not counted twice.
+
+### Fixed
+
+- Clicking a run card on the dashboard Overview now opens that exact run detail
+  (`#/runs?run=...&runProject=...`), even when two registered projects share a
+  run ID, instead of landing on the run list.
+- Run detail's continuation card now copies `plumb handoff <runId>` instead of
+  the nonexistent `plumb run resume <runId>` command.
+- Spend reporting across `plumb status`, `plumb budget`, `plumb summary`,
+  `plumb status-line`, and the dashboard now distinguishes unrecorded cost
+  (`cost not recorded` / `Not recorded`), measured zero spend (`$0.00`), and
+  partially priced ledgers (`partial`), so missing cost entries never read as
+  `$0.00`.
+- `A0` informational notes no longer light up the urgent attention count or move
+  runs into "Needs you", and Overview no longer claims every open run is moving
+  on its own when there are no runs, all runs are complete, or runs are paused
+  or stopped.
+- Switching projects in the dashboard sidebar now scopes the Agents tab, enabled
+  tool adapters, upgrade indicator, and Settings budget inputs to the selected
+  project.
+- Running `plumb upgrade` right after a fresh install now reports
+  `already current; nothing changed` instead of falsely marking current hook
+  files as `degraded (existing settings preserved; manual refresh required)`.
+- Leftover v0.1.0 shell-fallback hooks (`node .../bin/plumb.mjs context
+  2>/dev/null || plumb context`) are now recognized as stale Plumbline hooks
+  rather than owner-written hooks, and plain-text `plumb context` is no longer
+  treated as valid where Gemini, Codex, or Cursor require `--format <tool>-hook`
+  JSON.
+- Unreadable `~/.plumbline/projects.json` files now report `could not be read`
+  with the error code instead of claiming the JSON is corrupt, and symlinked
+  agent directories no longer fail discovery or mark a project unreadable in the
+  dashboard.
+
+### Changed
+
+- Redesigned the local dashboard with clearer status hierarchy, keyboard skip
+  navigation that preserves the hash route, high-contrast styling, and a mobile
+  navigation drawer, while keeping zero runtime dependencies, no build step,
+  strict `script-src 'self'` CSP, and the existing narrow write boundary
+  (`gates` stays file-only).
+- Rewrote `README.md`, grouped `plumb help` by task, and updated `USER-GUIDE.md`
+  and `docs/*.md` to match current CLI defaults (`M0` attended default on
+  `plumb run new`), hook wiring across Claude Code, Codex CLI, Cursor, and
+  Gemini CLI, and current dashboard behavior.
+- Updated managed files `.plumbline/WORKFLOW.md` and
+  `.plumbline/core/50-runs-and-resume.md` with `plumb handoff` guidance.
+
 ## [0.2.0] — 2027-01-01
 
 Managed rules changed, so `plumb upgrade` will rewrite `.plumbline/core/`; your
