@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { templatePaths } from './paths.mjs';
 import { listMarkdown, readTemplate } from './rules.mjs';
@@ -237,10 +237,60 @@ export function retireRunAgents(root, runDir, runId, config) {
  * something is theirs.
  */
 const HOST_SOURCES = [
-  { host: 'claude', scope: 'project', dir: ['.claude', 'agents'] },
-  { host: 'cursor', scope: 'project', dir: ['.cursor', 'agents'] },
-  { host: 'codex', scope: 'project', dir: ['.codex', 'agents'] },
+  { host: 'claude', scope: 'project', dir: ['.claude', 'agents'], ext: '.md' },
+  { host: 'cursor', scope: 'project', dir: ['.cursor', 'agents'], ext: '.md' },
+  { host: 'codex', scope: 'project', dir: ['.codex', 'agents'], ext: '.toml' },
+  { host: 'gemini', scope: 'project', dir: ['.gemini', 'agents'], ext: '.md' },
 ];
+
+function trySafeRead(root, path) {
+  try {
+    return safeReadFile(root, path, { encoding: 'utf8', missingValue: null });
+  } catch {
+    return null;
+  }
+}
+
+function isSafeRegularDir(root, segments) {
+  let cursor = root;
+  for (const segment of segments) {
+    cursor = join(cursor, segment);
+    try {
+      const stat = lstatSync(cursor);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function recordedCopies(root) {
+  const file = join(root, '.plumbline', 'copies.json');
+  const raw = trySafeRead(root, file);
+  if (!raw) return new Map();
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.files && typeof parsed.files === 'object') {
+      return new Map(Object.entries(parsed.files).filter(([, hash]) => typeof hash === 'string'));
+    }
+  } catch {
+    return new Map();
+  }
+  return new Map();
+}
+
+function bodyHash(text) {
+  return createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex');
+}
+
+function listHostAgentFiles(dir, ext) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(ext))
+    .map((entry) => entry.name)
+    .sort();
+}
 
 /**
  * Read what the hosts already expose, without touching any of it.
@@ -248,31 +298,38 @@ const HOST_SOURCES = [
  * Discovery is strictly read-only. A definition somebody else owns is data:
  * Plumbline reports that it exists, says who owns it, and never normalises,
  * rewrites, or "fixes" it. The one thing it does interpret is its own
- * provenance marker, so a view Plumbline generated is reported as Plumbline's
- * rather than counted twice as something the host happened to have.
+ * provenance marker and recorded copy manifest, so a view Plumbline generated
+ * is reported as Plumbline's rather than counted twice as something the host
+ * happened to have.
  */
 export function discoverHostAgents(root, config, plumblineBodies = new Set()) {
   const found = [];
+  const copies = recordedCopies(root);
   for (const source of HOST_SOURCES) {
     if (config?.tools && config.tools[source.host] === false) continue;
+    if (!isSafeRegularDir(root, source.dir)) continue;
     const dir = join(root, ...source.dir);
-    if (!existsSync(dir)) continue;
-    for (const file of listMarkdown(dir)) {
-      const name = file.replace(/\.md$/, '');
+    for (const file of listHostAgentFiles(dir, source.ext)) {
+      const name = file.slice(0, -source.ext.length);
       const path = join(dir, file);
-      const view = readView(root, path);
-      // Two ways a file in a host directory is Plumbline's rather than the
-      // host's: it carries a run-agent provenance marker, or its body is one
-      // Plumbline installed there. Reporting either as something the host
-      // brought would let Plumbline's own output masquerade as native
-      // capability — the catalog would look richer than the project is.
-      const body = safeReadFile(root, path, { encoding: 'utf8', missingValue: '' });
-      const ours = (view && !view.foreign) || plumblineBodies.has(body.trim());
+      const rel = `${source.dir.join('/')}/${file}`;
+      const body = trySafeRead(root, path);
+      if (body === null) continue;
+      const view = source.ext === '.md' ? readView(root, path) : null;
+      // Ways a file in a host directory is Plumbline's rather than the host's:
+      // it carries a run-agent provenance marker, its sha256 matches
+      // `.plumbline/copies.json`, or its body matches a shipped/neutral copy.
+      const recordedHash = copies.get(rel);
+      const ours = Boolean(
+        (view && !view.foreign)
+        || (recordedHash && recordedHash === bodyHash(body))
+        || plumblineBodies.has(body.trim()),
+      );
       found.push({
         name,
         host: source.host,
         scope: source.scope,
-        path: `${source.dir.join('/')}/${file}`,
+        path: rel,
         origin: ours ? 'plumbline' : source.scope,
         generated: ours,
         runId: view && !view.foreign ? view.runId : null,
@@ -307,10 +364,11 @@ export function agentCatalog(root, config, runDir = null) {
   // the template — calling an install artefact "yours" would report the entire
   // built-in bench as the owner's work and shadow itself.
   const ownerDir = join(root, '.plumbline', 'agents');
-  if (existsSync(ownerDir)) {
-    for (const file of listMarkdown(ownerDir)) {
+  if (isSafeRegularDir(root, ['.plumbline', 'agents'])) {
+    for (const file of listHostAgentFiles(ownerDir, '.md')) {
       const name = file.replace(/\.md$/, '');
-      const local = safeReadFile(root, join(ownerDir, file), { encoding: 'utf8', missingValue: '' });
+      const local = trySafeRead(root, join(ownerDir, file));
+      if (local === null) continue;
       const shipped = shippedBodies.get(file);
       plumblineBodies.add(local.trim());
       if (shipped !== undefined && shipped === local) continue;
@@ -400,13 +458,15 @@ const RENDER_GAPS = {
  */
 export function agentRenderGaps(root, config) {
   const declared = new Set();
-  const sources = [templatePaths.agents, join(root, '.plumbline', 'agents')];
-  for (const dir of sources) {
-    if (!existsSync(dir)) continue;
-    for (const file of listMarkdown(dir)) {
-      const body = dir === templatePaths.agents
-        ? readTemplate(join(dir, file))
-        : safeReadFile(root, join(dir, file), { encoding: 'utf8', missingValue: '' });
+  for (const file of listMarkdown(templatePaths.agents)) {
+    const body = readTemplate(join(templatePaths.agents, file));
+    const front = /^---\n([\s\S]*?)\n---/.exec(body)?.[1] ?? '';
+    for (const [, key] of front.matchAll(/^([a-z_]+):/gm)) declared.add(key);
+  }
+  if (isSafeRegularDir(root, ['.plumbline', 'agents'])) {
+    const ownerDir = join(root, '.plumbline', 'agents');
+    for (const file of listHostAgentFiles(ownerDir, '.md')) {
+      const body = trySafeRead(root, join(ownerDir, file)) ?? '';
       const front = /^---\n([\s\S]*?)\n---/.exec(body)?.[1] ?? '';
       for (const [, key] of front.matchAll(/^([a-z_]+):/gm)) declared.add(key);
     }

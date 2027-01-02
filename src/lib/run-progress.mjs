@@ -75,7 +75,10 @@ export function buildRunProgress(dir, { run = readRun(dir), now = Date.now() } =
     ledger: {
       ...report,
       entries: ledgerLines,
-      costRecorded: ledgerLines.some((entry) => entry.costRecorded),
+      costRecorded: report.recorded > 0,
+      costPartial: report.partial,
+      pricedEntries: report.recorded,
+      unpricedEntries: report.unpriced,
       source: 'budget.jsonl',
     },
     sources: ['manifest.json', 'plan.json', 'checkpoint.md', 'queue.jsonl', 'events.jsonl', 'budget.jsonl'],

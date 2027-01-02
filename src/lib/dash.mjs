@@ -7,10 +7,11 @@ import { listProjects } from './registry.mjs';
 import { normalizeConfig, readConfig, writeConfig } from './config.mjs';
 import { findRun, listRuns, markLessonPromoted, readLessons, runStats } from './runs.mjs';
 import { readInstalledManifest } from './install.mjs';
+import { agentCatalog as projectAgentCatalog } from './agents.mjs';
 import { agentCatalog, ruleSurface } from './rules.mjs';
 import { runDiff, runPatch } from './run-diff.mjs';
 import { buildRunProgress } from './run-progress.mjs';
-import { inspectSafePath, readBoundFile } from './safe-fs.mjs';
+import { inspectSafePath, readBoundFile, safeReadFile } from './safe-fs.mjs';
 import { buildSessionSummary } from './session-summary.mjs';
 import { dispatchDashboardControl, validateDashboardControl } from './dash-control.mjs';
 
@@ -266,19 +267,29 @@ export function allProjects(currentRoot) {
       const otherConfig = readConfig(otherPaths.config);
       const otherRuns = listRuns(otherPaths);
       const surface = ruleSurface(otherPaths);
+      const installed = readInstalledManifest(otherPaths);
       summaries.push({
         path: root,
         name: otherConfig.projectName ?? fallbackName ?? null,
         current,
+        version: {
+          current: installed?.plumbline ?? null,
+          latest: packageVersion(),
+          upgradeAvailable: Boolean(installed?.plumbline && installed.plumbline !== packageVersion()),
+        },
         config: {
           mode: otherConfig.mode,
           watchdog: otherConfig.watchdog,
           guard: otherConfig.guard,
+          questions: otherConfig.questions,
+          notify: otherConfig.notify,
           budgets: otherConfig.budgets,
           gates: otherConfig.gates,
+          tools: otherConfig.tools,
           rules: { core: surface.coreCount, project: surface.projectCount },
           problems: otherConfig.problems ?? [],
         },
+        agents: projectAgents(root, otherConfig),
         // Full run objects, so a project section renders with the same detail
         // as the one the dashboard was started in. Absolute paths are stripped.
         runs: otherRuns.map(publicRun),
@@ -310,6 +321,54 @@ export function allProjects(currentRoot) {
     describe(entry.path, entry.name, current);
   }
   return summaries;
+}
+
+function parseAgentFrontmatter(root, relPath) {
+  try {
+    const raw = safeReadFile(root, join(root, ...relPath.split('/')), { encoding: 'utf8', missingValue: null });
+    if (!raw) return null;
+    const body = raw.replace(/\r\n/g, '\n');
+    const front = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(body)?.[1] ?? '';
+    const field = (key) => (new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(front)?.[1] ?? '').trim();
+    const toolsRaw = field('tools');
+    const tools = toolsRaw ? toolsRaw.split(',').map((tool) => tool.trim()).filter(Boolean) : [];
+    return {
+      description: field('description'),
+      tools,
+      writes: tools.length ? /\b(Edit|Write)\b/.test(toolsRaw) : null,
+      spawnable: !/^surface:\s*neutral\s*$/m.test(front),
+      tier: field('tier') || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function projectAgents(root, config) {
+  const shipped = new Map(agentCatalog().map((agent) => [agent.name, agent]));
+  const catalog = projectAgentCatalog(root, config);
+  const items = [];
+  for (const entry of catalog.selected) {
+    const base = shipped.get(entry.name);
+    if (entry.class === 'host-available' && entry.generated) continue;
+    const localMeta = entry.class === 'owner-authored'
+      ? parseAgentFrontmatter(root, entry.path)
+      : null;
+    items.push({
+      name: entry.name,
+      class: entry.class,
+      origin: entry.origin,
+      host: entry.host ?? null,
+      path: entry.path,
+      shadows: entry.shadows ?? null,
+      description: localMeta?.description || base?.description || (entry.class === 'owner-authored' ? 'Owner-authored project role' : `Host-available role (${entry.host})`),
+      tools: localMeta?.tools ?? base?.tools ?? [],
+      writes: localMeta ? localMeta.writes : base ? base.writes : null,
+      spawnable: localMeta ? localMeta.spawnable : base ? base.spawnable : true,
+      tier: localMeta?.tier ?? base?.tier ?? null,
+    });
+  }
+  return items;
 }
 
 function publicRun(run) {

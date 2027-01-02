@@ -102,8 +102,11 @@ export async function buildSessionSummary(paths, runId, { since = '' } = {}) {
   const findings = after(run.findings ?? [], sinceMs);
   const gates = after(run.gates ?? [], sinceMs);
   const ledger = after(readLedger(run.dir), sinceMs);
-  const costRecorded = ledger.some((line) => line.costRecorded);
-  const spentUsd = Number(ledger.reduce((sum, line) => sum + line.costUsd, 0).toFixed(2));
+  const pricedEntries = ledger.filter((line) => line.costRecorded).length;
+  const unpricedEntries = ledger.length - pricedEntries;
+  const costRecorded = pricedEntries > 0;
+  const costPartial = costRecorded && unpricedEntries > 0;
+  const spentUsd = Number(ledger.reduce((sum, line) => sum + (line.costRecorded ? line.costUsd : 0), 0).toFixed(2));
   const tokens = ledger.reduce((sum, line) => sum + line.tokens, 0);
   const summaryRun = {
     runId: run.runId,
@@ -187,11 +190,14 @@ export async function buildSessionSummary(paths, runId, { since = '' } = {}) {
     },
     cost: {
       recorded: costRecorded,
+      partial: costPartial,
+      pricedEntries,
+      unpricedEntries,
       spentUsd,
       tokens,
       entries: ledger.length,
       label: costRecorded
-        ? `$${spentUsd.toFixed(2)} recorded${tokens ? `, ${tokens.toLocaleString('en-US')} tokens` : ''}`
+        ? `$${spentUsd.toFixed(2)} recorded${costPartial ? ` (partial: ${pricedEntries}/${ledger.length} entries priced)` : ''}${tokens ? `, ${tokens.toLocaleString('en-US')} tokens` : ''}`
         : `unrecorded${tokens ? `; ${tokens.toLocaleString('en-US')} tokens recorded without cost` : ''}`,
       source: SOURCES.budget,
     },

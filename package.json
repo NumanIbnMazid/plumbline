@@ -1,7 +1,7 @@
 {
   "name": "@numanibnmazid/plumbline",
-  "version": "0.2.0",
-  "description": "Governance harness for autonomous AI coding agents. True by construction.",
+  "version": "0.3.0",
+  "description": "File-based rules, checkpoints, verification gates, and a local dashboard for AI coding agents.",
   "license": "MIT",
   "author": "Numan Ibn Mazid",
   "type": "module",

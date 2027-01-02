@@ -65,13 +65,14 @@ It's tempting to fold "hosted CI is down" into `70-verification.md`, but the two
 
 ## What belongs in project
 
-`.plumbline/project/` starts with three files, created once and never touched again by Plumbline:
+`.plumbline/project/` starts with four files, created once and never touched again by Plumbline:
 
 | File | Covers |
 |---|---|
 | `00-README.md` | The overlay contract itself — this split, and how to write rules that get followed. |
 | `10-stack-and-commands.md` | What the project is, its layout, the exact commands that build/test/lint/run it, conventions to follow and avoid, and boundaries an agent must not cross without asking. |
 | `20-git-and-authorship.md` | Commit/branch/PR conventions and an explicit authorship policy (whether AI-assisted commits carry attribution). |
+| `30-tracker.md` | Where work is tracked (ships configured for GitHub Issues/Projects; swap for Jira, Linear, or none). |
 
 These ship as starter files with placeholders — replace them with what's actually true here, and delete anything that doesn't apply. An inherited rule nobody believes in teaches agents that rules are optional.
 

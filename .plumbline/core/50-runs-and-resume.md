@@ -81,7 +81,7 @@ and resume a run another tool started. Create one with `plumb run new`.
 ## Handing off between tools and sessions
 
 Changing tool mid-run — Claude Code to Codex, a laptop to a server — must change
-nothing about the work. Two rules make that true rather than hopeful:
+nothing about the work. Three rules make that true rather than hopeful:
 
 - **No tool-specific state in a run directory.** Ever. A run written by one tool
   contains nothing another tool cannot read. Tool-specific settings belong in
@@ -90,6 +90,9 @@ nothing about the work. Two rules make that true rather than hopeful:
   `manifest.json` and the "Resume here" line, out loud, in the first thing you
   write. Drift happens when a series of locally sensible steps quietly stops
   pointing at the original target, and re-reading the target is what catches it.
+- **Print one brief when switching tools.** `plumb handoff [runId]` assembles
+  the goal, completed work, current work, remaining work, open decisions,
+  active claims, assumptions, and tree status from disk into one portable brief.
 
 ## The checkpoint contract
 

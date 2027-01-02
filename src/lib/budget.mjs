@@ -22,6 +22,10 @@ export function budgetState(run, config, { now = Date.now() } = {}) {
 
   const spentUsd = run.budget?.spentUsd ?? 0;
   const costRecorded = run.budget?.costRecorded === true;
+  const costPartial = run.budget?.costPartial === true;
+  const entriesPriced = Number(run.budget?.entriesPriced) || 0;
+  const entriesTotal = Number(run.budget?.entriesTotal) || 0;
+  const costStatus = run.budget?.costStatus ?? (!costRecorded ? 'unrecorded' : costPartial ? 'partial' : 'recorded');
   const startedMs = parseStamp(run.started);
   const elapsedHours = startedMs === null ? null : Math.max(0, (now - startedMs) / 3_600_000);
   const attempts = run.attempts ?? 0;
@@ -55,6 +59,10 @@ export function budgetState(run, config, { now = Date.now() } = {}) {
   return {
     spentUsd,
     costRecorded,
+    costPartial,
+    costStatus,
+    entriesPriced,
+    entriesTotal,
     elapsedHours,
     attempts,
     limits,
@@ -67,7 +75,11 @@ export function budgetState(run, config, { now = Date.now() } = {}) {
     // people switch off, and a guard that is off enforces nothing.
     windDownEnforced: policy.windDown === 'mandatory',
     // What every surface prints, so none of them can invent its own wording.
-    costLabel: costRecorded ? `$${spentUsd.toFixed(2)}` : 'cost not recorded',
+    costLabel: !costRecorded
+      ? 'cost not recorded'
+      : costPartial
+        ? `$${spentUsd.toFixed(2)} (partial)`
+        : `$${spentUsd.toFixed(2)}`,
   };
 }
 
@@ -77,7 +89,8 @@ export function describeBudget(state) {
     return state.costRecorded ? `${state.costLabel}, no ceilings configured` : 'cost not recorded, no ceilings configured';
   }
   const near = state.nearest;
-  const headline = `${near.name} ${formatUsed(near)} of ${formatLimit(near)} (${Math.round(near.pct)}%)`;
+  const used = near.name === 'cost' && state.costPartial ? `${formatUsed(near)} (partial)` : formatUsed(near);
+  const headline = `${near.name} ${used} of ${formatLimit(near)} (${Math.round(near.pct)}%)`;
   if (state.reached) return `${headline} — ceiling reached`;
   if (state.windingDown) return `${headline} — winding down`;
   return headline;
@@ -159,6 +172,8 @@ export function ledgerReport(lines) {
     // Two different facts: how many lines exist, and how many carry a cost.
     // Reporting only the first is how an unmetered run looks measured.
     recorded: recorded.length,
+    unpriced: lines.length - recorded.length,
+    partial: recorded.length > 0 && recorded.length < lines.length,
     costUsd: Number(recorded.reduce((sum, line) => sum + line.costUsd, 0).toFixed(4)),
     tokens: lines.reduce((sum, line) => sum + line.tokens, 0),
     byTier: group('tier'),

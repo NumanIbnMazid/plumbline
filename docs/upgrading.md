@@ -12,13 +12,13 @@ This refuses to run if `plumbline.config.json` doesn't exist yet (`nothing to up
 
 ## What it does
 
-1. **Reads the private per-worktree manifest** below Git's common metadata directory (or `.plumbline/private/` outside Git). It grants ownership only when its complete source, runtime, root binding, and reconstructed command set validate. A tracked legacy `.plumbline/installed.json` is inert; a coherent untracked one can authenticate only the first migration.
+1. **Reads the private per-worktree manifest** below Git's common metadata directory (or `.plumbline/private/` outside Git). It grants ownership only when its complete source, root binding, and reconstructed command set validate. A tracked legacy `.plumbline/installed.json` is inert; a coherent untracked one can authenticate only the first migration.
 2. **Reads `plumbline.config.json`** as it currently stands, unmodified.
 3. **Replaces `.plumbline/core/`.** Every template file this CLI version ships is compared, byte for byte, against what's on disk, and rewritten only if it actually differs — `added` for a file that wasn't there, `updated` for one whose content changed. `WORKFLOW.md` is always rewritten to the shipped version. Any file already in `.plumbline/core/` that this version no longer ships is left in place but reported `retired (delete it)`.
 4. **Adds to `.plumbline/project/`, never overwrites it.** Any starter file this version ships that isn't already present gets created; every existing file — starter or your own — is left untouched.
-5. **Re-records the plain commands.** Every wired hook is one readable line — node binary + absolute `bin/plumb.mjs` + subcommand — and the manifest under `<git-common-dir>/plumbline/installs/` (outside Git, `.plumbline/private/installs/`) records those exact strings; wiring health is byte equality against them. A leftover eval-bootstrap command from a pre-v0.2 install is reported as needing replacement, and `plumb wire` replaces it.
-6. **Publishes only missing tool settings.** A missing, untracked Claude or Gemini settings path is first appended to Git's local `info/exclude`, then published with a complete file using exclusive creation. Every existing settings file is byte-preserved and reported for manual refresh; authenticated old commands are identified but not removed.
-7. **Writes the private manifest last** recording canonical source/manual identity, worktree binding, private runtime identity, and every exact automatic command. A post-publication tracked or unknown Git state is terminal: Plumbline exactly compensates its worktree creation when safe, never changes the index, and publishes no manifest.
+5. **Re-records the plain commands.** Every wired hook is one readable line — node binary + absolute `bin/plumb.mjs` + subcommand — and the manifest under `<git-common-dir>/plumbline/installs/` (outside Git, `.plumbline/private/installs/`) records those exact strings; wiring health is byte equality against them. A leftover hook from an earlier release is reported as needing replacement, and `plumb wire` replaces it.
+6. **Publishes only missing tool settings.** Missing, untracked settings files (`.claude/settings.local.json`, `.codex/hooks.json`, `.cursor/hooks.json`, and `.gemini/settings.json` when enabled) are first appended to Git's local `info/exclude`, then published using exclusive creation. Every existing settings file is byte-preserved; current wiring reports `unchanged`, while stale commands are identified for `plumb wire` or manual refresh.
+7. **Writes the private manifest last** recording canonical source identity, worktree binding, and every exact automatic command. A post-publication tracked or unknown Git state is terminal: Plumbline exactly compensates its worktree creation when safe, never changes the index, and publishes no manifest.
 
 ```
 $ plumb upgrade
@@ -55,9 +55,10 @@ In practice: run `plumb init` once, per project. Run `plumb upgrade` whenever yo
 
 Commit `plumbline.config.json`, `.plumbline/core/`, `.plumbline/project/`,
 `.plumbline/WORKFLOW.md`, and shared bridge files. Git private state is outside
-the worktree. Do not commit `.claude/settings.local.json` or a locally wired
-untracked `.gemini/settings.json`; their exact paths are in Git's local
-`info/exclude`. `.plumbline/runs/` remains local evidence.
+the worktree. Do not commit `.claude/settings.local.json`, `.codex/hooks.json`,
+`.cursor/hooks.json`, or a locally wired untracked `.gemini/settings.json`;
+their exact paths are in Git's local `info/exclude`. `.plumbline/runs/` remains
+local evidence.
 
 If an older release left `.plumbline/installed.json` tracked, upgrade preserves
 it but never reads it as authority. Review/remove/untrack it as an ordinary owner
@@ -74,14 +75,13 @@ git status
 git diff .plumbline/core/
 ```
 
-For a read-only preview of the same install/upgrade decision model, run `plumb
-init --dry-run`. It reports the exact private root, runtime and manifest
-dispositions (`create`, `update`, `unchanged`, `degraded`, or the specific
-runtime repair), local-exclude actions, Claude local/shared preservation, Gemini
-create/manual-refresh choice, and shared destinations without creating temp files or
-changing mtimes. Review the shared diff after a real upgrade as usual; private
-runtime/state and local excludes also change during apply, so the Git diff is
-not the whole effect.
+For a read-only preview before upgrading, run `plumb upgrade --dry-run` (or
+`plumb init --dry-run`). It reports the private manifest disposition, core rule
+updates or retirements, local-exclude and hook actions, workflow skill updates,
+and any retired command removals without creating temp files or changing
+timestamps. Review the shared diff after a real upgrade as usual; the private
+manifest and local excludes also update during apply, so `git diff` is not the
+whole effect.
 
 ## Retired-rule handling
 
@@ -146,25 +146,21 @@ Upgrading is always two separate steps, because moving the code and rewriting th
 
 Step 1 alone never touches `.plumbline/` or any bridge file — nothing runs automatically on install. That separation is deliberate: pulling a newer tool should not silently rewrite the rules a running project is being held to.
 
-## Refreshing machine-specific executable identities
+## Refreshing machine-specific hook paths
 
-Every automatic command records a safely quoted canonical Node path, source
-origin, private store/object/exec paths, entry module, and SHA-256 identity. A
-zero-dependency `node -e` bootstrap verifies and copies the stable bytes into a
-fresh unpredictable directory, then awaits `src/cli/main.mjs` there. The stable
-object is never imported. This is true for clone + `npm link` and project
-dependency installs alike. There is no mutable worktree target,
-repository-relative alias, registry lookup, or PATH fallback.
+Every wired hook records one plain quoted line: the stable Node binary path,
+the absolute path to this package's `bin/plumb.mjs`, and the subcommand. There
+is no `npx`, repository-relative alias, or `PATH` fallback.
 
-- **Every teammate and machine must wire its own paths.** Run `plumb init` (or
-  `plumb upgrade` for an existing installation) in each checkout.
-- **Moving or upgrading Node or Plumbline requires a refresh.** Re-run `plumb
-  init`/`plumb upgrade` after the Node executable moves or a different package
-  version should own the commands. The old private object remains usable until then.
-- **Broken authority fails closed.** Missing, changed, symlinked, non-regular,
-  or unsafely representable inputs are refused before package import. Upgrade
-  can quarantine and restore the exact private object; it never falls back
-  to PATH.
+- **Every teammate and machine wires its own paths.** Run `plumb init` (or
+  `plumb upgrade` for an existing installation, and `plumb wire` to merge into
+  settings that already exist) in each checkout.
+- **Moving or upgrading Node or Plumbline requires a refresh.** Homebrew Node
+  paths use the stable `opt/<formula>` symlink so routine Node patch upgrades
+  keep working; if you switch Node locations or move the Plumbline clone, run
+  `plumb init` then `plumb wire`.
+- **Broken or stale hooks fail closed.** `plumb check` flags missing paths and
+  leftover hooks from older releases instead of adopting them silently.
 
 ## What doesn't change, in one place
 

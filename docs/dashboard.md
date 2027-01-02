@@ -150,7 +150,7 @@ Only markdown files that resolve inside `.plumbline/` can be read this way — n
 
 ### `/api/stream`
 
-A Server-Sent Events connection. On connect it sends a retry hint and keeps the connection open; a recursive filesystem watch on `.plumbline/runs/` and `.plumbline/` triggers a debounced (250ms) `data: {"type":"state"}` push whenever something changes there, so the page can refresh without polling. A 25-second keep-alive ping (`: ping`) keeps the connection from being treated as idle. Recursive watching isn't available on every platform; where it isn't, the stream simply stays quiet instead of erroring.
+A Server-Sent Events connection. On connect it sends a retry hint and keeps the connection open; a recursive filesystem watch on `.plumbline/runs/` and `.plumbline/` triggers a debounced (250ms) `data: {"type":"state","state":...}` push whenever something changes there, carrying the updated state snapshot directly so the page does not need a second request. A 25-second keep-alive ping (`: ping`) keeps the connection from being treated as idle. Recursive watching isn't available on every platform; where it isn't, the stream stays quiet and the page falls back to polling.
 
 ## Calling it from the command line
 
@@ -187,10 +187,10 @@ retry: 3000
 
 : ping
 
-data: {"type":"state"}
+data: {"type":"state","state":{...}}
 ```
 
-The connection opens with the retry hint, then sends nothing until something changes under `.plumbline/`; a `: ping` comment line arrives every 25 seconds regardless, purely to keep the connection alive. A `data: {"type":"state"}` line is the page's cue to re-fetch `/api/state` — the event itself carries no payload beyond the type.
+The connection opens with the retry hint, then sends nothing until something changes under `.plumbline/`; a `: ping` comment line arrives every 25 seconds regardless, purely to keep the connection alive. Each `state` frame carries the fresh `/api/state` payload directly; if the server could not build one inline, it omits `state` and the page falls back to fetching `/api/state`.
 
 ## A run's dashboard state, minute by minute
 
@@ -241,7 +241,7 @@ other.
 |---|---|
 | `GET /api/state` | everything the page renders, including every project's runs |
 | `GET /api/doc?path=&project=` | one markdown document, guarded per project |
-| `GET /api/stream` | Server-Sent Events; the page refetches state on any message and falls back to polling |
+| `GET /api/stream` | Server-Sent Events; pushes updated state snapshots directly and falls back to polling |
 | `POST /api/config` | the owner's settings save — same-origin only, validated, `gates` refused |
 | `POST /api/control` | answer an exact current entry, or pause, resume, or stop a named run; same-origin, exact-field, and no-follow run scope only |
 
@@ -256,16 +256,15 @@ path and a `../` escape both return `403`.
 
 ## Editing rules and documents
 
-The **Rules & docs** tab reads and writes. A document opens in read mode with an
-**Edit** button; editing gives a plain textarea, an explicit **Save to disk**,
-and a **Cancel** that confirms before discarding.
+The **Rules & docs** tab reads and writes. Selecting a document opens it in a
+plain textarea editor with explicit **Save** and **Discard** controls.
 
 Editing these is safe in a way editing `gates` is not: rule files are *read* by
 agents, never executed. Two risks remain, and both are handled.
 
-**Managed files warn before you start.** A file in `.plumbline/core/` is
-replaced by the next `plumb upgrade`, so the banner appears in read mode rather
-than after you have begun typing, and saving requires an explicit
+**Managed files warn before you save.** A file in `.plumbline/core/` (or
+`.plumbline/WORKFLOW.md`) is replaced by the next `plumb upgrade`, so a warning
+banner appears at the top of the editor and saving requires an explicit
 acknowledgement. It is not refused outright — that would only push the edit
 outside the tool, where nothing warns you at all — and `plumb check` still
 reports the drift afterwards.
@@ -302,9 +301,7 @@ The sidebar is sticky with its own scrollbar, so navigation stays put while a
 long run list scrolls. Focused elements carry a scroll margin so the sticky
 region can never hide what has keyboard focus (WCAG 2.2 SC 2.4.11).
 
-The view is in the URL fragment — `#/runs`, `#/docs?project=…&doc=…` — so
-reloading lands where you were, and a link to one rule file can be handed to a
-teammate.
+The view, selected project, open document, and open run live in the URL fragment — `#/runs?run=…&runProject=…`, `#/docs?project=…&doc=…` — so clicking a run from Overview opens that exact run (even when two projects share a run ID), reloading lands where you were, and links stay exact. On narrow screens, navigation collapses into a compact top bar and slide-over drawer.
 
 ## Runs: board and table
 
@@ -346,11 +343,7 @@ and outcome. An absent cost is “not recorded”, never `$0.00`.
 
 ## Agents
 
-The Agents tab lists the roles shipped with this version — what each is for,
-and what tools it may use. The tools column is the interesting one: five of the
-six roles have no write tools, because the property that makes an independent
-review worth anything is that the reviewer did not write the code. See
-[tools](tools.md) for where each tool's copy is installed.
+The Agents tab follows the selected project in the sidebar. It lists the built-in roles, any owner-authored roles in `.plumbline/agents/`, and any host-available roles discovered for that project, along with that project's enabled tool directories. Five of the shipped worker roles have no write tools where the host enforces tool limits, and `orchestrator` is never installed as a spawnable worker. See [tools](tools.md) for where each tool's copy is installed.
 
 ## Editing settings
 

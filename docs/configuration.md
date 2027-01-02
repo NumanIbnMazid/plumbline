@@ -36,13 +36,13 @@ It's an ordinary file in the repository — `.gitignore` excludes only `.plumbli
 | `budgets.windDownPct` | number 0–100 | `80` | The percentage of any ceiling at which a run should stop starting new work and checkpoint what's in flight. Recorded per-run as `windDownAtPct`. Values above 100 are clamped to 100, with a problem recorded. |
 | `gates` | array of `{ name: string, command: string[] }` | `[]` | Commands `plumb check --gates` and `plumb run gate` execute to prove "done" mechanically. See [Why gates are argv arrays](#why-gates-are-argv-arrays-not-shell-strings). |
 | `tools.claude` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `CLAUDE.md` and create a complete machine-local `.claude/settings.local.json` when it is missing. Existing local and shared settings are byte-preserved and require manual refresh. |
-| `tools.cursor` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `.cursor/rules/plumbline.mdc`. |
-| `tools.codex` | boolean | `true` | Present for status reporting (`plumb doctor`); does not gate any wiring step. `AGENTS.md`, which Codex CLI reads, is written unconditionally regardless of this switch. See [tool integration](tools.md). |
+| `tools.cursor` | boolean | `true` | Whether `plumb init`/`plumb upgrade` write `.cursor/rules/plumbline.mdc`, `.cursor/hooks.json` (when missing and untracked), and `.cursor/agents/`. |
+| `tools.codex` | boolean | `true` | Controls `.codex/hooks.json` (requires `/hooks` trust in Codex) and `.codex/agents/*.toml`. `AGENTS.md` is always written regardless of this switch. See [tool integration](tools.md). |
 | `tools.gemini` | boolean | `false` | Whether `plumb init`/`plumb upgrade` create `.gemini/settings.json` when it is missing and untracked. Existing settings are byte-preserved and reported as requiring manual refresh. Off by default. |
 | `telemetry.claude` | `"on"` \| `"off"` | `"off"` | Opts into a Claude Code `PostToolUse` hook that stores bounded per-session/per-tool counts and timings. It never stores tool input, output, transcript, working directory, or raw calls. See [tool integration](tools.md#tool-telemetry). |
 | `dashboard.port` | integer 1024–65535 | `7317` | Port `plumb dash` binds on `127.0.0.1`. Overridable per-invocation with `plumb dash --port N` without editing the file. |
 
-There is no `tools.kimi` switch. Kimi, like Codex CLI, reads `AGENTS.md` natively and has no tool-specific file Plumbline could gate.
+There is no `tools.kimi` switch. Kimi reads `AGENTS.md` natively and has no tool-specific file Plumbline gates.
 
 ## Tool telemetry
 
@@ -251,10 +251,12 @@ It affects only the registry. Project state stays in the project.
 
 ## `guard`
 
-`"off"` (default) or `"on"`. When on, `plumb init`/`plumb upgrade` install a
-`Stop` hook for Claude Code that runs `plumb guard stop`. That command exits `2`
-— which the tool reads as "block, and tell the agent this" — when any run
-records completion while its verification log holds no passing gate.
+`"off"` (default) or `"on"`. When on, `plumb init`/`plumb upgrade` install
+`Stop` hooks for Claude Code and Codex CLI (plus a `stop` nudge for Cursor) that
+run `plumb guard stop`. In Claude Code and Codex CLI, exiting `2` tells the tool
+"block, and tell the agent this" when any run records completion while its
+verification log holds no passing gate; Cursor's `stop` hook returns a follow-up
+nudge (capped at three per conversation).
 
 It is off by default because it can refuse to let an agent end its turn, which
 is a strong thing to switch on in someone's project uninvited. Turn it on once

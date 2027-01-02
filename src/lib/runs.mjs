@@ -667,7 +667,12 @@ export function readRun(dir) {
     }
   }
   const attempts = budgetLines.filter((line) => typeof line.unit === 'string' && line.unit.startsWith('attempt ')).length;
-  const costRecorded = budgetLines.some((line) => line.costRecorded === true || Number(line.costUsd) > 0);
+  const entriesTotal = budgetLines.length;
+  const entriesPriced = budgetLines.filter((line) => line.costRecorded === true || Number(line.costUsd) > 0).length;
+  const entriesUnpriced = entriesTotal - entriesPriced;
+  const costRecorded = entriesPriced > 0;
+  const costPartial = costRecorded && entriesUnpriced > 0;
+  const costStatus = !costRecorded ? 'unrecorded' : costPartial ? 'partial' : 'recorded';
 
   const lessons = readLessons(dir);
   const complete = existsSync(join(dir, 'completion.json'));
@@ -723,6 +728,11 @@ export function readRun(dir) {
       // Distinguish "spent nothing" from "nobody recorded it" — reporting an
       // unrecorded ledger as $0 would quietly imply a run was free.
       costRecorded,
+      costPartial,
+      costStatus,
+      entriesTotal,
+      entriesPriced,
+      entriesUnpriced,
     },
     attention,
     lessons,
@@ -772,10 +782,22 @@ export function runStats(runs, now = new Date()) {
   });
   const gates = recent.flatMap((run) => run.gates);
   const passed = gates.filter((gate) => gate.ok).length;
+  const pricedRuns7d = recent.filter((run) => run.budget.costRecorded && !run.budget.costPartial).length;
+  const partialRuns7d = recent.filter((run) => run.budget.costPartial).length;
+  const unpricedRuns7d = recent.filter((run) => !run.budget.costRecorded).length;
+  const spendRecorded7d = pricedRuns7d + partialRuns7d > 0;
+  const spendPartial7d = spendRecorded7d && (partialRuns7d > 0 || unpricedRuns7d > 0);
+  const spendStatus7d = !spendRecorded7d ? 'unrecorded' : spendPartial7d ? 'partial' : 'recorded';
   return {
     runs7d: recent.length,
     resumes7d: recent.reduce((sum, run) => sum + (run.resumes ?? 0), 0),
-    spendUsd7d: Number(recent.reduce((sum, run) => sum + run.budget.spentUsd, 0).toFixed(2)),
+    spendUsd7d: Number(recent.reduce((sum, run) => sum + (run.budget.costRecorded ? run.budget.spentUsd : 0), 0).toFixed(2)),
+    spendRecorded7d,
+    spendPartial7d,
+    spendStatus7d,
+    pricedRuns7d,
+    partialRuns7d,
+    unpricedRuns7d,
     gatePassRate: gates.length ? Number((passed / gates.length).toFixed(2)) : null,
     // An A0 is a note that says keep working, so it is not something open.
     attentionOpen: runs.filter((run) => run.attention.some((entry) => entry.level !== 'A0')).length,

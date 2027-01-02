@@ -1,424 +1,180 @@
 # Plumbline
 
-**Governance for autonomous AI coding agents. True by construction.**
+File-based rules, run checkpoints, verification gates, an owner inbox, and a
+local dashboard for AI coding agents.
 
-> A plumb line does not remember which way is down. It measures, every time you
-> hang it. Agents should read their rules the same way.
+Plumbline sits beside Claude Code, Codex CLI, Cursor, Gemini CLI, and any tool
+that reads `AGENTS.md`. Your tool keeps running the conversation, models,
+subagents, and permission prompts. Plumbline adds plain files in your repo so
+rules are re-read from disk after compaction (automatic chat-history
+summarization) or restart, work survives crashes
+and tool switches, and claims of "done" require recorded gate output.
 
-Plumbline installs a two-layer rule surface into any repository and exposes it
-through each tool's project instruction files. A verified session hook injects
-the live digest where the host and local settings allow it. Entrypoint-only
-tools read the same chain from `AGENTS.md` and can run `plumb context`
-explicitly. Long unattended runs get checkpoints, budgets, and auto-resume so
-they can survive a night without you.
-
-It works with the tools you already use — Claude Code, Cursor, Codex CLI, Kimi,
-Gemini CLI — because everything it writes is plain files any of them can read.
-No required daemon, database, cloud, or runtime dependency.
+No runtime dependencies, no database, and no cloud account. Node.js 20.11+ only.
 
 ## Install
 
-Clone it once, then point it at any project:
+Clone the repository once and link the CLI:
 
 ```bash
 git clone https://github.com/NumanIbnMazid/plumbline.git ~/src/plumbline
-cd ~/src/plumbline && npm install && npm link
+cd ~/src/plumbline && npm link
 ```
 
-`npm install` pulls nothing — there are no dependencies — and `npm link` puts
-`plumb` on your PATH. Then, from the repository you want governed:
+Then initialize any repository you want governed:
 
 ```bash
+cd /path/to/your-repo
+plumb init --dry-run   # optional preview; writes nothing
 plumb init
+plumb check
+plumb doctor
 ```
 
-That's the whole integration. It works on a fresh repository and on a
-twelve-year-old one: existing `AGENTS.md` and `CLAUDE.md` are changed only
-between Plumbline's markers, while every existing Claude or Gemini settings
-file is byte-preserved. Automatic settings are published only when their path
-is missing.
+If you prefer not to link globally, run `node ~/src/plumbline/bin/plumb.mjs init`.
 
-```bash
-plumb check     # is this project actually governed?
-plumb dash      # open the dashboard
-```
+### What `plumb init` writes
 
-Prefer not to link? Call it by path — `node ~/src/plumbline/bin/plumb.mjs init`.
-Every hook `init` wires is one plain line: the node binary, the absolute path
-to the package's `bin/plumb.mjs`, and the subcommand — readable in a settings
-diff, with no project-relative alias, registry lookup, `npx`, or `PATH`
-fallback. The ownership manifest lives beneath Git's common metadata directory
-(`.plumbline/private/` outside Git). The command is
-machine-specific in either case: every teammate runs `plumb init`, and refreshes
-it after moving or upgrading Node or the package. Interactive commands remain a
-direct canonical Node + source-script invocation, separate from automatic
-execution and truthful about the originating installation.
-
-## What you get
-
-```
-plumbline.config.json      the switches — yours alone
+```text
+plumbline.config.json        switches, budgets, and gates (yours; agents read only)
 .plumbline/
-  core/                    managed rules: universal agent governance
-  project/                 your rules: stack, domain, conventions
-  WORKFLOW.md              how autonomous work is governed here
-  runs/                    one directory per run: checkpoint, journal, ledger
-  private/                 ownership-manifest fallback outside Git only
-AGENTS.md  CLAUDE.md  .cursor/rules/                    (shared bridges)
-.claude/settings.local.json                              (local Claude wiring)
+  core/                      managed governance rules (replaced by plumb upgrade)
+  project/                   your stack, git, and tracker rules (never touched again)
+  WORKFLOW.md                index mapping tasks to rule files
+  agents/                    portable role definitions (orchestrator + 7 workers)
+  runs/                      local run state (excluded from git by default)
+AGENTS.md  CLAUDE.md         managed bridge blocks; your own text outside markers stays
+.agents/skills/plumb-*       workflow skills (also copied to .claude/skills/)
 ```
 
-In Git repositories the per-worktree ownership manifest lives
-under `<git-common-dir>/plumbline/`, outside the branch-controlled worktree.
-Gemini is wired only when its untracked workspace settings path is missing.
-Claude follows the same creation-only boundary for
-`.claude/settings.local.json`. Any existing file—tracked, untracked, valid, or
-malformed—is preserved and reported as requiring a manual refresh. Git probe
-errors also fail closed instead of selecting a branch-controlled fallback.
+For tool hooks (`.claude/settings.local.json`, `.codex/hooks.json`,
+`.cursor/hooks.json`, `.gemini/settings.json`), `plumb init` creates missing
+untracked files only and excludes them via `.git/info/exclude`. If a settings
+file already exists, `plumb init` leaves it byte-for-byte untouched. Run
+`plumb wire` to preview and merge hooks into existing settings.
 
-### Two layers that never collide
+## One real task and cross-tool handoff
 
-| | `.plumbline/core/` | `.plumbline/project/` |
-|---|---|---|
-| Owned by | Plumbline | **you** |
-| Content | universal governance | your stack, domain, conventions |
-| On `plumb upgrade` | replaced | **untouched** |
+You normally start work in plain language inside your coding tool:
 
-This is the part most harnesses get wrong. Mixing vendor policy with project
-policy means the first upgrade forces you to choose between staying stale and
-losing your own rules. Here, upgrading is safe by construction — and `plumb
-check` tells you if someone hand-edited a managed file.
+> *"Keep CSV export column order stable and add a regression test."*
 
-### Rules that are actually read
-
-The managed layer covers golden rules, work process and capability discovery,
-prompt refinement, orchestration and the organizational delegation model,
-budget and model routing, runs and resume, the owner-attention protocol,
-verification, security and privacy, and a failure playbook.
-
-They reach the agent by **mechanism, not politeness**: `plumb context` prints a
-compact session digest, and `plumb init` wires it into a `SessionStart` hook so
-it fires on startup, on resume, and after compaction — the three moments when
-remembered rules go stale.
-
-```
-PLUMBLINE GOVERNANCE — project: acme-api | mode: agentic | watchdog: on
-
-Agentic mode is ACTIVE and governs this entire session. Read
-.plumbline/WORKFLOW.md now, before non-trivial work.
-
-MANDATORY, EVERY SESSION (read from disk, never from memory):
-  - Core rules (managed, do not edit): .plumbline/core/
-  …
-UNFINISHED RUNS — resume from the checkpoint, do not restart:
-  - 20260730-export-fix (parked, 3 done / 4 left) Keep speaker labels
-      [A1] AWAITING OWNER: Ship DOCX first, or SRT?
-```
-
-## Long runs that survive the night
+For non-trivial work, the agent opens a run, writes a checkpoint backlog, and
+updates it as units finish. You can also run the same steps from the terminal:
 
 ```bash
-plumb run new export-fix --goal "Exports keep their labels" --ticket ACME-412
-plumb watch 20260730-export-fix -- codex exec
+plumb run new csv-column-order --goal "Keep CSV export column order stable"
+plumb status
 ```
 
-`plumb run new` creates a run directory whose `checkpoint.md` a stranger could
-resume from. `plumb watch` supervises the agent from outside: when the tool
-refuses with a usage limit, it parses the reset time, waits past it with jitter,
-and relaunches with a cold-start prompt that re-reads the rules and the
-checkpoint.
-
-It keeps going while there is scope left. Across a long run a usage limit is
-normal operation, not a fault, so limit waits are unbounded — while genuine
-faults back off, and stop after five in a row. The run ends when the work is
-done, when an **A2** says continuing is unsafe, or when a ceiling is reached:
-time, iterations, cost, or the `maxDays` horizon. Each of those stops says which
-one it was and what it would take to continue.
-
-To survive a terminal close or a reboot, hand it to the platform:
+If you hit a usage limit, close your laptop, or want to continue in another
+tool (for example, moving from Claude Code to Codex CLI), print the portable
+handoff brief:
 
 ```bash
-plumb service install 20260730-export-fix -- codex exec
+plumb handoff 20270102-csv-column-order
 ```
 
-That registers the supervisor with launchd or systemd. It is always an explicit
-command — installing a background service changes your machine, so it is your
-call, not `init`'s.
+That reads `checkpoint.md`, `ATTENTION.md`, active claims, and git tree status
+into one short brief. Open the next tool and ask it to continue the run, or
+paste the brief.
 
-It also **refuses permission-bypass flags and shell wrappers**. An unattended
-run at 3am is precisely when a scoped permission policy matters most.
-
-When budget reaches the wind-down threshold (default 80%), the run stops
-spawning work, finishes or checkpoints what is in flight, and notes it. Hitting
-100% then costs you one unit of uncommitted progress instead of a night.
-
-## When it needs you
-
-Three levels, and the run behaves differently for each: **A0** is a note and work
-continues; **A1** parks one thread and keeps every independent thread moving;
-**A2** checkpoints and stops. Every escalation states the decision as a question
-and carries a recommendation — an escalation without one just moves your work
-onto the owner.
-
-## One-page run summaries
+When work is finished, close the run with real gate evidence:
 
 ```bash
-plumb summary 20260730-export-fix
-plumb summary 20260730-export-fix --since "2026-07-30 23:00:00"
-plumb summary 20260730-export-fix --json
+plumb run close 20270102-csv-column-order
 ```
 
-The summary starts with the outcome, then covers finished work, commits and
-files, verification, durable findings, decisions, lessons, owner attention,
-remaining work, and cost. Empty sections say `none recorded`; a ledger without
-recorded cost says `unrecorded`. It is assembled without a model call, and every
-rendered line names the run file that supports it. A time-filtered page says
-which window it represents and never filters out owner attention that remains
-open. The JSON form is the same versioned model served to the dashboard and
-reserved for notification delivery.
+`plumb run close` refuses if the checkpoint still has open items or if any gate
+in `plumbline.config.json` fails.
 
-## The dashboard
+## Checking evidence, decisions, and cost
 
 ```bash
-plumb dash
+plumb status                       # open runs, spend, and anything waiting on you
+plumb summary <runId>              # one-page report where every line cites its file
+plumb check --gates                # verify wiring and run configured gates
+plumb inbox                        # open decisions waiting on you across all projects
+plumb answer <id> "Your answer"    # answer from any folder
+plumb dash                         # local loopback dashboard across registered projects
 ```
 
-One console for **every** project. The sidebar separates what spans all of them
-— Overview and All runs — from what belongs to the project you picked in the
-switcher: its Runs, Rules & docs, Agents, and Settings. `plumb dash --project`
-limits the whole console to the project you are standing in.
+- **Decisions:** Agents settle ordinary reversible work inside scope and record
+  why. Spending money, publishing, destructive actions, security changes, and
+  human-only steps go through `plumb ask` into `plumb inbox` and the dashboard.
+- **Cost honesty:** Unmetered runs say `cost not recorded` (or `Not recorded`),
+  never `$0.00`. Runs with both priced and unpriced entries are labeled
+  `partial` so missing usage is never hidden.
+- **Unattended runs:** Wrap any agent CLI with `plumb watch <runId> -- <cmd>`
+  (or `plumb service install <runId> -- <cmd>` across reboots) to wait out
+  usage limits and retry crashes. `plumb watch` refuses shell wrappers and
+  permission-bypass flags.
 
-Overview answers one question before any other: **is anything waiting on me?**
-The attention queue is the first thing on the page, drawn from every registered
-project, because a run stopped in another repository is exactly what a
-project-scoped view would hide. Runs then appear as a board — Needs you, In
-progress, Complete — with a table toggle when you want density instead of
-shape.
+## Supported tools
 
-It shows live run progress, budget meters against the wind-down threshold, rule
-documents, statistics, and whether an upgrade is available. Timestamps read as
-"2m ago", and hovering or tabbing to a term — `A2`, `M2`, wind-down, a run
-state — explains it, so the dashboard never assumes its own jargon. Light,
-dark, and system themes.
+| Tool | Instructions | Session hook | Notes |
+|---|---|---|---|
+| Claude Code | `CLAUDE.md` (imports `AGENTS.md`), `.claude/skills/`, `.claude/agents/` | `.claude/settings.local.json` (`SessionStart`, status line, optional `Stop` guard & `PostToolUse` telemetry) | Existing settings files are preserved until you run `plumb wire`. |
+| Codex CLI | `AGENTS.md`, `.agents/skills/`, `.codex/agents/*.toml` | `.codex/hooks.json` (`SessionStart`, optional `Stop` guard) | Codex runs repository hooks only after you review and trust them via `/hooks`. |
+| Cursor | `.cursor/rules/plumbline.mdc`, `AGENTS.md`, `.agents/skills/`, `.cursor/agents/` | `.cursor/hooks.json` (`sessionStart`, optional `stop` nudge) | Local sessions run hooks; cloud agents read the `alwaysApply` rule only; Cursor `stop` nudges rather than hard-blocks. |
+| Gemini CLI | `AGENTS.md`, `.agents/skills/`, `.gemini/agents/` | `.gemini/settings.json` (`SessionStart`, structured JSON response) | Off by default (`tools.gemini: true` in `plumbline.config.json` to enable). |
+| Other tools (Kimi, etc.) | `AGENTS.md`, `.agents/skills/`, `.plumbline/agents/` | None | Instruction-governed; run `plumb context` manually for the live digest. |
 
-It is a small Preact application, vendored into the repository rather than
-installed, so cloning and running `npm install` still gives you a working
-console: no build step, no runtime dependency to resolve, and a strict CSP with
-`script-src 'self'`.
+## Safety and ownership boundaries
 
-Loopback-only, and **you** can edit the switches from it: mode, watchdog, and
-budget ceilings save straight to `plumbline.config.json`. Three limits make that
-safe. Writes are refused cross-origin, so another page in your browser cannot
-post to it. Values are validated and rejected rather than normalised silently
-onto disk. And **gates are never editable over HTTP** — a gate command gets
-executed, so defining one stays a file-only act. Agents still only ever read
-the config.
-
-## You never have to type CLI commands
-
-Describe what you want, in whatever tool you use. The agent creates the run
-itself before implementing:
-
-> *"Make exports keep their speaker labels."*
-
-The session digest tells it to do exactly that, and prints the invocation that
-resolves in this project — so it works whether Plumbline is linked, cloned, or
-a dependency:
-
-```
-STARTING WORK FROM AN ORDINARY PROMPT:
-  The owner should not have to type CLI commands. When they ask for
-  something non-trivial, you create the run yourself, before implementing:
-
-    plumb run new <slug> --goal "<what finished work looks like>"
-```
-
-Trivial edits and questions do not get a run — the rule says to judge honestly
-and prefer a run whenever work spans more than one file or one sitting.
-
-## Using it from inside your agent tool
-
-`plumb init` installs the workflow as slash commands, so governance is one
-keystroke away instead of a CLI syntax you have to remember:
-
-| Command | What it does |
-|---|---|
-| `/plumb-run <request>` | refines the request, tracks it, creates the run, fills the backlog, starts work |
-| `/plumb-resume` | continues an unfinished run from its checkpoint, as a cold start |
-| `/plumb-status` | what is running, what it cost, what is waiting on you |
-| `/plumb-check` | verifies the surface and runs your gates, reporting honestly |
-| `/plumb-attention` | escalates a decision properly instead of guessing |
-| `/plumb-done` | proves the run is finished, then records the completion signal |
-
-They are installed as skills, which every supported tool now loads:
-
-| Tool | Where |
-|---|---|
-| Codex, Cursor, Gemini CLI, Antigravity | `.agents/skills/<name>/SKILL.md` |
-| Claude Code | `.claude/skills/<name>/SKILL.md` |
-| Kimi, and anything else | `.agents/skills/`, named in `AGENTS.md` so an agent without skills can read and follow the file |
-
-Earlier versions wrote one command folder per tool. `plumb upgrade` removes
-those copies when they are unchanged, and keeps and reports any you edited.
-
-## What needs you, in one place
-
-Agents work on their own and ask only before spending money, reaching other
-people, doing something that can't be undone, or weakening security, or for a
-step only you can do. When that happens you get a desktop notification, and:
-
-```bash
-plumb inbox                    # everything waiting on you, in every project
-plumb answer 3fa91c "Yes"      # answer from any folder, or just say it in chat
-```
-
-## Agents that ship with it
-
-`plumb init` installs the organizational model as files, so a project has
-something to delegate to without inventing a reviewer per repository:
-
-| Role | For |
-|---|---|
-| `orchestrator` | the accountable parent of a run — **the session you are in** |
-| `explorer` | answering "how does this work" and "where is this", with citations |
-| `planner` | decomposing a goal into ordered units with an explicit out-of-scope list |
-| `implementer` | building one unit — code plus its tests — and proving it against its gate |
-| `reviewer` | reviewing a change it did not write — correctness, clarity, risk |
-| `security-reviewer` | secrets, injection, unsafe defaults, dependency risk |
-| `verifier` | running the real build, tests, and gates, and reporting what happened |
-| `debugger` | reproducing, isolating, and root-causing a failure |
-
-Every reviewing role has **no write tools**. That is the design: the one
-property that justifies an independent review is that the reviewer did not write
-the code, and a shipped default that could edit would quietly erase it.
-
-`orchestrator` is deliberately **not** installed as something you can spawn.
-Every tool's main session is already the accountable parent, so an orchestrator
-subagent would put a second one underneath the first — two accountable parents
-and a forked reporting chain. It ships as a role the session adopts.
-
-The rest install in each tool's own format — `.claude/agents/`,
-`.cursor/agents/`, `.gemini/agents/`, `.codex/agents/` as TOML — plus a neutral
-copy in `.plumbline/agents/` that `AGENTS.md` names, so a tool without subagents
-can be told to read the role file and adopt it inline. Cursor's copy carries
-`readonly` rather than a tool allowlist, because that is the field Cursor
-actually enforces.
-
-These shipped files are the Plumbline built-in class, not a separate worker
-runtime. The host still spawns the worker, enforces the capabilities it
-supports, and shows the native activity. The product direction in
-[D13](VISION.md#d13-every-agent-joins-one-visible-native-first-lifecycle) adds
-three other catalog classes: agents already available in the host, persistent
-agents written by the project owner, and specialists justified for one run.
-Issue [#116](https://github.com/NumanIbnMazid/plumbline/issues/116) tracks the
-shared contract, discovery, selection, host mapping, retirement, and explicit
-promotion lifecycle. This broader catalog is not implied to be shipped by the
-installer behavior above.
-
-The main session remains the only orchestrator. It owns shared findings,
-decisions within scope, final integration, and continuation of the whole
-assignment until the agreed result is verified or a named boundary blocks safe
-progress. When Plumbline causes or materially changes a host-visible item, the
-target design gives it one display-only `⚖ Plumbline` provenance path. Item
-level delivery is tracked in
-[#117](https://github.com/NumanIbnMazid/plumbline/issues/117).
-
-## Keeping it up to date
-
-```bash
-plumb update           # pull the newer Plumbline, then refresh this project
-plumb update --check   # just tell me if there is one
-```
-
-```bash
-plumb update --all     # refresh every project Plumbline is installed in
-plumb projects         # list them
-plumb projects prune   # drop deleted or uninstalled ones
-```
-
-`plumb init` records each project it installs into, in
-`~/.plumbline/projects.json`. Without that, updating the tool would leave every
-other project silently running last month's rules — the drift this project
-exists to prevent, one level up. It is a plain list of paths you can read,
-edit, or delete; nothing scans your disk looking for installs.
-
-`update` fast-forwards the clone and then runs `upgrade` here. It refuses
-rather than guessing: uncommitted changes in the clone stop it, and it never
-creates a merge commit or rewrites history to force an update through. `plumb
-doctor` reports when updates are available.
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `plumb init [--dry-run]` | install or repair governance (merge-safe); `--dry-run` shows the plan and writes nothing |
-| `plumb context` | print the session digest — what hooks call |
-| `plumb check [--gates]` | verify the surface; optionally run your gates |
-| `plumb doctor` | environment, tool wiring, switches, unfinished runs |
-| `plumb status` | runs, spend, anything awaiting you |
-| `plumb run new\|show\|gate\|close` | manage and prove run directories |
-| `plumb summary <runId> [--json] [--since <stamp>]` | one evidence-derived page for a run |
-| `plumb agent list [--run <runId>]` | every role the orchestrator can choose from, in all four catalog classes |
-| `plumb agent new <name> --run <runId> --why "..."` | a specialist for this run only, justified before it is written and retired with the run |
-| `plumb watch <runId> -- <cmd>` | supervise an unattended run until it is done |
-| `plumb service install\|list\|uninstall` | keep a run supervised across reboots |
-| `plumb dash` | the dashboard |
-| `plumb update [--check\|--all]` | pull a newer Plumbline, then refresh this project (or every registered one) |
-| `plumb projects [prune\|forget]` | every project Plumbline is installed in |
-| `plumb upgrade` | refresh the managed layer, keep yours |
-
-## Configuration
-
-`plumbline.config.json` — the only file that changes behavior, and agents are
-told to read it but never edit it:
-
-```json
-{
-  "projectName": "acme-api",
-  "mode": "agentic",
-  "watchdog": "on",
-  "budgets": { "maxCostUsd": 25, "maxHours": 8, "maxIterations": 40, "windDownPct": 80 },
-  "gates": [{ "name": "tests", "command": ["npm", "test"] }],
-  "tools": { "claude": true, "cursor": true, "codex": true, "gemini": false }
-}
-```
-
-`mode: regular` returns tools to ordinary assistant behavior while keeping the
-rule surface mandatory. A missing or malformed config **fails safe to the
-stricter setting** — the safe failure for a governance harness is more
-governance, not less. Gate commands are argv arrays run without a shell, and a
-gate that tries to wrap one is rejected.
+- **Two rule layers:** `plumb upgrade` refreshes `.plumbline/core/` and
+  `.plumbline/WORKFLOW.md`. It never edits `.plumbline/project/` or
+  `plumbline.config.json`.
+- **No shell for gates:** Commands in `plumbline.config.json`'s `gates` array
+  run directly via Node's `execFile` (`shell: false`, without invoking a shell).
+  Shell wrappers (`sh`, `bash`, `zsh`, `env`, `eval`) are rejected at config
+  load.
+- **Local-only dashboard:** `plumb dash` binds only to loopback (`127.0.0.1` /
+  `::1`, reachable from this machine alone), enforces
+  loopback `Host` and same-origin headers on writes, and never accepts gate
+  commands, shell strings, or process launches over HTTP.
+- **Read-only reviewers:** Shipped reviewing roles (`reviewer`,
+  `security-reviewer`, `explorer`, `planner`) carry no write tools where the
+  host enforces tool limits. `orchestrator` is never installed as a spawnable
+  subagent.
 
 ## Upgrading
 
 ```bash
-cd ~/src/plumbline && git pull    # then, in each governed project:
+cd ~/src/plumbline && git pull
+cd /path/to/your-repo
+plumb upgrade --dry-run
 plumb upgrade
+plumb check
 ```
 
-Replaces `.plumbline/core/`, rewires entrypoints, and reports every change.
-Never touches `.plumbline/project/` or your config. Run `plumb check`
-afterwards.
+To pull and refresh every project registered in `~/.plumbline/projects.json`:
 
-## Requirements
+```bash
+plumb update --all
+```
 
-Node.js 20.11 or newer. No runtime dependencies.
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `plumb check` reports a broken or leftover hook | Run `plumb init`, then `plumb wire` to preview and replace it. For `.claude/settings.json` (shared), remove the old hook by hand. |
+| Codex hook is written but digest does not appear | Open Codex in the repo and run `/hooks` to trust `.codex/hooks.json`. |
+| `plumb doctor` says installed layer version lags CLI | Run `plumb upgrade` in that repo. |
+| `plumb check` flags a hand-edited file under `.plumbline/core/` | Move your rule into `.plumbline/project/`, then run `plumb upgrade`. |
+| `plumb watch` refuses to start | Check `plumb inbox` for an open A2 stop or remove any permission-bypass flag from the command. |
+| Dashboard shows a project as unreadable | Check `plumb projects` and drop deleted paths with `plumb projects prune`. |
 
 ## Documentation
 
-- **[User guide](USER-GUIDE.md) — start here: how to use it, what happens, worked examples**
-- [Vision](VISION.md) — the owner's canonical direction: what this is for, the decisions behind it, and what it will not become. Where any other document disagrees with it, this one wins.
-- [Traceability](docs/TRACEABILITY.md) — every vision commitment mapped to the ticket that builds it or the code that already did
-- [Philosophy](PHILOSOPHY.md) — why it works this way
-- [Concepts](CONCEPTS.md) — the theory: what was taken from the wider multi-agent field, what was rejected, and why
-- [Getting started](docs/getting-started.md)
-- [Configuration](docs/configuration.md)
-- [Rule layers and customization](docs/rules.md)
-- [Runs, checkpoints, and resume](docs/runs.md)
-- [Dashboard](docs/dashboard.md)
-- [Upgrading](docs/upgrading.md)
-- [Tool integration](docs/tools.md)
-- [Security model](docs/security.md)
+- [User guide](USER-GUIDE.md) — walkthrough from setup to overnight runs
+- [Vision](VISION.md) — canonical product decisions (D1–D17) and commitments (V1–V28)
+- [Philosophy](PHILOSOPHY.md) and [Concepts](CONCEPTS.md) — design rationale
+- Reference docs: [getting started](docs/getting-started.md),
+  [configuration](docs/configuration.md), [rules](docs/rules.md),
+  [runs](docs/runs.md), [dashboard](docs/dashboard.md),
+  [tools](docs/tools.md), [upgrading](docs/upgrading.md),
+  [security](docs/security.md), [glossary](docs/GLOSSARY.md)
 
 ## License
 

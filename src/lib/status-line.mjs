@@ -136,7 +136,7 @@ export function statusSegments(runs, config, { tool = {}, now = Date.now() } = {
  * percentage, but not instead of it.
  */
 function budgetSegment(budget) {
-  const base = budget.costRecorded ? `$${budget.spentUsd.toFixed(2)}` : 'cost n/r';
+  const base = budget.costRecorded ? (budget.costLabel ?? `$${budget.spentUsd.toFixed(2)}`) : 'cost n/r';
   if (!budget.nearest) return base;
   const pct = Math.round(budget.nearest.pct);
   const marker = budget.reached ? ' ⛔' : budget.windingDown ? ' 🌙' : '';

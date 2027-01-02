@@ -21,9 +21,15 @@ export function registryPath() {
 
 export function readRegistry() {
   const file = registryPath();
-  if (!existsSync(file)) return { projects: [] };
+  let raw;
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    raw = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { projects: [] };
+    return { projects: [], unreadable: error?.code || error?.message || 'unreadable' };
+  }
+  try {
+    const parsed = JSON.parse(raw);
     const entries = Array.isArray(parsed?.projects) ? parsed.projects : [];
     // The owner may edit this file by hand. One bad line must not stop every session.
     return { projects: entries.filter((entry) => typeof entry?.path === 'string') };
@@ -66,9 +72,10 @@ export function forgetProject(root) {
 
 /** Annotate each entry with whether it still exists and is still installed. */
 export function listProjects() {
-  const { projects, corrupt } = readRegistry();
+  const { projects, corrupt, unreadable } = readRegistry();
   return {
     corrupt: Boolean(corrupt),
+    unreadable: unreadable ?? null,
     projects: projects.map((entry) => ({
       ...entry,
       missing: !existsSync(entry.path),

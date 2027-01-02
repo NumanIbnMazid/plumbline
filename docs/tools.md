@@ -100,7 +100,7 @@ succeeded; escalate owner-gated decisions instead of guessing.
 <!-- plumbline:end -->
 ````
 
-`CLAUDE.md`'s block is identical except for one line — "Claude Code entry point." in place of the "Entry point for AI coding agents (…)" preamble — because the reading chain and the non-negotiables apply regardless of which tool is reading them. Everything outside the `<!-- plumbline:begin -->` / `<!-- plumbline:end -->` markers, in either file, is whatever you already had there.
+`CLAUDE.md` carries a short managed block that imports `AGENTS.md` via `@AGENTS.md`, so Claude Code reads both the governance pointers and anything else you wrote in `AGENTS.md`. Everything outside the `<!-- plumbline:begin -->` / `<!-- plumbline:end -->` markers in either file stays untouched.
 
 Cursor's `.cursor/rules/plumbline.mdc` carries the same block again, wrapped in frontmatter that makes it apply automatically:
 
@@ -199,11 +199,11 @@ explicitly in `plumbline.config.json`:
 ```
 
 On a fresh, missing `.claude/settings.local.json`, installation adds one exact
-`PostToolUse` matcher and sends each event to the content-verified private
-runtime over stdin. Existing settings are never rewritten. Enablement after a
-settings file exists therefore requires a manual refresh; disabling the switch
-makes a preserved old hook inert immediately and reports that manual removal is
-still needed.
+`PostToolUse` matcher and sends each event to `plumb event ingest` over stdin.
+Existing settings are never rewritten by `init` or `upgrade`. Enablement after a
+settings file exists therefore uses `plumb wire` (or manual refresh); disabling
+the switch makes a preserved old hook inert immediately and reports that removal
+is needed (`plumb wire` removes it).
 
 The adapter accepts Claude Code's native JSON fields but retains only:
 
@@ -451,15 +451,14 @@ Plumbline wires today, and why the rest remain unused.
 
 | Hook | Tool | Wired | Why |
 |---|---|---|---|
-| `SessionStart` | Claude Code, Gemini | created only when the machine-local settings file is missing and safe to publish | injects the digest on fresh wiring; every existing settings file is preserved and may require manual refresh |
-| `Stop` | Claude Code | with `guard: "on"` | refuses a turn that ends with completion claimed and no passing gate |
-| `TaskCompleted` | Claude Code (agent teams) | with `guard: "on"` | a teammate marking its own task complete is the same contradiction; shares the `Stop` implementation |
-| `TeammateIdle` | Claude Code (agent teams) | with `guard: "on"` | refuses idling while holding a claim, or having started a unit with nothing written down |
-| `PreCompact` | Claude Code | not needed | Claude Code's `SessionStart` fires with a `compact` matcher, and Plumbline's matcher-less hook covers it — the digest re-arrives after compaction with no extra wiring (#39) |
-| `PostToolUse` | Claude Code | with `telemetry.claude: "on"` on a fresh local settings file | aggregates native per-tool counts and timings without retaining raw calls, tool content, or transcripts |
-| `SessionEnd` | Claude Code | **not yet** | recording a session's end so a disappearance is distinguishable from a crash |
-| lifecycle hooks | Codex CLI, Cursor | **not yet** | both tools now ship real hook systems (Codex `hooks.json`/`[hooks]` with PreToolUse/Stop and more; Cursor `.cursor/hooks.json`, GA including cloud agents). Wiring Plumbline's digest and guard into them is tracked follow-up work; until then they read the entrypoint files |
-| — | Kimi | n/a | no hook system; degrades to the entrypoint files and manual `plumb context` |
+| `SessionStart` / `sessionStart` | Claude Code, Codex CLI, Cursor, Gemini CLI | created when missing and untracked; `plumb wire` merges into existing files | injects the digest (`context`, or `--format <tool>-hook` JSON where required); Codex requires `/hooks` trust; Cursor cloud agents do not run `sessionStart` |
+| `Stop` / `stop` | Claude Code, Codex CLI, Cursor | with `guard: "on"` | blocks unproven completion in Claude Code and Codex CLI; nudges with `followup_message` (max 3 per conversation) in Cursor |
+| `TaskCompleted` | Claude Code (agent teams) | with `guard: "on"` | shares the `Stop` check when a teammate marks a task complete |
+| `TeammateIdle` | Claude Code (agent teams) | with `guard: "on"` | refuses idling while holding a claim or leaving a started unit unrecorded |
+| `PreCompact` | Claude Code | not needed | Claude Code's `SessionStart` already fires after compaction |
+| `PostToolUse` | Claude Code | with `telemetry.claude: "on"` | aggregates per-tool counts and timings without storing raw calls, inputs, outputs, or transcripts |
+| `SessionEnd` | Claude Code | not wired | optional future enhancement |
+| — | Kimi and other `AGENTS.md` tools | n/a | no hook adapter; governed through `AGENTS.md` and manual `plumb context` |
 
 Every guard hook obeys the same two rules: it reads files and never runs gates,
 so it is fast enough to fire constantly; and it blocks only on a contradiction
